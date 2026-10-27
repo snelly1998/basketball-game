@@ -168,6 +168,23 @@ func tick(dt: float) -> void:
 
 
 func _separate() -> void:
+	# a few passes so a crowd in the paint settles without anyone overlapping
+	for it in 3:
+		_separate_pass(it == 0)
+	_rim_exclusion()
+	_separate_pass(false)
+	var worst := 9.0
+	for i in players.size():
+		for j in range(i + 1, players.size()):
+			worst = minf(worst, flat_dist(players[i].pos, players[j].pos))
+	if worst < 0.5:
+		stats["overlaps"] = stats.get("overlaps", 0) + 1
+	stats["closest"] = minf(stats.get("closest", 9.0), worst)
+	for p in players:
+		p.sync_transform()
+
+
+func _separate_pass(first: bool) -> void:
 	var n := players.size()
 	for i in n:
 		var a = players[i]
@@ -200,15 +217,19 @@ func _separate() -> void:
 							w += 0.1          # a defender digging in gives up less
 						wa = w if poster == a else 1.0 - w
 						wb = 1.0 - wa
-				if opp:
+				if opp and first:
 					_contact(a, b, nrm)
 				var push := 0.62 - l
 				a.pos.x -= dx / l * push * wa
 				a.pos.z -= dz / l * push * wa
 				b.pos.x += dx / l * push * wb
 				b.pos.z += dz / l * push * wb
-	for p in players:
-		p.contact_cd = maxf(0.0, p.contact_cd - 1.0 / 60.0)
+	if first:
+		for p in players:
+			p.contact_cd = maxf(0.0, p.contact_cd - 1.0 / 60.0)
+
+
+func _rim_exclusion() -> void:
 	# nobody stands directly under the rim (keeps layups finishable)
 	for p in players:
 		for side in [-1, 1]:
@@ -538,8 +559,12 @@ func _end_quarter() -> void:
 		phase = "final"
 		var winner: String = TEAM_NAMES[0] if score[0] > score[1] else TEAM_NAMES[1]
 		_show_banner("FINAL  ·  %s WINS" % winner, 9999.0)
+		if autoplay:
+			print("  bodies: closest %.2f m, ticks with an overlap under 0.5 m: %d" % [stats.get("closest", 9.0), stats.get("overlaps", 0)])
 		return
 	_show_banner("END OF %s" % _period_name(), 2.5)
+	if autoplay:
+		print("  bodies: closest %.2f m, ticks with an overlap under 0.5 m: %d" % [stats.get("closest", 9.0), stats.get("overlaps", 0)])
 	quarter += 1
 	phase = "break"
 	phase_t = 2.5

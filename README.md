@@ -148,6 +148,34 @@ Controls follow the camera, so up is always "into the screen".
 On offence you always control the ball handler. On defence, A / Cross switches
 you to the teammate closest to the ball.
 
+## How it moves
+
+- **Momentum.** About 0.4 s from standing to a jog and 0.7 s more to a full
+  sprint. Letting go of the stick brakes over a couple of steps (0.9 m from a
+  jog, 1.7 m from a sprint). The faster you go, the wider you turn, and a hard
+  reversal at speed plants a foot first. Defenders slide and change direction
+  quicker than a runner.
+- **Feet.** Each foot stays planted on the floor until the body has moved past
+  it, then steps. Strides come out of the actual movement, so feet don't
+  skate. When a jog turns into a sprint the strides lengthen, and at full speed
+  there's a short flight phase between steps.
+- **Dribble.** On the move the ball bounces once every two steps and lands with
+  the ball-side foot. The hand rides the top of the ball, and crossovers swap
+  hands on the way down with the body shifting to the new side.
+- **Chaining moves.** A dribble move pressed while another is still playing is
+  queued and starts as soon as the first one ends, so cross, cross back and
+  hesi combos flow together.
+- **Bodies.** Players are solid. Nobody passes through anyone, in the open
+  floor, in the paint or during moves. See "Contact" above for bumps.
+- **Jumps.** Jumpers leave the floor about 0.45 m, layups 0.6 m and dunks
+  0.9 m. Big jumps take a beat to land and recover from.
+
+`tests/feel_test.gd` measures all of this with scripted inputs:
+
+```
+godot --headless --path . -s tests/feel_test.gd
+```
+
 ## How shooting works
 
 Hold shoot and the player gathers, rises and the meter fills. Release with the

@@ -11,7 +11,14 @@ enum State { NORMAL, SHOOTING, CONTEST, STEAL, PASSING }
 const BALL_R := 0.12
 const RUN_SPEED := 5.0
 const SPRINT_SPEED := 6.9
-const ACCEL := 24.0
+const ACCEL := 24.0         # special moves (shots, steals, screens) that ignore momentum
+## Momentum: players speed up, brake and turn with some weight, like 2K.
+const ACCEL_JOG := 11.0     # standstill up to jog speed
+const ACCEL_SPRINT := 3.6   # jog up to full sprint: the burst takes a moment to build
+const BRAKE := 11.5         # letting go of the stick
+const PLANT_BRAKE := 20.0   # planting a foot to reverse direction
+const TURN_SLOW := 16.0     # rad/s heading change when nearly still
+const TURN_FAST := 2.6      # rad/s heading change at full sprint
 const GRAVITY := 9.8
 const DRIBBLE_TOP := 0.86   # ball centre height where the hand meets it
 const GREEN_TIME_K := 1.15  # release lands just after the top of the jump
@@ -21,24 +28,24 @@ const FAKE_TIME := 0.15     # let go of the shot before this and it's a pump fak
 ## leave the floor, hw: base green half-width, contest: how much defender
 ## hands matter, close: uses the forgiving finishing timing table.
 const SHOTS := {
-	"JUMPER":       {"vy": 3.0, "jump_at": 0.20, "hw": 0.048, "contest": 1.0,  "close": false},
-	"RHYTHM SHOT":  {"vy": 3.0, "jump_at": 0.18, "hw": 0.066, "contest": 1.0,  "close": false},
-	"STEPBACK":     {"vy": 3.0, "jump_at": 0.16, "hw": 0.044, "contest": 0.9,  "close": false},
-	"FADEAWAY":     {"vy": 3.1, "jump_at": 0.20, "hw": 0.040, "contest": 0.7,  "close": false},
+	"JUMPER":       {"vy": 3.0, "jump_at": 0.26, "hw": 0.048, "contest": 1.0,  "close": false},
+	"RHYTHM SHOT":  {"vy": 3.0, "jump_at": 0.22, "hw": 0.066, "contest": 1.0,  "close": false},
+	"STEPBACK":     {"vy": 3.0, "jump_at": 0.20, "hw": 0.044, "contest": 0.9,  "close": false},
+	"FADEAWAY":     {"vy": 3.1, "jump_at": 0.26, "hw": 0.040, "contest": 0.7,  "close": false},
 	"HOP SHOT":     {"vy": 3.0, "jump_at": 0.32, "hw": 0.046, "contest": 0.9,  "close": false},
 	"SPIN JUMPER":  {"vy": 3.0, "jump_at": 0.40, "hw": 0.042, "contest": 0.8,  "close": false},
-	"FLOATER":      {"vy": 2.6, "jump_at": 0.12, "hw": 0.045, "contest": 0.75, "close": false},
-	"HOOK":         {"vy": 2.9, "jump_at": 0.18, "hw": 0.055, "contest": 0.75, "close": false},
-	"POST HOOK":    {"vy": 2.9, "jump_at": 0.18, "hw": 0.058, "contest": 0.7,  "close": false},
-	"POST FADE":    {"vy": 3.1, "jump_at": 0.20, "hw": 0.045, "contest": 0.65, "close": false},
+	"FLOATER":      {"vy": 2.7, "jump_at": 0.20, "hw": 0.045, "contest": 0.75, "close": false},
+	"HOOK":         {"vy": 2.9, "jump_at": 0.24, "hw": 0.055, "contest": 0.75, "close": false},
+	"POST HOOK":    {"vy": 2.9, "jump_at": 0.24, "hw": 0.058, "contest": 0.7,  "close": false},
+	"POST FADE":    {"vy": 3.1, "jump_at": 0.26, "hw": 0.045, "contest": 0.65, "close": false},
 	"POST HOP":     {"vy": 3.0, "jump_at": 0.30, "hw": 0.050, "contest": 0.8,  "close": false},
-	"LAYUP":        {"vy": 3.6, "jump_at": 0.22, "hw": 0.075, "contest": 1.0,  "close": true},
-	"HOP LAYUP":    {"vy": 3.6, "jump_at": 0.32, "hw": 0.070, "contest": 0.9,  "close": true},
-	"POST LAYUP":   {"vy": 3.4, "jump_at": 0.22, "hw": 0.072, "contest": 0.9,  "close": true},
+	"LAYUP":        {"vy": 3.5, "jump_at": 0.38, "hw": 0.075, "contest": 1.0,  "close": true},
+	"HOP LAYUP":    {"vy": 3.5, "jump_at": 0.42, "hw": 0.070, "contest": 0.9,  "close": true},
+	"POST LAYUP":   {"vy": 3.4, "jump_at": 0.30, "hw": 0.072, "contest": 0.9,  "close": true},
 	"DROP STEP":    {"vy": 3.6, "jump_at": 0.36, "hw": 0.075, "contest": 0.7,  "close": true},
 	"STEP THROUGH": {"vy": 3.4, "jump_at": 0.30, "hw": 0.080, "contest": 0.5,  "close": true},
-	"DUNK":         {"vy": 4.8, "jump_at": 0.18, "hw": 0.075, "contest": 0.6,  "close": true},
-	"POST DUNK":    {"vy": 4.6, "jump_at": 0.22, "hw": 0.070, "contest": 0.6,  "close": true},
+	"DUNK":         {"vy": 4.3, "jump_at": 0.34, "hw": 0.075, "contest": 0.6,  "close": true},
+	"POST DUNK":    {"vy": 4.1, "jump_at": 0.30, "hw": 0.070, "contest": 0.6,  "close": true},
 	"ALLEY-OOP":    {"vy": 0.0, "jump_at": 0.0,  "hw": 0.085, "contest": 0.6,  "close": true},
 }
 const ONE_HAND := ["LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH", "DUNK",
@@ -50,8 +57,8 @@ const MOVES := {
 	"CROSSOVER":        {"ankles": 1.0, "t": 0.0},
 	"BETWEEN THE LEGS": {"ankles": 0.8, "t": 0.0},
 	"BEHIND THE BACK":  {"ankles": 0.9, "t": 0.0},
-	"HESITATION":       {"ankles": 0.9, "t": 0.9},
-	"SPIN":             {"ankles": 1.2, "t": 0.5},
+	"HESITATION":       {"ankles": 0.9, "t": 0.85},
+	"SPIN":             {"ankles": 1.2, "t": 0.55},
 	"STEPBACK":         {"ankles": 0.6, "t": 0.3},
 	"POST SPIN":        {"ankles": 1.1, "t": 0.5},
 	"STEP-AWAY":        {"ankles": 0.5, "t": 0.35},
@@ -122,6 +129,13 @@ var alley_t := 0.0          # > 0 while running to catch an alley-oop lob
 var alley_spot := Vector3.ZERO
 
 var bump_t := 0.0           # body contact reaction
+var plant_t := 0.0          # planting to change direction at speed
+var land_t := 0.0           # landing recovery after a jump
+var _air_peak := 0.0
+var _buffer_flick := Vector3.ZERO   # a move pressed during another move plays right after it
+var _buffer_t := 0.0
+var _seen_plants := 0       # rig foot plants already used to keep the dribble in step
+var _sync_left := 0.0
 var contact_cd := 0.0
 var bump_dir := Vector3.ZERO
 
@@ -256,6 +270,8 @@ func sim(dt: float, inp) -> void:
 	step_window = maxf(0.0, step_window - dt)
 	fake_window = maxf(0.0, fake_window - dt)
 	bump_t = maxf(0.0, bump_t - dt)
+	land_t = maxf(0.0, land_t - dt)
+	_buffer_t = maxf(0.0, _buffer_t - dt)
 	last_move_t += dt
 	_down_tap_t += dt
 	alley_t = maxf(0.0, alley_t - dt)
@@ -344,38 +360,63 @@ func sim(dt: float, inp) -> void:
 		speed *= 0.85
 	var target := move3 * speed
 	var accel := ACCEL
+	var free_run := true        # normal running uses momentum; set moves don't
 	if posting:
 		target = move3 * (2.3 if aggressive else 1.4)
+		accel = 10.0
+		free_run = false
 	if screen_set:
 		target = Vector3.ZERO
 		accel = 40.0
+		free_run = false
 	if state == State.SHOOTING:
 		target = _shot_motion()
 		accel = 18.0
+		free_run = false
 	elif state == State.STEAL:
 		target = forward_vec() * 2.5
+		free_run = false
 	elif move_kind == "HESITATION":
-		if move_t < 0.3:
-			target *= 0.25
+		if move_t < 0.35:
+			target *= 0.25       # freeze: sell it
+			accel = 16.0
 		else:
 			target = (move3 if move3.length() > 0.2 else forward_vec()) * SPRINT_SPEED * 1.12
-			accel = 40.0
+			accel = 30.0         # then explode
+		free_run = false
 	elif move_kind == "SPIN":
 		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9
+		accel = 14.0
+		free_run = false
 	elif move_kind == "POST SPIN":
 		target = _post_spin_dir() * 4.2
-		accel = 40.0
+		accel = 30.0
+		free_run = false
 	elif move_kind == "STEPBACK":
 		target = -forward_vec() * 4.8
-		accel = 60.0
+		accel = 45.0
+		free_run = false
 	elif move_kind == "STEP-AWAY":
 		target = -hoop_dir().rotated(Vector3.UP, dribble_side * 0.6) * 4.2
-		accel = 60.0
+		accel = 45.0
+		free_run = false
+	elif crossing and cross_style == "CROSSOVER" and Vector2(vel.x, vel.z).length() > 1.5:
+		# the body follows the ball across: a quick lateral shift to the new hand
+		var prog := clampf((dribble_phase - _cross_start) / maxf(1.0 - _cross_start, 0.01), 0.0, 1.0)
+		target += right_vec() * -dribble_side * 2.4 * sin(prog * PI)
+		accel = 20.0
+		free_run = false
 	if stumble_t > 0.0:
 		target *= 0.15
+	if land_t > 0.0:
+		target *= 0.35
 	if not on_ground():
-		accel = 1.5
-	vel = vel.move_toward(target, accel * dt)
+		vel = vel.move_toward(target, 1.5 * dt)
+	elif free_run:
+		_locomote(target, dt, defending)
+	else:
+		plant_t = 0.0
+		vel = vel.move_toward(target, accel * dt)
 	pos += vel * dt
 	pos.x = clampf(pos.x, -Court.HALF_L - 0.8, Court.HALF_L + 0.8)
 	pos.z = clampf(pos.z, -Court.HALF_W - 0.8, Court.HALF_W + 0.8)
@@ -384,14 +425,63 @@ func sim(dt: float, inp) -> void:
 	if jump_y > 0.0 or vy > 0.0:
 		vy -= GRAVITY * dt
 		jump_y += vy * dt
+		_air_peak = maxf(_air_peak, jump_y)
 		if jump_y <= 0.0:
 			jump_y = 0.0
 			vy = 0.0
+			# a big jump takes a beat to recover from
+			if _air_peak > 0.25:
+				land_t = 0.08 + 0.14 * minf(_air_peak, 1.0)
+			_air_peak = 0.0
 
 	_update_move_timer(dt)
 	_update_facing(dt)
 	sync_transform()
 	_update_ball_local(dt)
+
+
+## Running with weight: speed builds up, the heading turns at a rate that
+## drops with speed, hard reversals plant a foot first, and letting go of the
+## stick brakes over a couple of steps instead of stopping dead.
+func _locomote(target: Vector3, dt: float, defending: bool) -> void:
+	var flat_v := Vector3(vel.x, 0.0, vel.z)
+	var spd := flat_v.length()
+	var want := target.length()
+	plant_t = maxf(0.0, plant_t - dt)
+	var brake := BRAKE * (1.25 if defending else 1.0)
+	if want < 0.05:
+		plant_t = 0.0
+		vel = flat_v.move_toward(Vector3.ZERO, brake * dt)
+		return
+	var wdir := target / want
+	if spd < 0.4:
+		vel = flat_v.move_toward(wdir * want, ACCEL_JOG * dt)
+		return
+	var dir := flat_v / spd
+	var ang := dir.signed_angle_to(wdir, Vector3.UP)
+	# reversing at speed: plant, brake hard, then push off the other way
+	if plant_t <= 0.0 and spd > 4.0 and absf(ang) > 2.1:
+		plant_t = 0.08 + 0.03 * spd
+	if plant_t > 0.0:
+		spd = move_toward(spd, 0.0, PLANT_BRAKE * dt)
+		if spd < 1.4:
+			plant_t = 0.0
+			vel = wdir * spd
+		else:
+			vel = dir * spd
+		return
+	# defenders slide, so they change direction quicker than a runner
+	var turn := lerpf(TURN_SLOW, TURN_FAST, clampf((spd - 1.0) / 6.0, 0.0, 1.0)) * (1.6 if defending else 1.0)
+	dir = dir.rotated(Vector3.UP, clampf(ang, -turn * dt, turn * dt))
+	# bending a run costs speed
+	var want_spd := want * lerpf(1.0, 0.6, clampf(absf(ang) / (PI * 0.6), 0.0, 1.0))
+	var a := brake
+	if want_spd > spd:
+		a = ACCEL_JOG if spd < RUN_SPEED * 0.9 else ACCEL_SPRINT
+		if defending:
+			a *= 1.2
+	spd = move_toward(spd, want_spd, a * dt)
+	vel = dir * spd
 
 
 func _update_facing(dt: float) -> void:
@@ -442,7 +532,7 @@ func classify_flick(flick: Vector3) -> String:
 
 
 func _begin_move(kind: String) -> void:
-	move_cd = 0.45
+	move_cd = 0.3
 	last_move = kind
 	last_move_t = 0.0
 	match kind:
@@ -456,9 +546,20 @@ func _begin_move(kind: String) -> void:
 
 
 func _read_dribble_moves(inp, move3: Vector3) -> void:
+	var flick := Vector3(inp.stick_flick.x, 0.0, inp.stick_flick.y)
+	var busy: bool = crossing or _cross_queued or move_kind != "" or move_cd > 0.0
+	if busy and flick.length() > 0.5:
+		# pressed during a move: chain it as soon as this one finishes
+		_buffer_flick = flick
+		_buffer_t = 0.4
+		if flick.dot(hoop_dir()) < -0.7:
+			_down_tap_t = 0.0
+		return
 	if crossing or _cross_queued or move_kind != "":
 		return
-	var flick := Vector3(inp.stick_flick.x, 0.0, inp.stick_flick.y)
+	if flick.length() < 0.5 and _buffer_t > 0.0 and move_cd <= 0.0:
+		flick = _buffer_flick
+		_buffer_t = 0.0
 	var kind := ""
 	if flick.length() > 0.5:
 		if flick.dot(hoop_dir()) < -0.7:
@@ -791,6 +892,13 @@ func _update_ball_local(dt: float) -> void:
 
 	var spd := Vector2(vel.x, vel.z).length()
 	var freq := 1.6 + spd * 0.2
+	# on the move, one bounce every two steps, landing with the ball-side foot
+	if rig != null and spd > 1.5:
+		freq = clampf(1.0 / (2.0 * rig.step_interval), 1.4, 3.4)
+		if rig.plants != _seen_plants:
+			_seen_plants = rig.plants
+			if is_equal_approx(rig.last_plant_side, dribble_side) and not crossing and move_kind == "":
+				_sync_left = wrapf(0.42 - dribble_phase, -0.5, 0.5)
 	var top := DRIBBLE_TOP
 	if posting or protecting:
 		top = 0.62
@@ -804,6 +912,11 @@ func _update_ball_local(dt: float) -> void:
 		dribble_phase = minf(dribble_phase + freq * dt * 0.15, 0.08)
 	else:
 		dribble_phase += freq * dt * (1.25 if crossing else 1.0)
+		# ease the bounce toward the footstep instead of jumping to it
+		if not crossing and absf(_sync_left) > 0.001:
+			var nudge := _sync_left * minf(1.0, dt * 10.0)
+			_sync_left -= nudge
+			dribble_phase = maxf(0.0, dribble_phase + nudge)
 	if dribble_phase >= 1.0:
 		dribble_phase -= 1.0
 		if crossing:
