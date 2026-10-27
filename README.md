@@ -150,25 +150,34 @@ you to the teammate closest to the ball.
 
 ## How it moves
 
-- **Momentum.** About 0.4 s from standing to a jog and 0.7 s more to a full
-  sprint. Letting go of the stick brakes over a couple of steps (0.9 m from a
-  jog, 1.7 m from a sprint). The faster you go, the wider you turn, and a hard
-  reversal at speed plants a foot first. Defenders slide and change direction
-  quicker than a runner.
-- **Feet.** Each foot stays planted on the floor until the body has moved past
-  it, then steps. Strides come out of the actual movement, so feet don't
-  skate. When a jog turns into a sprint the strides lengthen, and at full speed
-  there's a short flight phase between steps.
-- **Dribble.** On the move the ball bounces once every two steps and lands with
-  the ball-side foot. The hand rides the top of the ball, and crossovers swap
-  hands on the way down with the body shifting to the new side.
+The motion is tuned to measurements of real players rather than to feel alone.
+
+- **Speeds.** A jog is 4.3 m/s (about 10 mph) and a full sprint 6.8 m/s
+  (about 15 mph, a fast break). Reaching a jog takes about 0.35 s and the
+  sprint builds over another 0.5 s. Letting go of the stick brakes over a
+  couple of steps (0.65 m from a jog, 1.65 m from a sprint). The faster you
+  go, the wider you turn, and a hard reversal plants a foot first.
+- **Footsteps.** The feet run on a real gait rhythm: about 1.7 steps a second
+  walking, 2.85 at a jog (170 a minute, the usual running cadence) and 3.3 at a
+  sprint. A foot stays on the floor for over half the cycle when walking and
+  about a quarter at a sprint, so both feet leave the floor between sprint
+  steps. Planted feet never slide. When braking or cutting outruns the
+  rhythm, the next step comes early instead of the leg stretching.
+- **Dribble.** On the move the ball bounces once every two steps (1.4 to 1.65
+  bounces a second) and hits the floor as the ball-side foot lands. A control
+  dribble standing still is about 1.7 a second. The hand rides the top of the
+  ball. A crossover is one quick dribble of about 0.4 s that shifts the body
+  to the new hand.
 - **Chaining moves.** A dribble move pressed while another is still playing is
-  queued and starts as soon as the first one ends, so cross, cross back and
-  hesi combos flow together.
+  queued for up to 0.7 s and starts as soon as the first one ends.
 - **Bodies.** Players are solid. Nobody passes through anyone, in the open
-  floor, in the paint or during moves. See "Contact" above for bumps.
-- **Jumps.** Jumpers leave the floor about 0.45 m, layups 0.6 m and dunks
-  0.9 m. Big jumps take a beat to land and recover from.
+  floor, in the paint or during moves.
+- **Jumps and releases.** Jumpers leave the floor about 0.45 m and release
+  around 0.6 s after the gather starts. Layups take a two-step gather of about
+  0.45 s and rise 0.6 m; dunks rise 0.9 m. Big jumps take a beat to land and
+  recover from.
+- **Blending.** Poses blend in and out over roughly 0.1 to 0.2 s, and players
+  turn their bodies a little slower with the ball than without it.
 
 `tests/feel_test.gd` measures all of this with scripted inputs:
 

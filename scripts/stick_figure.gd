@@ -63,6 +63,8 @@ var step_interval := 0.35   # smoothed time between foot plants
 var plants := 0             # foot plant counter
 var last_plant_side := 1.0  # -1 left, +1 right
 var ankle_world: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _rhythm := false        # feet on the running rhythm (moving) or stepping only as needed
+var _gphase := 0.0          # running cycle: 1.0 = two steps
 var _hand_free: Array[Vector3] = [Vector3(-0.25, 0.9, 0.0), Vector3(0.25, 0.9, 0.0)]
 var _contact_w: Array[float] = [0.0, 0.0]
 var _contact_last: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
@@ -176,15 +178,15 @@ func update_pose(dt: float) -> void:
 	var t_follow := 1.0 if (st == S_SHOOTING and p.shot_released) else 0.0
 	var t_shoot := 1.0 if (st == S_SHOOTING and not p.shot_released) else 0.0
 
-	_w_gait = _approach(_w_gait, t_gait, 10.0, dt)
-	_w_crouch = _approach(_w_crouch, t_crouch, 9.0, dt)
+	_w_gait = _approach(_w_gait, t_gait, 6.0, dt)
+	_w_crouch = _approach(_w_crouch, t_crouch, 6.0, dt)
 	_w_def = _approach(_w_def, t_def, 6.0, dt)
-	_w_up = _approach(_w_up, t_up, 14.0, dt)
-	_w_reach = _approach(_w_reach, t_reach, 20.0, dt)
-	_w_pass = _approach(_w_pass, t_pass, 18.0, dt)
-	_w_follow = _approach(_w_follow, t_follow, 16.0, dt)
-	_w_shoot = _approach(_w_shoot, t_shoot, 14.0, dt)
-	_w_air = _approach(_w_air, 1.0 if air else 0.0, 12.0, dt)
+	_w_up = _approach(_w_up, t_up, 9.0, dt)
+	_w_reach = _approach(_w_reach, t_reach, 13.0, dt)
+	_w_pass = _approach(_w_pass, t_pass, 12.0, dt)
+	_w_follow = _approach(_w_follow, t_follow, 10.0, dt)
+	_w_shoot = _approach(_w_shoot, t_shoot, 10.0, dt)
+	_w_air = _approach(_w_air, 1.0 if air else 0.0, 9.0, dt)
 	var fading: bool = st == S_SHOOTING and (p.shot_type == "FADEAWAY" or p.shot_type == "POST FADE") and air
 	_w_fade = _approach(_w_fade, 1.0 if fading else 0.0, 10.0, dt)
 	_w_screen = _approach(_w_screen, 1.0 if p.screen_set else 0.0, 10.0, dt)
@@ -203,12 +205,6 @@ func update_pose(dt: float) -> void:
 	var shot_hand: float = p.shot_hand
 
 	# ---- gait
-	# the arm swing and bob follow the feet: half a cycle per step
-	var swing_k := 0.0
-	for i in 2:
-		if _foot_swing[i] >= 0.0:
-			swing_k = maxf(swing_k, _foot_swing[i])
-	_gait = PI * float(plants % 64) + PI * swing_k
 	var gdir := Vector3(v_local.x, 0.0, v_local.z)
 	if gdir.length() > 0.2:
 		_gdir = _gdir.lerp(gdir.normalized(), 1.0 - exp(-10.0 * dt)).normalized()
@@ -234,9 +230,41 @@ func update_pose(dt: float) -> void:
 	var to_local := xf.affine_inverse()
 	var vel_w := Vector3(p.vel.x, 0.0, p.vel.z)
 	var spd_w := vel_w.length()
-	# how far a foot may fall behind before it steps: longer strides when faster
-	var reach := clampf(0.15 + spd_w * 0.05, 0.15, 0.46)
-	var lead := vel_w.normalized() * reach * 0.85 if spd_w > 0.3 else Vector3.ZERO
+	# Moving: a running rhythm from real gait numbers. Cadence and ground
+	# contact depend on speed; the feet are half a cycle apart. Slow or
+	# standing: feet stay put and only step when the body has moved off them.
+	var cad := _cadence(spd_w)
+	var cycle := 2.0 / cad
+	var hip_h := maxf(pelvis.y - 0.07, 0.3)
+	var max_r := sqrt(maxf((THIGH + SHIN) * (THIGH + SHIN) * 0.97 - hip_h * hip_h, 0.01))
+	var duty := _duty(spd_w)
+	if spd_w > 0.1:
+		duty = minf(duty, 1.8 * max_r / (spd_w * cycle))   # never stretch a planted leg
+	var stance_t := duty * cycle
+	var both_down: bool = _foot_swing[0] < 0.0 and _foot_swing[1] < 0.0
+	if air:
+		_rhythm = false
+	elif not _rhythm and spd_w > 0.8:
+		_rhythm = true
+		# start the rhythm with the foot that's further ahead just planted
+		var ahead0 := (_foot_lock[0] - _foot_lock[1]).dot(vel_w) > 0.0
+		_gphase = 0.0 if ahead0 else 0.5
+		for i in 2:
+			_foot_swing[i] = -1.0 if _foot_swing[i] != -2.0 else -2.0
+	elif _rhythm and spd_w < 0.5 and both_down:
+		_rhythm = false
+	if _rhythm:
+		# if the body is running away from a planted foot (braking, a sharp
+		# cut), hurry the next step instead of letting the leg stretch
+		var hurry := 1.0
+		for i in 2:
+			if _foot_swing[i] < 0.0:
+				var hip_w := xf * hips[i]
+				var from_hip := Vector2(_foot_lock[i].x - hip_w.x, _foot_lock[i].z - hip_w.z).length()
+				if from_hip > max_r * 0.85:
+					hurry = 3.0
+		_gphase = fmod(_gphase + dt * cad * 0.5 * hurry, 64.0)
+		_gait = _gphase * TAU
 	_since_step += dt
 	for i in 2:
 		var s := -1.0 if i == 0 else 1.0
@@ -252,40 +280,50 @@ func update_pose(dt: float) -> void:
 		else:
 			var home_w := xf * home_l
 			home_w.y = 0.07
-			var target_w := home_w + lead
 			if not _feet_ready or _foot_swing[i] == -2.0:
 				# first frame or landing from a jump: plant where the foot is
 				var land := xf * (home_l if not _feet_ready else _foot_last_local[i])
 				land.y = 0.07
 				_foot_lock[i] = land
 				_foot_swing[i] = -1.0
-			if _foot_swing[i] < 0.0:
-				var err := Vector2(_foot_lock[i].x - target_w.x, _foot_lock[i].z - target_w.z).length()
-				var thresh := maxf(reach * 1.7, 0.2)
-				var other_down: bool = _foot_swing[1 - i] < 0.0
-				# a foot left too far behind the hip pushes off even mid-stride
-				# (a running flight phase) instead of the leg stretching
-				var hip_w := xf * hips[i]
-				var leg_h := maxf(hip_w.y - 0.07, 0.3)
-				var max_r := sqrt(maxf((THIGH + SHIN) * (THIGH + SHIN) * 0.97 - leg_h * leg_h, 0.01))
-				var from_hip := Vector2(_foot_lock[i].x - hip_w.x, _foot_lock[i].z - hip_w.z).length()
-				if (err > thresh and other_down) or err > thresh * 1.8 or from_hip > max_r * 0.92:
-					_foot_from[i] = _foot_lock[i]
-					_foot_swing[i] = 0.0
-					_foot_dur[i] = clampf(0.28 - spd_w * 0.025, 0.12, 0.28)
 			var fw: Vector3 = _foot_lock[i]
-			if _foot_swing[i] >= 0.0:
-				_foot_swing[i] = minf(_foot_swing[i] + dt / _foot_dur[i], 1.0)
-				var k: float = _foot_swing[i]
-				fw = _foot_from[i].lerp(target_w, k * k * (3.0 - 2.0 * k))
-				fw.y = 0.07 + sin(k * PI) * (0.06 + spd_w * 0.022) * (1.0 - 0.5 * _w_def)
-				if k >= 1.0:
-					_foot_lock[i] = target_w
-					_foot_swing[i] = -1.0
-					step_interval = lerpf(step_interval, clampf(_since_step, 0.08, 0.8), 0.35)
-					_since_step = 0.0
-					plants += 1
-					last_plant_side = s
+			var lift := (0.05 + spd_w * 0.02) * (1.0 - 0.5 * _w_def)
+			if _rhythm:
+				var u := fmod(_gphase + (0.5 if i == 1 else 0.0), 1.0)
+				if u < duty:
+					if _foot_swing[i] >= 0.0:
+						_foot_lock[i] = home_w + vel_w * (stance_t * 0.5)
+						_foot_swing[i] = -1.0
+						_on_plant(s)
+					fw = _foot_lock[i]
+				else:
+					if _foot_swing[i] < 0.0:
+						_foot_from[i] = _foot_lock[i]
+					var k := (u - duty) / maxf(1.0 - duty, 0.01)
+					_foot_swing[i] = k
+					# aim where the hip will be at touchdown, half a stance ahead
+					var remaining := (1.0 - k) * (1.0 - duty) * cycle
+					var target_w := home_w + vel_w * (remaining + stance_t * 0.5)
+					fw = _foot_from[i].lerp(target_w, k * k * (3.0 - 2.0 * k))
+					fw.y = 0.07 + sin(k * PI) * lift
+			else:
+				var target_w := home_w
+				if _foot_swing[i] < 0.0:
+					var err := Vector2(_foot_lock[i].x - target_w.x, _foot_lock[i].z - target_w.z).length()
+					var other_down: bool = _foot_swing[1 - i] < 0.0
+					if (err > 0.2 and other_down) or err > 0.36:
+						_foot_from[i] = _foot_lock[i]
+						_foot_swing[i] = 0.0
+						_foot_dur[i] = 0.3
+				if _foot_swing[i] >= 0.0:
+					_foot_swing[i] = minf(_foot_swing[i] + dt / _foot_dur[i], 1.0)
+					var k2: float = _foot_swing[i]
+					fw = _foot_from[i].lerp(target_w, k2 * k2 * (3.0 - 2.0 * k2))
+					fw.y = 0.07 + sin(k2 * PI) * lift
+					if k2 >= 1.0:
+						_foot_lock[i] = target_w
+						_foot_swing[i] = -1.0
+						_on_plant(s)
 			f = to_local * fw
 		_foot_last_local[i] = f
 		var leg := _ik(hips[i], f, THIGH, SHIN, Vector3(s * 0.15, 0.0, 1.0))
@@ -300,7 +338,7 @@ func update_pose(dt: float) -> void:
 	var hands: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	for i in 2:
 		var s := -1.0 if i == 0 else 1.0
-		var swing := sin(_gait + (PI if s > 0.0 else 0.0)) * 0.3 * _w_gait
+		var swing := cos(_gait) * s * 0.3 * _w_gait      # opposite arm to the forward leg
 		var free: Vector3 = sh[i] + Vector3(s * 0.07, -0.53 + 0.12 * _w_gait, swing)
 		free = free.lerp(sh[i] + Vector3(s * 0.4, -0.12, 0.24 + 0.04 * sin(_gait * 0.5 + s)), _w_def)
 		if with_ball and st == S_NORMAL:
@@ -327,7 +365,7 @@ func update_pose(dt: float) -> void:
 		free = free.lerp(sh[i] + Vector3(-s * 0.06, -0.08, 0.56), _w_pass)
 		if s > 0.0:
 			free = free.lerp(sh[i] + Vector3(-0.12, -0.38, 0.56), _w_reach)
-		_hand_free[i] = _hand_free[i].lerp(free, 1.0 - exp(-16.0 * dt))
+		_hand_free[i] = _hand_free[i].lerp(free, 1.0 - exp(-11.0 * dt))
 
 		# contact with the ball: the dribbling hand rides the top of the ball,
 		# both hands cradle it through the gather and set point
@@ -386,6 +424,33 @@ func update_pose(dt: float) -> void:
 
 
 const JUMP_DIP := 0.18
+
+
+## Steps per second by speed. Recreational runners land around 160-180
+## steps/min; the slow end is a walk, the fast end a sprint.
+static func _cadence(v: float) -> float:
+	if v < 1.0:
+		return 1.7
+	if v < 4.3:
+		return lerpf(1.7, 2.85, (v - 1.0) / 3.3)
+	return lerpf(2.85, 3.3, clampf((v - 4.3) / 2.5, 0.0, 1.0))
+
+
+## Fraction of the cycle a foot spends on the floor: over half when walking,
+## about a quarter at a sprint (where both feet leave the floor between steps).
+static func _duty(v: float) -> float:
+	if v < 1.0:
+		return 0.62
+	if v < 4.3:
+		return lerpf(0.62, 0.4, (v - 1.0) / 3.3)
+	return lerpf(0.4, 0.28, clampf((v - 4.3) / 2.5, 0.0, 1.0))
+
+
+func _on_plant(side: float) -> void:
+	step_interval = lerpf(step_interval, clampf(_since_step, 0.12, 0.8), 0.35)
+	_since_step = 0.0
+	plants += 1
+	last_plant_side = side
 
 
 func _seg(n: String, a: Vector3, b: Vector3, r: float) -> void:

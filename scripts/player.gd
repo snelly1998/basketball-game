@@ -9,8 +9,8 @@ const Court = preload("res://scripts/court.gd")
 enum State { NORMAL, SHOOTING, CONTEST, STEAL, PASSING }
 
 const BALL_R := 0.12
-const RUN_SPEED := 5.0
-const SPRINT_SPEED := 6.9
+const RUN_SPEED := 4.3      # a game jog (NBA tracking: players average ~4 mph over a game, jog ~8-10 mph)
+const SPRINT_SPEED := 6.8   # ~15 mph, a fast break
 const ACCEL := 24.0         # special moves (shots, steals, screens) that ignore momentum
 ## Momentum: players speed up, brake and turn with some weight, like 2K.
 const ACCEL_JOG := 11.0     # standstill up to jog speed
@@ -39,8 +39,8 @@ const SHOTS := {
 	"POST HOOK":    {"vy": 2.9, "jump_at": 0.24, "hw": 0.058, "contest": 0.7,  "close": false},
 	"POST FADE":    {"vy": 3.1, "jump_at": 0.26, "hw": 0.045, "contest": 0.65, "close": false},
 	"POST HOP":     {"vy": 3.0, "jump_at": 0.30, "hw": 0.050, "contest": 0.8,  "close": false},
-	"LAYUP":        {"vy": 3.5, "jump_at": 0.38, "hw": 0.075, "contest": 1.0,  "close": true},
-	"HOP LAYUP":    {"vy": 3.5, "jump_at": 0.42, "hw": 0.070, "contest": 0.9,  "close": true},
+	"LAYUP":        {"vy": 3.5, "jump_at": 0.44, "hw": 0.075, "contest": 1.0,  "close": true},
+	"HOP LAYUP":    {"vy": 3.5, "jump_at": 0.46, "hw": 0.070, "contest": 0.9,  "close": true},
 	"POST LAYUP":   {"vy": 3.4, "jump_at": 0.30, "hw": 0.072, "contest": 0.9,  "close": true},
 	"DROP STEP":    {"vy": 3.6, "jump_at": 0.36, "hw": 0.075, "contest": 0.7,  "close": true},
 	"STEP THROUGH": {"vy": 3.4, "jump_at": 0.30, "hw": 0.080, "contest": 0.5,  "close": true},
@@ -134,8 +134,7 @@ var land_t := 0.0           # landing recovery after a jump
 var _air_peak := 0.0
 var _buffer_flick := Vector3.ZERO   # a move pressed during another move plays right after it
 var _buffer_t := 0.0
-var _seen_plants := 0       # rig foot plants already used to keep the dribble in step
-var _sync_left := 0.0
+var _sync_left := 0.0       # how far the bounce is off the footsteps
 var contact_cd := 0.0
 var bump_dir := Vector3.ZERO
 
@@ -403,7 +402,7 @@ func sim(dt: float, inp) -> void:
 	elif crossing and cross_style == "CROSSOVER" and Vector2(vel.x, vel.z).length() > 1.5:
 		# the body follows the ball across: a quick lateral shift to the new hand
 		var prog := clampf((dribble_phase - _cross_start) / maxf(1.0 - _cross_start, 0.01), 0.0, 1.0)
-		target += right_vec() * -dribble_side * 2.4 * sin(prog * PI)
+		target += right_vec() * -dribble_side * 1.7 * sin(prog * PI)
 		accel = 20.0
 		free_run = false
 	if stumble_t > 0.0:
@@ -510,9 +509,9 @@ func _update_facing(dt: float) -> void:
 	face.y = 0.0
 	if face.length() > 0.01:
 		var want := atan2(face.x, face.z)
-		var rate := 7.0 if has_ball() else 9.0
+		var rate := 5.5 if has_ball() else 7.5
 		if state == State.SHOOTING or move_kind == "FACE UP":
-			rate = 12.0
+			rate = 10.0
 		facing = lerp_angle(facing, want, 1.0 - exp(-rate * dt))
 
 
@@ -551,7 +550,7 @@ func _read_dribble_moves(inp, move3: Vector3) -> void:
 	if busy and flick.length() > 0.5:
 		# pressed during a move: chain it as soon as this one finishes
 		_buffer_flick = flick
-		_buffer_t = 0.4
+		_buffer_t = 0.7
 		if flick.dot(hoop_dir()) < -0.7:
 			_down_tap_t = 0.0
 		return
@@ -891,18 +890,21 @@ func _update_ball_local(dt: float) -> void:
 		return
 
 	var spd := Vector2(vel.x, vel.z).length()
-	var freq := 1.6 + spd * 0.2
+	var freq := 1.7 + spd * 0.05    # a control dribble standing: under two bounces a second
 	# on the move, one bounce every two steps, landing with the ball-side foot
-	if rig != null and spd > 1.5:
-		freq = clampf(1.0 / (2.0 * rig.step_interval), 1.4, 3.4)
-		if rig.plants != _seen_plants:
-			_seen_plants = rig.plants
-			if is_equal_approx(rig.last_plant_side, dribble_side) and not crossing and move_kind == "":
-				_sync_left = wrapf(0.42 - dribble_phase, -0.5, 0.5)
+	if rig != null and spd > 1.5 and rig._rhythm:
+		freq = clampf(rig._cadence(spd) * 0.5, 1.2, 2.0)
+		if not crossing and move_kind == "":
+			# where the bounce should be: on the floor as the ball-side foot lands
+			var g: float = fmod(rig._gphase, 1.0)
+			var want := fposmod(g - (0.5 if dribble_side > 0.0 else 0.0) + 0.42, 1.0)
+			_sync_left = wrapf(want - dribble_phase, -0.5, 0.5)
+		else:
+			_sync_left = 0.0
 	var top := DRIBBLE_TOP
 	if posting or protecting:
 		top = 0.62
-		freq = 2.2
+		freq = 1.9
 	var prev := dribble_phase
 	# hesitations, spins and stepbacks palm the ball at the top for a beat
 	var hold := move_kind != "" and not (move_kind == "HESITATION" and move_t > 0.3)
@@ -911,11 +913,10 @@ func _update_ball_local(dt: float) -> void:
 	elif hold and dribble_phase < 0.08:
 		dribble_phase = minf(dribble_phase + freq * dt * 0.15, 0.08)
 	else:
-		dribble_phase += freq * dt * (1.25 if crossing else 1.0)
+		dribble_phase += freq * dt * (1.7 if crossing else 1.0)   # a crossover is one quick dribble
 		# ease the bounce toward the footstep instead of jumping to it
 		if not crossing and absf(_sync_left) > 0.001:
-			var nudge := _sync_left * minf(1.0, dt * 10.0)
-			_sync_left -= nudge
+			var nudge := _sync_left * minf(1.0, dt * 4.0)
 			dribble_phase = maxf(0.0, dribble_phase + nudge)
 	if dribble_phase >= 1.0:
 		dribble_phase -= 1.0
@@ -923,6 +924,8 @@ func _update_ball_local(dt: float) -> void:
 			crossing = false
 			dribble_side = -dribble_side
 	# start a queued hand switch only while the ball is on its way down
+	if _cross_queued and not crossing and dribble_phase > 0.9:
+		dribble_phase = 0.0       # ball is back in the palm: push it across now
 	if _cross_queued and not crossing and (dribble_phase < 0.3 or dribble_phase < prev):
 		_cross_queued = false
 		crossing = true
