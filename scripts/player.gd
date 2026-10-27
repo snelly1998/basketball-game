@@ -1,7 +1,7 @@
 extends Node3D
-## One basketball player: movement, the dribble and dribble moves, every shot
-## type, screens and defensive actions. Each tick it reads a PlayerInput; the
-## stick figure rig only draws what this script decides.
+## One basketball player: movement, the dribble and dribble moves, the post
+## game, every shot type, screens and defensive actions. Each tick it reads a
+## PlayerInput; the stick figure rig only draws what this script decides.
 
 const StickFigure = preload("res://scripts/stick_figure.gd")
 const Court = preload("res://scripts/court.gd")
@@ -15,30 +15,47 @@ const ACCEL := 24.0
 const GRAVITY := 9.8
 const DRIBBLE_TOP := 0.86   # ball centre height where the hand meets it
 const GREEN_TIME_K := 1.15  # release lands just after the top of the jump
+const FAKE_TIME := 0.15     # let go of the shot before this and it's a pump fake
 
 ## Shot types. vy: jump speed, jump_at: seconds of gather before the feet
 ## leave the floor, hw: base green half-width, contest: how much defender
-## hands matter, close: uses the forgiving layup timing table.
+## hands matter, close: uses the forgiving finishing timing table.
 const SHOTS := {
-	"JUMPER":    {"vy": 3.0, "jump_at": 0.20, "hw": 0.048, "contest": 1.0,  "close": false},
-	"STEPBACK":  {"vy": 3.0, "jump_at": 0.16, "hw": 0.044, "contest": 0.9,  "close": false},
-	"FADEAWAY":  {"vy": 3.1, "jump_at": 0.20, "hw": 0.040, "contest": 0.7,  "close": false},
-	"HOP SHOT":  {"vy": 3.0, "jump_at": 0.32, "hw": 0.046, "contest": 0.9,  "close": false},
-	"FLOATER":   {"vy": 2.6, "jump_at": 0.12, "hw": 0.045, "contest": 0.75, "close": false},
-	"HOOK":      {"vy": 2.9, "jump_at": 0.18, "hw": 0.055, "contest": 0.75, "close": false},
-	"LAYUP":     {"vy": 3.6, "jump_at": 0.22, "hw": 0.075, "contest": 1.0,  "close": true},
-	"HOP LAYUP": {"vy": 3.6, "jump_at": 0.32, "hw": 0.070, "contest": 0.9,  "close": true},
-	"DUNK":      {"vy": 4.8, "jump_at": 0.18, "hw": 0.100, "contest": 0.6,  "close": true},
+	"JUMPER":       {"vy": 3.0, "jump_at": 0.20, "hw": 0.048, "contest": 1.0,  "close": false},
+	"RHYTHM SHOT":  {"vy": 3.0, "jump_at": 0.18, "hw": 0.066, "contest": 1.0,  "close": false},
+	"STEPBACK":     {"vy": 3.0, "jump_at": 0.16, "hw": 0.044, "contest": 0.9,  "close": false},
+	"FADEAWAY":     {"vy": 3.1, "jump_at": 0.20, "hw": 0.040, "contest": 0.7,  "close": false},
+	"HOP SHOT":     {"vy": 3.0, "jump_at": 0.32, "hw": 0.046, "contest": 0.9,  "close": false},
+	"SPIN JUMPER":  {"vy": 3.0, "jump_at": 0.40, "hw": 0.042, "contest": 0.8,  "close": false},
+	"FLOATER":      {"vy": 2.6, "jump_at": 0.12, "hw": 0.045, "contest": 0.75, "close": false},
+	"HOOK":         {"vy": 2.9, "jump_at": 0.18, "hw": 0.055, "contest": 0.75, "close": false},
+	"POST HOOK":    {"vy": 2.9, "jump_at": 0.18, "hw": 0.058, "contest": 0.7,  "close": false},
+	"POST FADE":    {"vy": 3.1, "jump_at": 0.20, "hw": 0.045, "contest": 0.65, "close": false},
+	"POST HOP":     {"vy": 3.0, "jump_at": 0.30, "hw": 0.050, "contest": 0.8,  "close": false},
+	"LAYUP":        {"vy": 3.6, "jump_at": 0.22, "hw": 0.075, "contest": 1.0,  "close": true},
+	"HOP LAYUP":    {"vy": 3.6, "jump_at": 0.32, "hw": 0.070, "contest": 0.9,  "close": true},
+	"POST LAYUP":   {"vy": 3.4, "jump_at": 0.22, "hw": 0.072, "contest": 0.9,  "close": true},
+	"DROP STEP":    {"vy": 3.6, "jump_at": 0.36, "hw": 0.075, "contest": 0.7,  "close": true},
+	"STEP THROUGH": {"vy": 3.4, "jump_at": 0.30, "hw": 0.080, "contest": 0.5,  "close": true},
+	"DUNK":         {"vy": 4.8, "jump_at": 0.18, "hw": 0.075, "contest": 0.6,  "close": true},
+	"POST DUNK":    {"vy": 4.6, "jump_at": 0.22, "hw": 0.070, "contest": 0.6,  "close": true},
+	"ALLEY-OOP":    {"vy": 0.0, "jump_at": 0.0,  "hw": 0.085, "contest": 0.6,  "close": true},
 }
+const ONE_HAND := ["LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH", "DUNK",
+	"POST DUNK", "ALLEY-OOP", "FLOATER", "HOOK", "POST HOOK"]
+const NO_FAKE := ["DUNK", "POST DUNK", "ALLEY-OOP", "HOP SHOT", "HOP LAYUP", "POST HOP", "SPIN JUMPER", "DROP STEP"]
 
-## Right-stick dribble moves: ankle-breaker strength, duration
+## Right-stick dribble and post moves: ankle-breaker strength, duration
 const MOVES := {
-	"CROSSOVER":       {"ankles": 1.0, "t": 0.0},
+	"CROSSOVER":        {"ankles": 1.0, "t": 0.0},
 	"BETWEEN THE LEGS": {"ankles": 0.8, "t": 0.0},
-	"BEHIND THE BACK": {"ankles": 0.9, "t": 0.0},
-	"HESITATION":      {"ankles": 0.9, "t": 0.9},
-	"SPIN":            {"ankles": 1.2, "t": 0.5},
-	"STEPBACK":        {"ankles": 0.6, "t": 0.3},
+	"BEHIND THE BACK":  {"ankles": 0.9, "t": 0.0},
+	"HESITATION":       {"ankles": 0.9, "t": 0.9},
+	"SPIN":             {"ankles": 1.2, "t": 0.5},
+	"STEPBACK":         {"ankles": 0.6, "t": 0.3},
+	"POST SPIN":        {"ankles": 1.1, "t": 0.5},
+	"STEP-AWAY":        {"ankles": 0.5, "t": 0.35},
+	"FACE UP":          {"ankles": 0.3, "t": 0.2},
 }
 
 var team := 0
@@ -62,11 +79,17 @@ var shot_type := "JUMPER"
 var shot_fill := 0.0
 var shot_released := false
 var shot_jumped := false
+var shot_by_stick := false  # started on the shot stick: letting the stick go releases it
+var tap_release := false    # alley-oop finish: tap shoot to release
 var meter_time := 0.77
 var release_t := 0.0
 var shot_hand := 1.0        # +1 right, -1 left: the hand that finishes one-handed shots
+var shot_contact := 0.0     # body contact taken during the gather (0..1)
+var ai_release_at := 0.72   # where the CPU will let go on the meter
 var _hop_dir := Vector3.ZERO
 var _gather_from := Vector3.ZERO
+var _step_motion := false
+var _prev_stick := false
 
 var dribble_phase := 0.0    # 0..1, one bounce; 0 = ball at the hand
 var dribble_side := 1.0     # +1 right hand, -1 left hand
@@ -75,18 +98,32 @@ var cross_style := "CROSSOVER"
 var _cross_start := 0.0
 var _cross_queued := false
 
-var move_kind := ""         # active timed dribble move (hesi, spin, stepback)
+var move_kind := ""         # active timed move (hesi, spin, stepback, post moves)
 var move_t := 0.0
 var move_cd := 0.0
 var step_window := 0.0      # a shot inside this window after a stepback is a stepback jumper
+var fake_window := 0.0      # after a pump fake, a shot near the rim is an up-and-under
 var spin_angle := 0.0
 var last_move := ""
 var last_move_t := 9.0
+var _down_tap_t := 9.0      # time since a right-stick tap down (rhythm shot = down, then up)
+
+var posting := false        # backing down in the post (LT)
+var protecting := false     # LT away from the post: shield the dribble
+var intense := false        # LT on defence
+var hands_up := false       # right stick down on defence
+var aggressive := false     # RT while posting: power backdown
 
 var screen_t := 0.0         # > 0 while this player is setting a screen
 var screen_set := false
 var screen_spot := Vector3.ZERO
 var roll_t := 0.0           # rolling to the rim after the screen
+var alley_t := 0.0          # > 0 while running to catch an alley-oop lob
+var alley_spot := Vector3.ZERO
+
+var bump_t := 0.0           # body contact reaction
+var contact_cd := 0.0
+var bump_dir := Vector3.ZERO
 
 var ball_local := Vector3(0.3, DRIBBLE_TOP, 0.3)
 var _catch_local := Vector3.ZERO
@@ -136,7 +173,22 @@ func shot_params() -> Dictionary:
 
 
 func is_one_hand_shot() -> bool:
-	return shot_type in ["LAYUP", "HOP LAYUP", "DUNK", "FLOATER", "HOOK"]
+	return shot_type in ONE_HAND
+
+
+func is_big() -> bool:
+	return idx >= 3
+
+
+func hoop_dir() -> Vector3:
+	var to_hoop: Vector3 = game.hoop_of(team) - pos
+	to_hoop.y = 0.0
+	return to_hoop.normalized()
+
+
+func hoop_dist() -> float:
+	var h: Vector3 = game.hoop_of(team)
+	return Vector2(h.x - pos.x, h.z - pos.z).length()
 
 
 ## The hand currently controlling the dribble (+1 right, -1 left).
@@ -154,18 +206,35 @@ func on_catch(world_pos: Vector3) -> void:
 	_cross_queued = false
 	move_kind = ""
 	spin_angle = 0.0
+	posting = false
 	if state == State.PASSING or state == State.STEAL:
 		_set_state(State.NORMAL)
+	# catching an alley-oop lob in the air goes straight into the finish
+	if alley_t > 0.0 and not on_ground():
+		alley_t = 0.0
+		_begin_shot("ALLEY-OOP", false)
+		shot_jumped = true
+		vy = maxf(vy, 1.6)       # a little hang time to throw it down
+		tap_release = true
+		meter_time = 0.45
 
 
 func stumble(t: float) -> void:
 	stumble_t = maxf(stumble_t, t)
 
 
+func bump(dir: Vector3, strength: float) -> void:
+	bump_t = 0.3
+	bump_dir = dir
+	if state == State.SHOOTING and not shot_released:
+		shot_contact = clampf(shot_contact + strength, 0.0, 1.0)
+
+
 func clear_screen() -> void:
 	screen_t = 0.0
 	screen_set = false
 	roll_t = 0.0
+	alley_t = 0.0
 
 
 func sync_transform() -> void:
@@ -185,7 +254,11 @@ func sim(dt: float, inp) -> void:
 	stumble_t = maxf(0.0, stumble_t - dt)
 	move_cd = maxf(0.0, move_cd - dt)
 	step_window = maxf(0.0, step_window - dt)
+	fake_window = maxf(0.0, fake_window - dt)
+	bump_t = maxf(0.0, bump_t - dt)
 	last_move_t += dt
+	_down_tap_t += dt
+	alley_t = maxf(0.0, alley_t - dt)
 	if screen_t > 0.0:
 		screen_t -= dt
 		if screen_t <= 0.0 and screen_set:
@@ -193,17 +266,43 @@ func sim(dt: float, inp) -> void:
 			roll_t = 2.0
 	elif roll_t > 0.0:
 		roll_t -= dt
+
 	var with_ball := has_ball()
 	var move3 := Vector3(inp.move.x, 0.0, inp.move.y)
+	var stick := Vector3(inp.shot_stick.x, 0.0, inp.shot_stick.y)
+	var stick_on: bool = stick.length() > 0.5
+	var stick_edge: bool = stick_on and not _prev_stick
+	_prev_stick = stick_on
 	var shoot_edge: bool = inp.shoot and not _prev_shoot
 	_prev_shoot = inp.shoot
+	var defending: bool = game.ball.holder != null and game.ball.holder.team != team
+	intense = defending and inp.lt
+	hands_up = defending and inp.hands_up
+	aggressive = posting and inp.sprint
+
+	# LT with the ball: post up near the basket with a defender on you, else protect
+	if with_ball and state == State.NORMAL:
+		var near_def: float = game.nearest_opponent_dist(self)
+		if inp.lt and not posting and hoop_dist() < 6.5 and near_def < 2.2 and move_kind == "":
+			posting = true
+			last_move = "POST UP"
+			last_move_t = 0.0
+		elif not inp.lt:
+			posting = false
+		protecting = inp.lt and not posting
+	elif not with_ball:
+		posting = false
+		protecting = false
 
 	match state:
 		State.NORMAL:
 			if with_ball and shoot_edge:
-				_start_shot(inp)
+				_start_shot_button(inp, move3)
+			elif with_ball and stick_edge:
+				_start_shot_stick(inp, move3, stick)
 			elif with_ball and inp.pass_pressed:
-				if game.do_pass(self, inp.pass_target, move3):
+				if game.do_pass(self, inp.pass_target, move3, inp.pass_kind):
+					posting = false
 					_set_state(State.PASSING)
 			elif not with_ball and inp.steal_pressed and steal_cd <= 0.0 and on_ground():
 				_set_state(State.STEAL)
@@ -213,7 +312,7 @@ func sim(dt: float, inp) -> void:
 				_set_state(State.CONTEST)
 				vy = 3.6
 		State.SHOOTING:
-			_update_shot(inp)
+			_update_shot(inp, shoot_edge, stick_on)
 		State.CONTEST:
 			if on_ground() and state_t > 0.2:
 				_set_state(State.NORMAL)
@@ -228,14 +327,25 @@ func sim(dt: float, inp) -> void:
 				_set_state(State.NORMAL)
 
 	if has_ball() and state == State.NORMAL:
-		_read_dribble_moves(inp, move3)
+		if posting:
+			_read_post_moves(inp, move3)
+		else:
+			_read_dribble_moves(inp, move3)
 
 	# movement
 	var speed := SPRINT_SPEED if inp.sprint else RUN_SPEED
 	if has_ball():
 		speed *= 0.92
+	if protecting:
+		speed *= 0.8
+	if intense:
+		speed *= 0.8
+	elif hands_up:
+		speed *= 0.85
 	var target := move3 * speed
 	var accel := ACCEL
+	if posting:
+		target = move3 * (2.3 if aggressive else 1.4)
 	if screen_set:
 		target = Vector3.ZERO
 		accel = 40.0
@@ -252,8 +362,14 @@ func sim(dt: float, inp) -> void:
 			accel = 40.0
 	elif move_kind == "SPIN":
 		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9
+	elif move_kind == "POST SPIN":
+		target = _post_spin_dir() * 4.2
+		accel = 40.0
 	elif move_kind == "STEPBACK":
 		target = -forward_vec() * 4.8
+		accel = 60.0
+	elif move_kind == "STEP-AWAY":
+		target = -hoop_dir().rotated(Vector3.UP, dribble_side * 0.6) * 4.2
 		accel = 60.0
 	if stumble_t > 0.0:
 		target *= 0.15
@@ -282,17 +398,16 @@ func _update_facing(dt: float) -> void:
 	var face := Vector3.ZERO
 	var flat_vel := Vector3(vel.x, 0.0, vel.z)
 	var holder = game.ball.holder
-	var to_hoop: Vector3 = game.hoop_of(team) - pos
-	to_hoop.y = 0.0
+	var to_hoop := hoop_dir()
 	if state == State.SHOOTING:
 		face = to_hoop
-		if shot_type == "HOOK":
+		if shot_type == "HOOK" or shot_type == "POST HOOK":
 			# shoulder to the rim, ball on the far side
 			face = to_hoop.rotated(Vector3.UP, -shot_hand * PI * 0.5)
-	elif move_kind == "STEPBACK":
+	elif move_kind == "STEPBACK" or move_kind == "STEP-AWAY" or screen_set:
 		return
-	elif screen_set:
-		return
+	elif posting:
+		face = -to_hoop          # back to the basket
 	elif holder != null and holder.team != team:
 		# on defence: square up to the ball, unless sprinting back in transition
 		face = game.ball.position - pos
@@ -306,14 +421,14 @@ func _update_facing(dt: float) -> void:
 	if face.length() > 0.01:
 		var want := atan2(face.x, face.z)
 		var rate := 7.0 if has_ball() else 9.0
-		if state == State.SHOOTING:
+		if state == State.SHOOTING or move_kind == "FACE UP":
 			rate = 12.0
 		facing = lerp_angle(facing, want, 1.0 - exp(-rate * dt))
 
 
 # ---------------------------------------------------------------- dribble moves
 
-## Classifies a right-stick flick relative to the ball handler, 2K pro-stick style.
+## Classifies a right-stick tap relative to the ball handler, 2K pro-stick style.
 func classify_flick(flick: Vector3) -> String:
 	var lat := flick.dot(right_vec()) * dribble_side     # + toward the ball hand
 	var fwd := flick.dot(forward_vec())
@@ -326,22 +441,7 @@ func classify_flick(flick: Vector3) -> String:
 	return "HESITATION" if lat > 0.0 else "CROSSOVER"
 
 
-func _read_dribble_moves(inp, move3: Vector3) -> void:
-	if crossing or _cross_queued or move_kind != "":
-		return
-	var flick := Vector3(inp.stick_flick.x, 0.0, inp.stick_flick.y)
-	var kind := ""
-	if flick.length() > 0.5 and move_cd <= 0.0:
-		kind = classify_flick(flick.normalized())
-	elif inp.cross_pressed and move_cd <= 0.0:
-		kind = "CROSSOVER"
-	elif move3.length() > 0.5 and move3.dot(right_vec()) * dribble_side < -0.45:
-		# cutting hard toward the off hand switches hands on its own
-		_cross_queued = true
-		cross_style = "CROSSOVER"
-		return
-	if kind == "":
-		return
+func _begin_move(kind: String) -> void:
 	move_cd = 0.45
 	last_move = kind
 	last_move_t = 0.0
@@ -355,38 +455,98 @@ func _read_dribble_moves(inp, move3: Vector3) -> void:
 			game.on_dribble_move(self, kind, MOVES[kind]["ankles"])
 
 
+func _read_dribble_moves(inp, move3: Vector3) -> void:
+	if crossing or _cross_queued or move_kind != "":
+		return
+	var flick := Vector3(inp.stick_flick.x, 0.0, inp.stick_flick.y)
+	var kind := ""
+	if flick.length() > 0.5:
+		if flick.dot(hoop_dir()) < -0.7:
+			_down_tap_t = 0.0      # half of a rhythm shot
+		if move_cd <= 0.0:
+			kind = classify_flick(flick.normalized())
+			# a stepback needs momentum; standing still a down tap just sets up a rhythm shot
+			if kind == "STEPBACK" and Vector2(vel.x, vel.z).length() < 2.0:
+				kind = ""
+	elif inp.cross_pressed and move_cd <= 0.0:
+		kind = "CROSSOVER"
+	elif move3.length() > 0.5 and move3.dot(right_vec()) * dribble_side < -0.45:
+		# cutting hard toward the off hand switches hands on its own
+		_cross_queued = true
+		cross_style = "CROSSOVER"
+		return
+	if kind != "":
+		_begin_move(kind)
+
+
+func _post_spin_dir() -> Vector3:
+	# spin off the defender toward the baseline side of the rim
+	var dirh := hoop_dir()
+	var base := Vector3(float(game.attack_side(team)), 0.0, 0.0)
+	var d := (dirh + base * 0.6).normalized()
+	return d
+
+
+## Post moves (LT held): face-up pivot, spin, step-away. Shots are handled in
+## _start_shot_button / _start_shot_stick.
+func _read_post_moves(inp, move3: Vector3) -> void:
+	if move_kind != "" or move_cd > 0.0:
+		return
+	var flick := Vector3(inp.stick_flick.x, 0.0, inp.stick_flick.y)
+	var dirh := hoop_dir()
+	var base := Vector3(float(game.attack_side(team)), 0.0, 0.0)
+	var toward_baseline: bool = move3.length() > 0.6 and move3.normalized().dot(base) > 0.75 and move3.normalized().dot(dirh) < 0.6
+	if inp.stick_spin or toward_baseline:
+		posting = false
+		_begin_move("POST SPIN")
+		return
+	if flick.length() > 0.5:
+		var up := flick.dot(dirh)
+		if up > 0.6:
+			posting = false            # pivot and face up the defender
+			_begin_move("FACE UP")
+		elif up < -0.6 and inp.sprint:
+			posting = false
+			_begin_move("STEP-AWAY")
+
+
 func _update_move_timer(dt: float) -> void:
 	if move_kind == "":
 		return
 	move_t += dt
 	var dur: float = MOVES[move_kind]["t"]
-	if move_kind == "SPIN":
+	if move_kind == "SPIN" or move_kind == "POST SPIN":
 		var k := clampf(move_t / dur, 0.0, 1.0)
 		spin_angle = smoothstep(0.0, 1.0, k) * TAU * -dribble_side
 	if move_t >= dur:
-		if move_kind == "SPIN":
+		if move_kind == "SPIN" or move_kind == "POST SPIN":
 			spin_angle = 0.0
 			dribble_side = -dribble_side
-		if move_kind == "STEPBACK":
+		if move_kind == "STEPBACK" or move_kind == "STEP-AWAY":
 			step_window = 0.7
 		move_kind = ""
 
 
 # ---------------------------------------------------------------- shooting
 
-## Picks the shot from the situation, like 2K's contextual shot button.
+## X / Square: picks the shot from the situation, like 2K's shot button.
 func pick_shot_type(inp) -> String:
-	var hoop: Vector3 = game.hoop_of(team)
-	var to_hoop := Vector3(hoop.x - pos.x, 0.0, hoop.z - pos.z)
-	var d := to_hoop.length()
-	var dirh := to_hoop / maxf(d, 0.01)
+	var dirh := hoop_dir()
+	var d := hoop_dist()
 	var move3 := Vector3(inp.move.x, 0.0, inp.move.y)
 	var toward := vel.dot(dirh)
 	var spd := Vector2(vel.x, vel.z).length()
-	var side_stick := absf(move3.dot(right_vec())) > 0.6 and move3.length() > 0.5
-	if step_window > 0.0 or move_kind == "STEPBACK":
+	var mv := move3.normalized() if move3.length() > 0.5 else Vector3.ZERO
+	if posting:
+		if mv.dot(dirh) > 0.5:
+			return "DROP STEP"
+		return "POST HOOK" if is_big() else "POST FADE"
+	if fake_window > 0.0 and d < 3.5:
+		return "STEP THROUGH"
+	if step_window > 0.0 or move_kind == "STEPBACK" or move_kind == "STEP-AWAY":
 		return "STEPBACK"
-	if inp.sprint and side_stick and d < 7.5:
+	# hop: left stick held in an escape direction (sideways or away)
+	if mv != Vector3.ZERO and mv.dot(dirh) < 0.35 and absf(mv.dot(right_vec())) > 0.6 and d < 7.5:
 		return "HOP LAYUP" if d < 3.2 else "HOP SHOT"
 	if d < 2.6 and inp.sprint and toward > 2.5 and spd > 3.5:
 		return "DUNK"
@@ -396,98 +556,213 @@ func pick_shot_type(inp) -> String:
 		return "FLOATER"
 	if d < 4.2 and forward_vec().dot(dirh) < 0.2:
 		return "HOOK"
-	if move3.length() > 0.5 and move3.dot(dirh) < -0.5:
-		return "FADEAWAY"
 	return "JUMPER"
 
 
-func _start_shot(inp) -> void:
+## Right stick held: the direction relative to the rim picks the shot.
+func pick_stick_shot(inp, stick: Vector3) -> String:
+	var dirh := hoop_dir()
+	var side := Vector3(-dirh.z, 0.0, dirh.x)     # to the right when facing the rim
+	var s := stick.normalized()
+	var up := s.dot(dirh)
+	var lat := s.dot(side)
+	var d := hoop_dist()
+	var move3 := Vector3(inp.move.x, 0.0, inp.move.y)
+	var mv := move3.normalized() if move3.length() > 0.5 else Vector3.ZERO
+	shot_hand = signf(lat) if absf(lat) > 0.2 else dribble_side
+	if posting:
+		if up > 0.7:
+			if inp.lt and inp.sprint and d < 2.8:
+				return "POST DUNK"
+			if mv.dot(dirh) > 0.5:
+				return "POST LAYUP"
+			return "POST HOOK" if is_big() else "POST FADE"
+		if up > 0.3:
+			return "POST HOOK"
+		if inp.sprint:
+			_hop_dir = side * signf(lat)
+			return "POST HOP"
+		return "POST FADE"
+	if fake_window > 0.0 and d < 3.5:
+		return "STEP THROUGH"
+	if up > 0.7:
+		if _down_tap_t < 0.5 and d > 3.0:
+			return "RHYTHM SHOT"
+		if d < 2.6:
+			return "DUNK" if inp.sprint and Vector2(vel.x, vel.z).length() > 3.0 else "LAYUP"
+		if d < 4.8:
+			return "FLOATER"
+		return "JUMPER"
+	if up < -0.7:
+		if inp.sprint:
+			_step_motion = step_window <= 0.0
+			return "STEPBACK"
+		return "STEPBACK" if step_window > 0.0 else "JUMPER"
+	if up < -0.3:
+		return "FADEAWAY"
+	if absf(lat) > 0.7:
+		_hop_dir = side * signf(lat)
+		return "HOP LAYUP" if d < 3.2 else "HOP SHOT"
+	return "LAYUP" if d < 2.6 else "FLOATER"
+
+
+func _start_shot_button(inp, move3: Vector3) -> void:
+	_hop_dir = right_vec() * signf(move3.dot(right_vec()))
+	_step_motion = false
+	shot_hand = dribble_side
+	_begin_shot(pick_shot_type(inp), false)
+
+
+func _start_shot_stick(inp, _move3: Vector3, stick: Vector3) -> void:
+	_step_motion = false
+	_begin_shot(pick_stick_shot(inp, stick), true)
+
+
+func _begin_shot(kind: String, by_stick: bool) -> void:
 	_set_state(State.SHOOTING)
-	shot_type = pick_shot_type(inp)
+	shot_type = kind
+	shot_by_stick = by_stick
+	tap_release = false
 	var sp := shot_params()
-	meter_time = (sp["jump_at"] + sp["vy"] / GRAVITY * GREEN_TIME_K) / game.GREEN_CENTER
+	var jump_at: float = sp["jump_at"] + (0.14 if _step_motion else 0.0)
+	meter_time = (jump_at + sp["vy"] / GRAVITY * GREEN_TIME_K) / game.GREEN_CENTER
 	shot_fill = 0.0
 	shot_released = false
 	shot_jumped = false
-	shot_hand = dribble_side
-	var move3 := Vector3(inp.move.x, 0.0, inp.move.y)
-	_hop_dir = right_vec() * signf(move3.dot(right_vec()))
+	shot_contact = 0.0
+	ai_release_at = game.GREEN_CENTER - 0.02 + randfn(0.0, skill_sigma)
 	_gather_from = ball_local
 	crossing = false
 	_cross_queued = false
 	move_kind = ""
 	spin_angle = 0.0
+	posting = false
+	protecting = false
 	game.on_shot_start(self)
+
+
+func jump_time() -> float:
+	return float(shot_params()["jump_at"]) + (0.14 if _step_motion else 0.0)
 
 
 ## Horizontal velocity the shot wants: gather steps, hops, drifts and fades.
 func _shot_motion() -> Vector3:
-	var to_hoop: Vector3 = game.hoop_of(team) - pos
-	to_hoop.y = 0.0
-	var d := to_hoop.length()
-	var dirh := to_hoop / maxf(d, 0.01)
+	var dirh := hoop_dir()
+	var d := hoop_dist()
 	var before_jump := not shot_jumped
+	var side := Vector3(-dirh.z, 0.0, dirh.x)
 	match shot_type:
-		"LAYUP":
+		"LAYUP", "POST LAYUP", "POST DUNK":
 			if before_jump and d > 1.4:
-				return dirh * 3.4
+				return dirh * (3.4 if shot_type == "LAYUP" else 2.5)
 		"DUNK":
 			if d > 1.0:
 				return dirh * 4.6
 		"FLOATER":
 			return dirh * 1.4
-		"HOP SHOT", "HOP LAYUP":
+		"HOP SHOT", "HOP LAYUP", "POST HOP":
 			if before_jump:
 				return _hop_dir * 4.2 + (dirh * 1.5 if shot_type == "HOP LAYUP" else Vector3.ZERO)
-		"FADEAWAY":
+		"FADEAWAY", "POST FADE":
 			if not before_jump:
-				return -dirh * 2.6
+				return -dirh * (2.6 if shot_type == "FADEAWAY" else 2.2)
+		"STEPBACK":
+			if before_jump and _step_motion:
+				return -dirh * 4.5
+		"SPIN JUMPER":
+			if before_jump:
+				return forward_vec() * 2.0
+		"DROP STEP":
+			if before_jump:
+				# swing around the defender's side toward the rim
+				var away: float = game.defender_side(self)
+				return (side * -away * 2.6 + dirh * 2.4)
+		"STEP THROUGH":
+			if before_jump and d > 1.2:
+				return dirh * 3.0
 	return Vector3.ZERO
 
 
-func _update_shot(inp) -> void:
-	var sp := shot_params()
+func _update_shot(inp, shoot_edge: bool, stick_on: bool) -> void:
+	var jt := jump_time()
 	shot_fill = clampf(state_t / meter_time, 0.0, 1.0)
-	if not shot_jumped and not shot_released and state_t >= sp["jump_at"]:
+	if shot_type == "SPIN JUMPER":
+		spin_angle = smoothstep(0.0, 1.0, clampf(state_t / 0.36, 0.0, 1.0)) * TAU * -dribble_side
+		if state_t >= 0.36:
+			spin_angle = 0.0
+	# RT + double tap X while driving turns the drive into a spin jumper
+	if shoot_edge and not tap_release and not shot_jumped and state_t < 0.25 and inp.sprint \
+			and shot_type in ["LAYUP", "DUNK", "FLOATER", "JUMPER"]:
+		shot_type = "SPIN JUMPER"
+		state_t = 0.0
+		var sp := shot_params()
+		meter_time = (float(sp["jump_at"]) + float(sp["vy"]) / GRAVITY * GREEN_TIME_K) / game.GREEN_CENTER
+		ai_release_at = game.GREEN_CENTER - 0.02 + randfn(0.0, skill_sigma)
+		return
+	if not shot_jumped and not shot_released and state_t >= jt:
 		shot_jumped = true
-		vy = sp["vy"]
-		if shot_type == "FADEAWAY":
-			var to_hoop: Vector3 = game.hoop_of(team) - pos
-			to_hoop.y = 0.0
-			vel = -to_hoop.normalized() * 2.6
-	if not shot_released and (not inp.shoot or shot_fill >= 1.0):
+		vy = shot_params()["vy"]
+		if shot_type == "FADEAWAY" or shot_type == "POST FADE":
+			vel = -hoop_dir() * 2.4
+	var holding: bool = stick_on if shot_by_stick else inp.shoot
+	var let_go := false
+	if tap_release:
+		let_go = shoot_edge or (stick_on and not shot_by_stick)
+	else:
+		let_go = not holding
+	if not shot_released and let_go and not shot_jumped and state_t < FAKE_TIME and not (shot_type in NO_FAKE):
+		_pump_fake()
+		return
+	if not shot_released and let_go and not shot_jumped and shot_type in NO_FAKE:
+		let_go = false       # committed: the release lands when the feet leave the floor
+		if state_t >= jt - 0.01:
+			let_go = true
+	if not shot_released and (let_go or shot_fill >= 1.0):
 		shot_released = true
 		release_t = state_t
+		spin_angle = 0.0
 		game.release_shot(self, shot_fill)
 	if shot_released and on_ground() and state_t - release_t > 0.25:
 		_set_state(State.NORMAL)
+
+
+func _pump_fake() -> void:
+	_set_state(State.NORMAL)
+	shot_released = false
+	fake_window = 0.8
+	last_move = "PUMP FAKE"
+	last_move_t = 0.0
+	dribble_phase = 0.0
+	_catch_local = ball_local
+	_catch_t = 0.0
+	game.on_pump_fake(self)
 
 
 ## Where the ball sits at the top of each shot, in local space.
 func _set_point() -> Vector3:
 	var h := shot_hand
 	match shot_type:
-		"LAYUP", "HOP LAYUP":
+		"LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH":
 			return Vector3(0.18 * h, 2.08, 0.42)
-		"DUNK":
+		"DUNK", "POST DUNK", "ALLEY-OOP":
 			return Vector3(0.1 * h, 2.32, 0.5)
 		"FLOATER":
 			return Vector3(0.14 * h, 2.02, 0.34)
-		"HOOK":
+		"HOOK", "POST HOOK":
 			return Vector3(0.5 * h, 2.2, -0.02)
 	return Vector3(0.1, 1.98, 0.18)
 
 
 # ---------------------------------------------------------------- dribble
 
-static func dribble_height(u: float) -> float:
+static func dribble_height(u: float, top: float) -> float:
 	# Hand pushes the ball down, it accelerates to the floor, rebounds and
 	# decelerates back into the palm. C1-continuous across the loop.
 	if u < 0.42:
 		var k := u / 0.42
-		return lerpf(DRIBBLE_TOP, BALL_R, k * k)
+		return lerpf(top, BALL_R, k * k)
 	var k2 := (u - 0.42) / 0.58
-	return lerpf(BALL_R, DRIBBLE_TOP, 1.0 - (1.0 - k2) * (1.0 - k2))
+	return lerpf(BALL_R, top, 1.0 - (1.0 - k2) * (1.0 - k2))
 
 
 func _update_ball_local(dt: float) -> void:
@@ -497,19 +772,29 @@ func _update_ball_local(dt: float) -> void:
 		if shot_released:
 			return
 		# gather into the pocket, then up to the shot's set point
-		var k := clampf(state_t / maxf(shot_params()["jump_at"] + 0.06, 0.2), 0.0, 1.0)
+		var k := clampf(state_t / maxf(jump_time() + 0.06, 0.2), 0.0, 1.0)
+		if shot_type == "ALLEY-OOP":
+			k = 1.0
 		k = k * k * (3.0 - 2.0 * k)
 		var pocket := Vector3(0.05, 1.25, 0.32)
-		if shot_type == "HOOK":
+		if shot_type == "HOOK" or shot_type == "POST HOOK":
 			pocket = Vector3(0.35 * shot_hand, 1.3, 0.1)
 		var a := _gather_from.lerp(pocket, clampf(k * 2.0, 0.0, 1.0))
-		ball_local = a.lerp(_set_point(), clampf(k * 2.0 - 1.0, 0.0, 1.0))
+		var target_pt := a.lerp(_set_point(), clampf(k * 2.0 - 1.0, 0.0, 1.0))
+		if shot_type == "ALLEY-OOP":
+			ball_local = ball_local.lerp(_set_point(), 1.0 - exp(-18.0 * dt))
+		else:
+			ball_local = target_pt
 		return
 	if state == State.PASSING:
 		return
 
 	var spd := Vector2(vel.x, vel.z).length()
 	var freq := 1.6 + spd * 0.2
+	var top := DRIBBLE_TOP
+	if posting or protecting:
+		top = 0.62
+		freq = 2.2
 	var prev := dribble_phase
 	# hesitations, spins and stepbacks palm the ball at the top for a beat
 	var hold := move_kind != "" and not (move_kind == "HESITATION" and move_t > 0.3)
@@ -532,12 +817,19 @@ func _update_ball_local(dt: float) -> void:
 		game.on_dribble_move(self, cross_style, MOVES[cross_style]["ankles"])
 
 	var lateral := dribble_side * 0.3
-	if move_kind == "SPIN":
+	if move_kind == "SPIN" or move_kind == "POST SPIN":
 		# the ball swaps hands as the body comes round
-		var sk := smoothstep(0.3, 0.9, move_t / float(MOVES["SPIN"]["t"]))
+		var sk := smoothstep(0.3, 0.9, move_t / float(MOVES[move_kind]["t"]))
 		lateral = lerpf(dribble_side, -dribble_side, sk) * 0.3
 	var fwd := 0.3 + spd * 0.045
-	var y := dribble_height(dribble_phase)
+	if posting:
+		# back to the defender: ball out front, on the hand away from him
+		fwd = 0.38
+		lateral = dribble_side * 0.34
+	elif protecting:
+		fwd = 0.12
+		lateral = dribble_side * 0.4
+	var y := dribble_height(dribble_phase, top)
 	if crossing:
 		var prog := clampf((dribble_phase - _cross_start) / maxf(1.0 - _cross_start, 0.01), 0.0, 1.0)
 		lateral = lerpf(dribble_side, -dribble_side, smoothstep(0.1, 0.9, prog)) * 0.3
@@ -545,7 +837,7 @@ func _update_ball_local(dt: float) -> void:
 		match cross_style:
 			"BETWEEN THE LEGS":
 				fwd = lerpf(fwd, 0.02, bell)       # bounced through the stance
-				y = minf(y, lerpf(DRIBBLE_TOP, 0.55, bell))
+				y = minf(y, lerpf(top, 0.55, bell))
 			"BEHIND THE BACK":
 				fwd = lerpf(fwd, -0.3, bell)       # wrapped behind the hips
 	var target := Vector3(lateral, y, fwd)

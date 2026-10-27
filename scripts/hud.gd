@@ -42,6 +42,7 @@ func _draw() -> void:
 	_draw_banner()
 	_draw_user_tag()
 	_draw_player_labels()
+	_draw_icon_pass()
 	_draw_help()
 
 
@@ -123,6 +124,8 @@ func _draw_meter() -> void:
 	draw_rect(Rect2(sp.x - 6, bottom - fill * h - 1.5, w + 12, 3), fcol)
 	# live contest under the meter
 	var label: String = game.contest_label(contest)
+	if shooting and who.shot_contact > 0.15:
+		label += " + BUMPED"
 	_text(Vector2(sp.x - 70, bottom + 26), label, 14, _contest_color(contest), HORIZONTAL_ALIGNMENT_CENTER, w + 140)
 
 
@@ -140,7 +143,10 @@ func _draw_feedback() -> void:
 	var r := Rect2(cx - 220, 120, 440, 66)
 	draw_style_box(_panel, r)
 	_text(Vector2(cx - 220, 150), who + title, 24, Color(_grade_color(grade), a), HORIZONTAL_ALIGNMENT_CENTER, 440)
-	var sub := "%s  ·  %s  ·  %d%% shot  ·  %d PT" % [ls.get("type", "JUMPER"), ls["label"], int(round(ls["chance"] * 100.0)), ls["points"]]
+	var label: String = ls["label"]
+	if ls.get("bumped", false):
+		label += " + BUMPED"
+	var sub := "%s  ·  %s  ·  %d%% shot  ·  %d PT" % [ls.get("type", "JUMPER"), label, int(round(ls["chance"] * 100.0)), ls["points"]]
 	_text(Vector2(cx - 220, 176), sub, 15, Color(_contest_color(ls["contest"]), a), HORIZONTAL_ALIGNMENT_CENTER, 440)
 
 
@@ -182,7 +188,11 @@ func _draw_player_labels() -> void:
 			_text(sp - Vector2(100, 0), up.last_move, 15, Color(C_YELLOW, a), HORIZONTAL_ALIGNMENT_CENTER, 200)
 	for p in game.players:
 		var label := ""
-		if p.screen_t > 0.0:
+		if p.alley_t > 0.0:
+			label = "ALLEY"
+		elif p.posting:
+			label = "POST"
+		elif p.screen_t > 0.0:
 			label = "SCREEN"
 		elif p.roll_t > 0.0:
 			label = "ROLL"
@@ -195,11 +205,31 @@ func _draw_player_labels() -> void:
 		_text(sp2 - Vector2(50, 0), label, 13, C_TEXT, HORIZONTAL_ALIGNMENT_CENTER, 100)
 
 
+## RB held: button icons over each teammate for icon passing.
+func _draw_icon_pass() -> void:
+	var h = game.human
+	if h == null or not h.icon_mode or game.autoplay:
+		return
+	var cols := {"A": C_GREEN, "B": C_RED, "X": Color(0.35, 0.6, 1.0), "Y": C_YELLOW}
+	var keys := {"A": "K", "B": "L", "X": "J", "Y": "I"}
+	for i in mini(h.icon_targets.size(), 4):
+		var m = game.teams[game.human_team][h.icon_targets[i]]
+		var anchor: Vector3 = m.global_position + Vector3(0, 2.55, 0)
+		if cam.is_position_behind(anchor):
+			continue
+		var sp := cam.unproject_position(anchor)
+		var b: String = h.ICON_BUTTONS[i]
+		draw_circle(sp, 15, cols[b])
+		_text(sp + Vector2(-15, 6), b, 17, Color(0.05, 0.05, 0.08), HORIZONTAL_ALIGNMENT_CENTER, 30)
+		_text(sp + Vector2(-30, 32), keys[b], 12, C_TEXT, HORIZONTAL_ALIGNMENT_CENTER, 60)
+
+
 func _draw_help() -> void:
 	var lines := [
-		"WASD move  ·  Shift sprint  ·  Arrows dribble moves  ·  Q switch  ·  V camera  ·  P pause",
-		"Offence: hold J/Space shoot, release in the green  ·  K pass  ·  hold L call screen",
-		"Defence: J steal  ·  I/Space jump to block or rebound  ·  K switch player",
+		"WASD move  ·  Shift sprint  ·  Arrows: tap = dribble/post moves, hold = shot stick  ·  V camera  ·  P pause",
+		"Offence: hold J shoot (tap = pump fake)  ·  K pass  ·  L bounce  ·  I lob, I I alley-oop  ·  U post up  ·  O+button icon pass  ·  Q call play",
+		"Defence: J steal  ·  I/Space block, rebound  ·  U intense D  ·  hold Down arrow (or H) hands up  ·  K switch  ·  1-4 coaching",
+		"Coach: " + game.coaching_text(game.human_team),
 	]
 	var y := size.y - 18.0 - (lines.size() - 1) * 20.0
 	for l in lines:

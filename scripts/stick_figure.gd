@@ -42,6 +42,10 @@ var _w_shoot := 0.0
 var _w_air := 0.0
 var _w_fade := 0.0
 var _w_screen := 0.0
+var _w_intense := 0.0
+var _w_post := 0.0
+var _w_protect := 0.0
+var _bump := Vector3.ZERO
 var _hand_free: Array[Vector3] = [Vector3(-0.25, 0.9, 0.0), Vector3(0.25, 0.9, 0.0)]
 var _contact_w: Array[float] = [0.0, 0.0]
 var _contact_last: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
@@ -128,8 +132,12 @@ func update_pose(dt: float) -> void:
 	if defending:
 		t_def = 1.0
 		t_crouch = 0.8 if Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.0 else 0.45
+		if p.intense:
+			t_crouch = 1.0
 	elif with_ball and st == S_NORMAL:
 		t_crouch = 0.38
+		if p.posting or p.protecting:
+			t_crouch = 0.7
 	if st == S_SHOOTING:
 		t_def = 0.0
 		t_crouch = 0.55 if (p.state_t < JUMP_DIP and not air) else 0.0
@@ -137,6 +145,8 @@ func update_pose(dt: float) -> void:
 		t_gait = 0.0
 		t_crouch = 0.0
 	var t_up := 1.0 if st == S_CONTEST else 0.0
+	if p.hands_up and st == S_NORMAL:
+		t_up = 0.85
 	if defending and holder.state == S_SHOOTING and not holder.shot_released \
 			and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 2.5:
 		t_up = maxf(t_up, 0.75)
@@ -154,11 +164,20 @@ func update_pose(dt: float) -> void:
 	_w_follow = _approach(_w_follow, t_follow, 16.0, dt)
 	_w_shoot = _approach(_w_shoot, t_shoot, 14.0, dt)
 	_w_air = _approach(_w_air, 1.0 if air else 0.0, 12.0, dt)
-	var fading: bool = st == S_SHOOTING and p.shot_type == "FADEAWAY" and air
+	var fading: bool = st == S_SHOOTING and (p.shot_type == "FADEAWAY" or p.shot_type == "POST FADE") and air
 	_w_fade = _approach(_w_fade, 1.0 if fading else 0.0, 10.0, dt)
 	_w_screen = _approach(_w_screen, 1.0 if p.screen_set else 0.0, 10.0, dt)
+	_w_intense = _approach(_w_intense, 1.0 if p.intense and not p.hands_up else 0.0, 8.0, dt)
+	_w_post = _approach(_w_post, 1.0 if p.posting and st == S_NORMAL else 0.0, 8.0, dt)
+	_w_protect = _approach(_w_protect, 1.0 if p.protecting and st == S_NORMAL else 0.0, 8.0, dt)
+	# body contact: the torso gives in the direction of the hit
+	var bump_target := Vector3.ZERO
+	if p.bump_t > 0.0:
+		bump_target = inv * p.bump_dir * (p.bump_t / 0.3)
+	_bump = _bump.lerp(bump_target, 1.0 - exp(-14.0 * dt))
 	var one_hand: bool = st == S_SHOOTING and p.is_one_hand_shot()
-	var knee_drive: bool = st == S_SHOOTING and p.shot_type in ["LAYUP", "HOP LAYUP", "DUNK", "FLOATER"]
+	var knee_drive: bool = st == S_SHOOTING and p.shot_type in ["LAYUP", "HOP LAYUP", "DUNK", "FLOATER",
+		"POST LAYUP", "DROP STEP", "STEP THROUGH", "POST DUNK", "ALLEY-OOP"]
 	var shot_hand: float = p.shot_hand
 
 	# ---- gait
@@ -173,6 +192,8 @@ func update_pose(dt: float) -> void:
 	var pelvis := Vector3(0.0, 0.98 - _w_crouch * 0.24 - bob, -_w_crouch * 0.04)
 	var lean_f := clampf(v_local.z * 0.04, -0.15, 0.3) * (1.0 - _w_shoot) + _w_crouch * 0.25 - _w_fade * 0.32
 	var lean_s := clampf(v_local.x * 0.025, -0.12, 0.12)
+	lean_f += _bump.z * 0.25 + _w_post * 0.1
+	lean_s += _bump.x * 0.25
 	var chest := pelvis + Vector3(sin(lean_s), 1.0, sin(lean_f)).normalized() * 0.52
 	var neck := chest + Vector3(0.0, 0.08, 0.015)
 	var head := neck + Vector3(0.0, HEAD_R + 0.02, 0.01)
@@ -211,6 +232,11 @@ func update_pose(dt: float) -> void:
 		free = free.lerp(sh[i] + Vector3(s * 0.4, -0.12, 0.24 + 0.04 * sin(_gait * 0.5 + s)), _w_def)
 		if with_ball and st == S_NORMAL:
 			free = sh[i] + Vector3(s * 0.16, -0.3, 0.3)     # off-hand guards the ball
+		free = free.lerp(sh[i] + Vector3(s * 0.55, -0.02, 0.32), _w_intense)   # wide, active hands
+		if with_ball and not is_equal_approx(s, dhand):
+			# off arm: bar the defender behind in the post, shield out front when protecting
+			free = free.lerp(sh[i] + Vector3(s * 0.32, -0.18, -0.22), _w_post)
+			free = free.lerp(sh[i] + Vector3(s * 0.36, -0.12, 0.22), _w_protect)
 		free = free.lerp(sh[i] + Vector3(s * 0.07, 0.57, 0.1), _w_up)
 		free = free.lerp(sh[i] + Vector3(-s * 0.15, -0.25, 0.2), _w_screen)   # arms crossed on a screen
 		if one_hand and not is_equal_approx(s, shot_hand):
@@ -218,11 +244,11 @@ func update_pose(dt: float) -> void:
 		var follow := Vector3(-0.03, 0.56, 0.24) if s > 0.0 else Vector3(0.06, 0.42, 0.2)
 		if is_equal_approx(s, shot_hand):
 			match p.shot_type:
-				"LAYUP", "HOP LAYUP", "FLOATER":
+				"LAYUP", "HOP LAYUP", "FLOATER", "POST LAYUP", "DROP STEP", "STEP THROUGH":
 					follow = Vector3(0.0, 0.55, 0.35)
-				"DUNK":
+				"DUNK", "POST DUNK", "ALLEY-OOP":
 					follow = Vector3(0.0, 0.3, 0.5)
-				"HOOK":
+				"HOOK", "POST HOOK":
 					follow = Vector3(s * 0.25, 0.58, 0.0)
 		free = free.lerp(sh[i] + follow, _w_follow)
 		free = free.lerp(sh[i] + Vector3(-s * 0.06, -0.08, 0.56), _w_pass)

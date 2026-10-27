@@ -23,6 +23,8 @@ func _m(p) -> Dictionary:
 			"cut": randf_range(2.0, 6.0), "cutting": 0.0, "cut_target": Vector3.ZERO,
 			"contest_delay": -1.0, "steal_cd": randf_range(1.0, 3.0), "drift": Vector3.ZERO,
 			"guard": p.pos, "cross": false, "flick": Vector3.ZERO, "call_screen": 0.0,
+			"spread": 1.0, "rel_set": false, "fake": false, "post": 0.0, "post_move": "",
+			"alley": false, "intense": false,
 		}
 	return _mem[p]
 
@@ -56,7 +58,9 @@ func think(p, g, dt: float):
 			_seek(p, spot + flat(hoop - spot).normalized() * 1.8, inp, 0.6, 6.0)
 		return inp
 	var holder = g.ball.holder
-	if holder == null:
+	if holder == null and p.alley_t > 0.0:
+		_alley_run(p, inp)
+	elif holder == null:
 		_loose_ball(p, g, inp, m)
 	elif holder.team == p.team:
 		if holder != p and (p.screen_t > 0.0 or p.roll_t > 0.0):
@@ -131,7 +135,27 @@ func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
 
 	# mid-shot: keep holding until the chosen release point on the meter
 	if p.state == S_SHOOTING:
-		inp.shoot = not p.shot_released and p.shot_fill < m["release_at"]
+		if not m["rel_set"]:
+			m["rel_set"] = true
+			# the release lands a tick or two after the CPU lets go
+			var lag: float = 1.5 / 60.0 / maxf(p.meter_time, 0.2)
+			p.ai_release_at = g.GREEN_CENTER - lag + randfn(0.0, p.skill_sigma * m["spread"])
+		if m["fake"]:
+			# pump fake: let go before the shot commits, then go again
+			inp.shoot = p.state_t < 0.06
+			if p.state_t >= 0.06:
+				m["fake"] = false
+				m["decide"] = randf_range(0.2, 0.45)
+				m["step_shot"] = randf() < 0.7
+			return
+		if p.tap_release:
+			inp.shoot = p.shot_fill >= p.ai_release_at   # alley-oop finish: a timed tap
+		else:
+			inp.shoot = not p.shot_released and p.shot_fill < p.ai_release_at
+		return
+	m["rel_set"] = false
+	if m["post"] > 0.0 and p.state == S_NORMAL:
+		_post_up(p, g, inp, m, dt, hoop)
 		return
 
 	m["decide"] -= dt
@@ -173,17 +197,24 @@ func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
 		m["drive"] = false
 		m["hold"] = 0.0
 		# CPU timing: aim for the green with some spread, worse when contested
-		var spread: float = p.skill_sigma * (1.0 + 0.8 * clampf(1.5 - near_def, 0.0, 1.0))
-		# (-0.02: the release lands one tick after the CPU lets go)
-		m["release_at"] = g.GREEN_CENTER - 0.02 + randfn(0.0, spread)
+		m["spread"] = 1.0 + 0.5 * clampf(1.5 - near_def, 0.0, 1.0)
+		# sometimes sell a pump fake first when a defender is close
+		m["fake"] = near_def < 1.3 and d_hoop < 7.5 and randf() < 0.14
 		inp.shoot = true
 		# attack the rim at full speed: wings and bigs throw it down
 		inp.sprint = d_hoop < 3.0 and (p.idx >= 2 or randf() < 0.3) and Vector2(p.vel.x, p.vel.z).length() > 3.5
 		inp.move = Vector2(hoop.x - p.pos.x, hoop.z - p.pos.z).normalized() if inp.sprint else Vector2.ZERO
 		return
+	if m["alley"] and p.state == S_NORMAL:
+		m["alley"] = false
+		inp.pass_pressed = true
+		inp.pass_kind = "alley"
+		m["hold"] = 0.0
+		return
 	if m["wants_pass"] >= 0 and p.state == S_NORMAL:
 		inp.pass_pressed = true
 		inp.pass_target = m["wants_pass"]
+		inp.pass_kind = _pass_kind(p, g, g.teams[p.team][m["wants_pass"]])
 		m["wants_pass"] = -1
 		m["hold"] = 0.0
 		return
@@ -201,7 +232,20 @@ func _handler_decide(p, g, m: Dictionary, d_hoop: float, near_def: float, hoop: 
 			if bp[0] >= 0 and bp[1] > 2.0:
 				m["wants_pass"] = bp[0]
 		return
+	var focus: int = g.coaching[p.team]["focus"]
 	var range_ok := d_hoop < (7.9 if p.is_shooter else 5.2)
+	# alley-oop to a cutter or roller with a step on his man
+	var ar = g.alley_receiver(p)
+	if ar != null and flat_dist(ar.pos, hoop) < 6.0 and (ar.roll_t > 0.0 or _m(ar)["cutting"] > 0.0) \
+			and _nearest_opp_dist(ar, g) > 1.2 and randf() < 0.35:
+		m["alley"] = true
+		return
+	# bigs back down in the post
+	if p.is_big() and d_hoop < 5.5 and d_hoop > 2.2 and near_def < 1.8 and randf() < 0.4:
+		m["post"] = randf_range(1.2, 2.6)
+		m["post_move"] = ["shoot", "shoot", "spin", "face", "kick", "drop"][randi() % 6]
+		m["aggr"] = randf() < 0.5
+		return
 	if d_hoop < 2.4 and (near_def > 1.1 or randf() < 0.25):
 		m["wants_shot"] = true
 		return
@@ -233,7 +277,7 @@ func _handler_decide(p, g, m: Dictionary, d_hoop: float, near_def: float, hoop: 
 			m["step_shot"] = true
 		m["target"] = Vector3(hoop.x - s * 1.4, 0.0, randf_range(-1.5, 1.5))
 		return
-	if near_def < 2.5 and randf() < 0.35:
+	if near_def < 2.5 and randf() < (0.55 if focus == 1 else 0.35):
 		m["drive"] = true
 		m["cross"] = randf() < 0.5
 		m["target"] = Vector3(hoop.x - s * 1.4, 0.0, randf_range(-1.5, 1.5))
@@ -244,6 +288,62 @@ func _handler_decide(p, g, m: Dictionary, d_hoop: float, near_def: float, hoop: 
 	t.x = clampf(t.x, -Court.HALF_L + 1.0, Court.HALF_L - 1.0)
 	t.z = clampf(t.z, -Court.HALF_W + 0.6, Court.HALF_W - 0.6)
 	m["target"] = t
+
+
+## Lob or bounce it when a defender sits in the passing lane.
+func _pass_kind(p, g, t) -> String:
+	var lane := false
+	for o in g.teams[1 - p.team]:
+		if _seg_dist(p.pos, t.pos, o.pos) < 0.9:
+			lane = true
+	var dist := flat_dist(p.pos, t.pos)
+	if lane and dist > 5.0:
+		return "lob"
+	if lane or (dist < 6.0 and randf() < 0.25):
+		return "bounce"
+	return "chest"
+
+
+## Backing down in the post (LT), then a post move.
+func _post_up(p, g, inp, m: Dictionary, dt: float, hoop: Vector3) -> void:
+	m["post"] -= dt
+	inp.lt = true
+	var to_h := flat(hoop - p.pos).normalized()
+	inp.move = Vector2(to_h.x, to_h.z) * 0.8
+	inp.sprint = m.get("aggr", false)
+	if m["post"] > 0.0 and p.hoop_dist() > 2.0:
+		return
+	m["post"] = 0.0
+	m["decide"] = randf_range(0.3, 0.6)
+	match m["post_move"]:
+		"shoot":
+			m["spread"] = 1.2
+			inp.move = Vector2.ZERO
+			inp.shoot = true
+		"drop":
+			m["spread"] = 1.1
+			inp.shoot = true            # left stick at the rim: drop step
+		"spin":
+			inp.stick_spin = true
+			m["drive"] = true
+			m["target"] = flat(hoop) - Vector3(g.attack_side(p.team) * 1.4, 0.0, 0.0)
+		"face":
+			inp.stick_flick = Vector2(to_h.x, to_h.z)
+			m["step_shot"] = randf() < 0.5
+		"kick":
+			var bp := _best_pass(p, g)
+			if bp[0] >= 0:
+				m["wants_pass"] = bp[0]
+			else:
+				inp.shoot = true
+
+
+## Running onto an alley-oop lob: get to the spot and go up for it.
+func _alley_run(p, inp) -> void:
+	_seek(p, p.alley_spot, inp, 0.1, 0.5)
+	inp.sprint = true
+	if p.alley_t < 0.62 and flat_dist(p.pos, p.alley_spot) < 1.4:
+		inp.jump_pressed = true
 
 
 func _off_ball(p, g, inp, m: Dictionary, dt: float) -> void:
@@ -260,9 +360,14 @@ func _off_ball(p, g, inp, m: Dictionary, dt: float) -> void:
 	if m["cut"] <= 0.0:
 		m["cut"] = randf_range(3.5, 7.0)
 		m["drift"] = Vector3(randf_range(-0.8, 0.8), 0.0, randf_range(-0.8, 0.8))
-		if randf() < 0.45 and flat_dist(handler.pos, hoop) < 9.0:
+		var focus: int = g.coaching[p.team]["focus"]
+		var cut_p: float = [0.45, 0.65, 0.25][focus]
+		if randf() < cut_p and flat_dist(handler.pos, hoop) < 9.0:
 			m["cutting"] = 1.8
 			m["cut_target"] = Vector3(hoop.x - s * 1.2, 0.0, randf_range(-1.0, 1.0))
+	if g.coaching[p.team]["focus"] == 2 and p.idx < 4:
+		spot = flat(hoop).lerp(spot, 1.12)       # spread the floor
+		spot.z = clampf(spot.z, -Court.HALF_W + 0.4, Court.HALF_W - 0.4)
 	# spacing: don't crowd the ball
 	if flat_dist(spot, handler.pos) < 2.6:
 		spot += flat(spot - handler.pos).normalized() * 2.2
@@ -302,6 +407,8 @@ func _guard_spot(p, g, man, on_ball: bool) -> Vector3:
 	var man_d := to_hoop.length()
 	var dirh := to_hoop / maxf(man_d, 0.01)
 	var gap := clampf(0.85 + (man_d - 6.0) * 0.06, 0.7, 1.4) if on_ball else clampf(1.6 + man_d * 0.12, 1.6, 3.0)
+	var pressure: int = g.coaching[p.team]["pressure"]
+	gap *= [1.0, 0.75, 1.35][pressure]
 	return flat(man.pos) + dirh * gap
 
 
@@ -314,7 +421,7 @@ func _defend(p, g, inp, m: Dictionary, dt: float) -> void:
 	if not on_ball:
 		target = target.lerp(flat(holder.pos), 0.2)
 		# help when the ball gets deep and I'm the closest helper
-		if flat_dist(holder.pos, hoop) < 3.2:
+		if flat_dist(holder.pos, hoop) < 3.2 and g.coaching[p.team]["help"]:
 			var closest := true
 			for t in g.teams[p.team]:
 				if t != p and g.teams[holder.team][t.idx] != holder and flat_dist(t.pos, holder.pos) < flat_dist(p.pos, holder.pos):
@@ -325,6 +432,14 @@ func _defend(p, g, inp, m: Dictionary, dt: float) -> void:
 	var lag := 4.5 if on_ball else 3.0
 	m["guard"] = (m["guard"] as Vector3).lerp(target, 1.0 - exp(-lag * dt))
 	_seek(p, m["guard"], inp, 0.25, 3.0)
+
+	# on the ball: dig in with intense D, hands up on a stationary handler
+	var close_to_man := flat_dist(p.pos, man.pos) < 1.7
+	if on_ball and close_to_man:
+		if randf() < 0.01:
+			m["intense"] = randf() < 0.5
+		inp.lt = m["intense"] or man.posting
+		inp.hands_up = Vector2(man.vel.x, man.vel.z).length() < 1.5 and flat_dist(man.pos, hoop) < 8.5
 
 	# close out and contest a shot
 	if holder.state == S_SHOOTING and not holder.shot_released:
@@ -369,7 +484,8 @@ func _loose_ball(p, g, inp, m: Dictionary) -> void:
 	for t in g.teams[p.team]:
 		if t != p and flat_dist(t.pos, land) < my_d:
 			rank += 1
-	if rank < 2 or my_d < 2.5:
+	var crashers := 3 if g.coaching[p.team]["crash"] else 2
+	if rank < crashers or my_d < 2.5:
 		_seek(p, land, inp, 0.1, 2.0)
 		if bp.y > 1.9 and bp.y < 3.4 and bv.y < 0.5 and flat_dist(p.pos, bp) < 1.1 and p.on_ground():
 			inp.jump_pressed = true

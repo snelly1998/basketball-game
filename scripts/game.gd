@@ -51,6 +51,14 @@ var banner_t := 0.0
 var live_contest := 0.0            # contest on the user's shot while the meter runs
 var stats := {"fga": [0, 0], "fgm": [0, 0], "greens": 0}
 
+## On-the-fly coaching (D-pad), one set per team.
+const FOCUS_NAMES := ["BALANCED", "ATTACK THE RIM", "SPREAD THE FLOOR"]
+const PRESSURE_NAMES := ["NORMAL D", "TIGHT D", "SAG OFF"]
+var coaching := [
+	{"focus": 0, "pressure": 0, "crash": false, "help": true},
+	{"focus": 0, "pressure": 0, "crash": false, "help": true},
+]
+
 
 func setup(cam: Camera3D, p_autoplay := false) -> void:
 	camera = cam
@@ -133,6 +141,8 @@ func tick(dt: float) -> void:
 	for p in players:
 		if p == ball.holder and inputs[p].screen:
 			call_screen(p)
+		if inputs[p].coach >= 0:
+			_coach(p.team, inputs[p].coach)
 	for p in players:
 		p.sim(dt, inputs[p])
 	_separate()
@@ -167,22 +177,38 @@ func _separate() -> void:
 			var dz: float = b.pos.z - a.pos.z
 			var l := sqrt(dx * dx + dz * dz)
 			if l < 0.62 and l > 0.0001:
+				var nrm := Vector3(dx / l, 0.0, dz / l)     # from a to b
+				var opp: bool = a.team != b.team
 				# a set screen doesn't give ground, and defenders who run into it get hung up
 				var wa := 0.5
 				var wb := 0.5
-				if a.screen_set and b.team != a.team:
+				if a.screen_set and opp:
 					wa = 0.0
 					wb = 1.0
 					b.stumble(0.12)
-				elif b.screen_set and a.team != b.team:
+				elif b.screen_set and opp:
 					wa = 1.0
 					wb = 0.0
 					a.stumble(0.12)
+				elif opp and (a.posting or b.posting):
+					# backing down: the post player moves the defender, harder with RT
+					var poster = a if a.posting else b
+					var into: float = poster.vel.dot(nrm if poster == a else -nrm)
+					if into > 0.3:
+						var w: float = 0.25 if poster.aggressive else 0.4
+						if (b if poster == a else a).intense:
+							w += 0.1          # a defender digging in gives up less
+						wa = w if poster == a else 1.0 - w
+						wb = 1.0 - wa
+				if opp:
+					_contact(a, b, nrm)
 				var push := 0.62 - l
 				a.pos.x -= dx / l * push * wa
 				a.pos.z -= dz / l * push * wa
 				b.pos.x += dx / l * push * wb
 				b.pos.z += dz / l * push * wb
+	for p in players:
+		p.contact_cd = maxf(0.0, p.contact_cd - 1.0 / 60.0)
 	# nobody stands directly under the rim (keeps layups finishable)
 	for p in players:
 		for side in [-1, 1]:
@@ -194,6 +220,112 @@ func _separate() -> void:
 				p.pos.x = hx + out.x
 				p.pos.z = out.y
 		p.sync_transform()
+
+
+## Body contact between two opponents who are touching. Running into someone
+## at speed is a bump: both lose speed and the runner is knocked off line.
+## Any contact on a shooter during the gather bothers the shot.
+func _contact(a, b, nrm: Vector3) -> void:
+	var closing: float = (a.vel - b.vel).dot(nrm)    # > 0: moving into each other
+	for me in [a, b]:
+		if me.state == Player.State.SHOOTING and not me.shot_released and me.has_ball():
+			# leaning on a shooter adds a little; a real collision (below) adds more
+			if me.shot_contact < 0.35:
+				me.shot_contact = minf(me.shot_contact + 0.004 + maxf(closing, 0.0) * 0.004, 0.35)
+		if not me.on_ground():
+			me.vel *= 0.92
+	if closing < 3.0 or a.contact_cd > 0.0 or b.contact_cd > 0.0:
+		return
+	var strength := clampf((closing - 3.0) / 4.0 + 0.15, 0.15, 0.6)
+	# the one doing the running gets moved; a set defender holds his ground
+	var a_run: float = maxf(a.vel.dot(nrm), 0.0)
+	var b_run: float = maxf(-b.vel.dot(nrm), 0.0)
+	for pair in [[a, nrm, a_run, b_run], [b, -nrm, b_run, a_run]]:
+		var me = pair[0]
+		var n: Vector3 = pair[1]
+		var mine: float = pair[2]
+		var theirs: float = pair[3]
+		var share := 0.5
+		if mine + theirs > 0.01:
+			share = mine / (mine + theirs)
+		# lose the speed going into the other player, and get turned off line
+		var into: float = me.vel.dot(n)
+		if into > 0.0:
+			me.vel -= n * into * (0.5 + 0.4 * share)
+		var off := Vector3(-n.z, 0.0, n.x) * (1.0 if randf() < 0.5 else -1.0)
+		me.vel += off * share * closing * 0.25
+		me.bump(-n, strength * (0.3 + 0.7 * share))
+		me.contact_cd = 0.8
+		if share > 0.75 and me.on_ground() and me.state == Player.State.NORMAL:
+			me.stumble(0.08 + 0.12 * share)
+	if autoplay and strength > 0.45:
+		print("  contact %s vs %s %.2f" % [a.role, b.role, strength])
+
+
+func nearest_opponent_dist(p) -> float:
+	var best := 999.0
+	for d in teams[1 - p.team]:
+		best = minf(best, flat_dist(d.pos, p.pos))
+	return best
+
+
+## Which side (+1 right / -1 left, facing the rim) the closest defender is on.
+func defender_side(p) -> float:
+	var dirh: Vector3 = p.hoop_dir()
+	var side := Vector3(-dirh.z, 0.0, dirh.x)
+	var best = null
+	var best_d := 999.0
+	for d in teams[1 - p.team]:
+		var dd := flat_dist(d.pos, p.pos)
+		if dd < best_d:
+			best_d = dd
+			best = d
+	if best == null:
+		return 1.0
+	var s: float = (best.pos - p.pos).dot(side)
+	return 1.0 if s >= 0.0 else -1.0
+
+
+## A pump fake: nearby CPU defenders may bite and leave their feet.
+func on_pump_fake(p) -> void:
+	for d in teams[1 - p.team]:
+		if d == user_player and not autoplay:
+			continue
+		if flat_dist(d.pos, p.pos) > 2.4 or not d.on_ground() or d.state != Player.State.NORMAL:
+			continue
+		var chance := 0.45 if d.intense else 0.38
+		if randf() < chance:
+			d.state = Player.State.CONTEST
+			d.state_t = 0.0
+			d.vy = 3.6
+			if p == user_player or autoplay:
+				_show_banner("BIT ON THE FAKE", 0.8)
+
+
+func _coach(team: int, button: int) -> void:
+	var c: Dictionary = coaching[team]
+	var text := ""
+	match button:
+		0:
+			c["focus"] = (int(c["focus"]) + 1) % FOCUS_NAMES.size()
+			text = "OFFENCE: " + FOCUS_NAMES[c["focus"]]
+		1:
+			c["pressure"] = (int(c["pressure"]) + 1) % PRESSURE_NAMES.size()
+			text = "DEFENCE: " + PRESSURE_NAMES[c["pressure"]]
+		2:
+			c["crash"] = not c["crash"]
+			text = "CRASH THE BOARDS" if c["crash"] else "GET BACK ON D"
+		3:
+			c["help"] = not c["help"]
+			text = "HELP DEFENCE ON" if c["help"] else "STAY HOME ON SHOOTERS"
+	if team == human_team or autoplay:
+		_show_banner(text, 1.2)
+
+
+func coaching_text(team: int) -> String:
+	var c: Dictionary = coaching[team]
+	return "%s  ·  %s  ·  %s  ·  %s" % [FOCUS_NAMES[c["focus"]], PRESSURE_NAMES[c["pressure"]],
+		"CRASH" if c["crash"] else "GET BACK", "HELP" if c["help"] else "NO HELP"]
 
 
 func _switch_user() -> void:
@@ -266,13 +398,14 @@ func _check_catches() -> void:
 			continue
 		var dxz := flat_dist(ball.position, p.pos)
 		var reach: float = 2.3 + p.jump_y + (0.25 if p.state == Player.State.CONTEST else 0.0)
-		if dxz > 0.65 or ball.position.y > reach:
+		var grab_r: float = 0.9 if p.alley_t > 0.0 else 0.65
+		if dxz > grab_r or ball.position.y > reach:
 			continue
 		if ball.is_pass and p.team != ball.pass_team:
 			if ball.interception_rolls.has(p):
 				continue
 			ball.interception_rolls[p] = true
-			if randf() > 0.35:
+			if randf() > ball.intercept_p:
 				continue
 		if dxz < best_d:
 			best_d = dxz
@@ -424,10 +557,14 @@ func _on_through_hoop(side: int) -> void:
 		pts = ball.shot.get("points", 2)
 		stats["fgm"][team] += 1
 		var kind: String = ball.shot.get("type", "")
-		if kind == "DUNK":
+		if kind == "DUNK" or kind == "POST DUNK":
 			how = "  ·  SLAM!"
-		elif kind in ["FLOATER", "HOOK", "FADEAWAY", "STEPBACK", "HOP SHOT", "HOP LAYUP"]:
+		elif kind == "ALLEY-OOP":
+			how = "  ·  ALLEY-OOP!"
+		elif kind != "JUMPER" and kind != "LAYUP":
 			how = "  ·  " + kind
+		if ball.shot.get("bumped", false):
+			how += "  ·  THROUGH CONTACT"
 	score[team] += pts
 	court.swish(side)
 	ball.vel = Vector3(ball.vel.x * 0.2, ball.vel.y * 0.4, ball.vel.z * 0.2)
@@ -492,6 +629,7 @@ func green_half_width(p, contest: float) -> float:
 	var sp: Dictionary = p.shot_params()
 	var hw: float = sp["hw"]
 	hw *= 1.0 - 0.5 * contest * sp["contest"]
+	hw *= 1.0 - 0.3 * p.shot_contact
 	if dist > 7.6:
 		hw *= clampf(1.0 - (dist - 7.6) * 0.2, 0.3, 1.0)
 	return hw
@@ -528,7 +666,8 @@ func release_shot(p, fill: float) -> void:
 	var blocker = cres[1]
 	# how much the contest bites depends on the shot: fades, hooks, floaters
 	# and dunks are harder to bother than a set jumper
-	var eff: float = contest * sp["contest"]
+	var contact: float = p.shot_contact
+	var eff: float = clampf(contest * sp["contest"] + contact * 0.45, 0.0, 1.0)
 	var hw := green_half_width(p, contest)
 	var diff := fill - GREEN_CENTER
 	var ad := absf(diff)
@@ -548,10 +687,12 @@ func release_shot(p, fill: float) -> void:
 		timing = 0.25 if close else 0.08
 
 	var range_m := _range_mult(dist)
-	if kind == "FLOATER" or kind == "HOOK":
+	if kind in ["FLOATER", "HOOK", "POST HOOK"]:
 		range_m = 0.9
-	elif kind == "FADEAWAY":
+	elif kind in ["FADEAWAY", "POST FADE", "POST HOP"]:
 		range_m *= 0.92
+	elif kind == "SPIN JUMPER":
+		range_m *= 0.95
 	var make_p := 0.0
 	if grade == "GREEN":
 		make_p = 1.0 - 0.6 * pow(eff, 1.3)
@@ -567,7 +708,7 @@ func release_shot(p, fill: float) -> void:
 	ball.in_shot = true
 	ball.rim_touched = false
 	ball.is_pass = false
-	ball.shot = {"team": p.team, "points": 3 if three else 2, "shooter": p, "type": kind}
+	ball.shot = {"team": p.team, "points": 3 if three else 2, "shooter": p, "type": kind, "bumped": contact > 0.3}
 	p.catch_cd = 0.6
 	stats["fga"][p.team] += 1
 	if grade == "GREEN" and p == user_player:
@@ -577,10 +718,11 @@ func release_shot(p, fill: float) -> void:
 		"team": p.team, "grade": grade, "contest": contest, "label": contest_label(contest),
 		"chance": make_p, "fill": fill, "hw": hw, "t": 0.0, "shooter": p,
 		"user": p == user_player, "points": 3 if three else 2, "type": kind,
+		"bumped": contact > 0.15,
 	}
 
 	if autoplay:
-		print("  shot t%d %s %s d=%.1f fill=%.2f %s c=%.2f p=%.2f" % [p.team, p.role, kind, dist, fill, grade, contest, make_p])
+		print("  shot t%d %s %s d=%.1f fill=%.2f/%.2f %s c=%.2f hit=%.2f p=%.2f" % [p.team, p.role, kind, dist, fill, p.ai_release_at, grade, contest, contact, make_p])
 
 	# blocks: a high, close hand from a defender in the air
 	if blocker != null and contest > 0.88 and blocker.jump_y > 0.15 and randf() < 0.18 * sp["contest"]:
@@ -611,13 +753,13 @@ func release_shot(p, fill: float) -> void:
 		target = hoop + off
 	var apex := maxf(start.y, Court.RIM_H)
 	match kind:
-		"DUNK":
+		"DUNK", "POST DUNK", "ALLEY-OOP":
 			apex = maxf(start.y + 0.05, Court.RIM_H + 0.2)
-		"LAYUP", "HOP LAYUP":
+		"LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH":
 			apex += 0.55
 		"FLOATER":
 			apex += 2.0 + dist * 0.05
-		"HOOK":
+		"HOOK", "POST HOOK":
 			apex += 1.4
 		_:
 			apex += 1.0 + dist * 0.1
@@ -626,8 +768,13 @@ func release_shot(p, fill: float) -> void:
 
 # ---------------------------------------------------------------- passing / steals
 
-func do_pass(p, target_idx: int, dir: Vector3) -> bool:
+## Pass kinds: chest (A), bounce (B), lob (Y), alley (double Y), flashy
+## (RB + right stick). target_idx picks a teammate (icon pass); -1 picks the
+## one most in line with dir.
+func do_pass(p, target_idx: int, dir: Vector3, kind := "chest") -> bool:
 	var mates: Array = teams[p.team]
+	if kind == "alley":
+		return _alley_pass(p)
 	var best = null
 	if target_idx >= 0 and target_idx != p.idx:
 		best = mates[target_idx]
@@ -650,18 +797,97 @@ func do_pass(p, target_idx: int, dir: Vector3) -> bool:
 		return false
 	var start: Vector3 = p.held_ball_world()
 	var dist := flat_dist(start, best.pos)
-	var t := clampf(dist / 13.0, 0.15, 1.3)
-	var target: Vector3 = best.pos + best.vel * t + Vector3(0.0, 1.25, 0.0)
+	var v := Vector3.ZERO
+	var intercept := 0.35
+	match kind:
+		"bounce":
+			# off the floor a little past halfway, up into the receiver's hands
+			var t := clampf(dist / 10.0, 0.25, 1.2)
+			var to: Vector3 = best.pos + best.vel * t - start
+			to.y = 0.0
+			var t1 := t * 0.55
+			v = to / t
+			v.y = (Ball.R - start.y + 0.5 * 9.8 * t1 * t1) / t1
+			intercept = 0.2
+		"lob":
+			var lead: Vector3 = best.pos + best.vel * clampf(dist / 9.0, 0.5, 1.6)
+			var target := lead + Vector3(0.0, 2.0, 0.0)
+			v = launch_velocity(start, target, maxf(start.y, target.y) + 1.6 + dist * 0.12)
+			intercept = 0.15
+		"flashy":
+			var t := clampf(dist / 15.0, 0.12, 1.0)
+			var target: Vector3 = best.pos + best.vel * t + Vector3(0.0, 1.2, 0.0)
+			v = (target - start) / t + Vector3(0.0, 0.5 * 9.8 * t, 0.0)
+			intercept = 0.3
+			if p == user_player or autoplay:
+				_show_banner("NO-LOOK PASS", 0.8)
+		_:
+			var t := clampf(dist / 13.0, 0.15, 1.3)
+			var target: Vector3 = best.pos + best.vel * t + Vector3(0.0, 1.25, 0.0)
+			v = (target - start) / t + Vector3(0.0, 0.5 * 9.8 * t, 0.0)
+	_launch_pass(p, start, v, intercept)
+	return true
+
+
+func _launch_pass(p, start: Vector3, v: Vector3, intercept: float) -> void:
 	ball.holder = null
 	ball.position = start
-	ball.vel = (target - start) / t + Vector3(0.0, 0.5 * 9.8 * t, 0.0)
+	ball.vel = v
 	ball.is_pass = true
 	ball.pass_team = p.team
+	ball.intercept_p = intercept
 	ball.in_shot = false
 	ball.rim_touched = false
 	ball.last_touch_team = p.team
 	ball.interception_rolls = {}
 	p.catch_cd = 0.4
+
+
+## The teammate best placed to finish at the rim for an alley-oop.
+func alley_receiver(p):
+	var hoop := hoop_of(p.team)
+	var best = null
+	var best_s := 999.0
+	for m in teams[p.team]:
+		if m == p or m.screen_set:
+			continue
+		var d := flat_dist(m.pos, hoop)
+		var s: float = d - (1.0 if m.roll_t > 0.0 else 0.0) - (0.6 if m.is_big() else 0.0)
+		if d < 9.5 and s < best_s:
+			best_s = s
+			best = m
+	return best
+
+
+## Double tap Y: lob it up by the rim; the receiver runs onto it and finishes
+## in the air with a timed tap of shoot.
+func _alley_pass(p) -> bool:
+	var r = alley_receiver(p)
+	if r == null:
+		return false
+	var hoop := hoop_of(p.team)
+	var from := Vector3(r.pos.x - hoop.x, 0.0, r.pos.z - hoop.z)
+	if from.length() < 0.1:
+		from = Vector3(-attack_side(p.team), 0.0, 0.0)
+	var spot := Vector3(hoop.x, 0.0, hoop.z) + from.normalized() * 1.1
+	var start: Vector3 = p.held_ball_world()
+	var target := spot + Vector3(0.0, 3.1, 0.0)
+	# float it long enough for the receiver to get there and go up
+	var need := flat_dist(r.pos, spot) / 6.5 + 0.45
+	var apex := maxf(start.y, target.y) + 0.6
+	var v := Vector3.ZERO
+	var t := 0.0
+	for i in 20:
+		v = launch_velocity(start, target, apex)
+		t = (v.y + sqrt(2.0 * 9.8 * maxf(apex - target.y, 0.05))) / 9.8
+		if t >= need:
+			break
+		apex += 0.3
+	_launch_pass(p, start, v, 0.12)
+	r.alley_t = t + 0.25
+	r.alley_spot = spot
+	if p == user_player or autoplay:
+		_show_banner("ALLEY-OOP LOB", 0.8)
 	return true
 
 
@@ -670,6 +896,8 @@ func on_dribble_move(p, _kind: String, ankles: float) -> void:
 	for d in teams[1 - p.team]:
 		if flat_dist(d.pos, p.pos) < 1.5 and d.on_ground() and d.state == Player.State.NORMAL:
 			var chance := (0.15 if d == user_player else 0.28) * ankles
+			if d.intense:
+				chance *= 0.4
 			if randf() < chance:
 				d.stumble(0.45)
 				if p == user_player:
@@ -726,6 +954,10 @@ func try_steal(p) -> void:
 		chance += 0.14          # ball exposed on the defender's side
 	if h.crossing:
 		chance += 0.1           # caught mid-crossover
+	if p.intense:
+		chance += 0.03
+	if h.protecting or h.posting:
+		chance *= 0.4           # ball shielded with the body
 	if randf() < chance:
 		ball.holder = null
 		var poke: Vector3 = me_side.normalized() if me_side.length() > 0.01 else p.forward_vec()

@@ -23,61 +23,122 @@ godot --path . -- --autoplay
 
 ## Controls
 
-The layout follows 2K. Keyboard keys mirror the gamepad: IJKL are the four face
-buttons and the arrow keys are the right stick.
+The layout follows 2K. On the keyboard, IJKL are the four face buttons
+(I = Y / Triangle, J = X / Square, K = A / Cross, L = B / Circle), the arrow
+keys are the right stick, U is LT, O is RB, Q is LB and 1-4 are the D-pad.
+
+### Offence
 
 | Action | Gamepad (Xbox / PlayStation) | Keyboard |
 | --- | --- | --- |
 | Move | Left stick | WASD |
 | Sprint | RT / R2 | Shift |
-| Dribble moves | Right stick flick | Arrow keys |
-| Shoot (hold, release in the green) | X / Square | J or Space |
-| Pass (toward where you're steering) | A / Cross | K or E |
-| Call a screen (hold) | B / Circle | L |
-| Steal (defence) | X / Square | J or F |
-| Jump, block, rebound (defence) | Y / Triangle | I or Space |
-| Switch player (defence) | A / Cross or LB | K or Q |
-| Camera: Broadcast / Drive | Back / Select | V |
-| Pause | | P or Esc |
-| Play again (after the final) | | R |
+| Dribble moves, post moves | Right stick, tap | Arrow keys, tap |
+| Shot stick | Right stick, hold | Arrow keys, hold |
+| Jump shot (hold, release in the green) | X / Square | J or Space |
+| Pump fake | Tap X / Square | Tap J |
+| Pass | A / Cross | K or E |
+| Bounce pass | B / Circle | L |
+| Lob pass | Y / Triangle | I |
+| Alley-oop | Double tap Y / Triangle | I I |
+| Icon pass | Hold RB / R1 + the teammate's button | Hold O + I/J/K/L |
+| No-look / flashy pass | Hold RB / R1 + right stick | Hold O + arrow |
+| Post up / protect the ball | Hold LT / L2 | Hold U |
+| Call play (pick and roll) | Hold LB / L1 | Hold Q |
+| Coaching | D-pad | 1-4 |
 
-**Dribble moves (right stick).** Directions are relative to your player and the
-hand the ball is in:
+### Defence
 
-| Flick | Move |
+| Action | Gamepad | Keyboard |
+| --- | --- | --- |
+| Intense D, post defence | Hold LT / L2 | Hold U |
+| Hands up | Hold right stick down | Hold Down arrow (or H) |
+| Block, contest, rebound | Y / Triangle | I or Space |
+| Steal | X / Square | J or F |
+| Switch player | A / Cross or LB | K or Q |
+
+Camera: Back / Select or V switches Broadcast and Drive. P or Esc pauses, and
+R plays again after the final.
+
+**Dribble moves (tap the right stick).** Directions are relative to your
+player and the hand the ball is in:
+
+| Tap | Move |
 | --- | --- |
 | Toward your off hand | Crossover |
 | Toward your ball hand | Hesitation (freeze, then burst) |
-| Back, away from where you face | Stepback (a shot right after is a stepback jumper) |
+| Back while driving | Stepback (a shot right after is a stepback jumper) |
 | Back and toward your off hand | Behind the back |
 | Back and toward your ball hand | Between the legs |
 | Forward | Spin move |
 
 Moves right in front of a defender can freeze them for a moment (ankles).
-Cutting hard toward your off hand also switches hands on its own.
+Intense D (LT) makes that much harder. Cutting hard toward your off hand also
+switches hands on its own.
 
-**Shots are contextual, like 2K's shot button.** What you get depends on where
-you are and what you're doing when you press shoot:
+**Shooting.** X / Square picks a shot from the situation. The shot stick
+(hold the right stick) picks it from the direction you push, relative to the
+basket. Either way you let go in the green.
 
-| Situation | Shot |
+| Input | Shot |
 | --- | --- |
-| Sprinting at the rim from close | Dunk |
-| Close to the rim | Layup |
-| Sprint + left stick to the side | Hop shot (hop layup when close) |
-| Driving downhill from 2.6 to 4.8 m | Floater |
-| Back or side to the basket inside 4.2 m | Hook shot |
-| Holding the stick away from the basket | Fadeaway |
-| Within a moment of a stepback | Stepback jumper |
-| Anything else | Jump shot |
+| X while sprinting at the rim | Dunk (timed like every other shot) |
+| X close to the rim | Layup |
+| X driving from 2.6 to 4.8 m | Floater |
+| X side-on inside 4.2 m | Hook |
+| Hold the left stick sideways (escape direction) + X | Hop shot / hop layup |
+| RT + double tap X while driving | Spin jumper |
+| X after a pump fake near the rim | Step through (up and under) |
+| Shot stick toward the rim | Layup, dunk with RT, floater or jumper by distance |
+| Tap shot stick down, then hold it up | Rhythm shot (wider green) |
+| RT + hold shot stick down | Stepback jumper |
+| Shot stick down and to the side | Fadeaway |
+| Shot stick to the side | Hop shot |
 
-Each shot has its own timing, green window and arc. Fades, hooks, floaters and
-dunks are harder to contest than a set jumper, but fades, floaters and hooks
-are a little less accurate than an open jumper.
+Pump fakes work on both the button and the stick: let go quickly before the
+jump. CPU defenders close by sometimes bite and leave their feet. Dunks, hops,
+spin jumpers and alley-oop finishes commit once you start them.
 
-**Screens.** Hold B / Circle (L) to call for a pick. The nearest big runs over
-and sets it beside your defender. Defenders who run into a set screen get hung
-up. Let go and the screener rolls to the rim, so you can hit them for the
-pick and roll.
+**Alley-oops.** Double tap Y. The ball goes up by the rim to your teammate
+best placed to finish (a cutter or the roll man). He runs onto it, catches it
+in the air, and you tap X with the meter to throw it down.
+
+**Post game (hold LT near the basket with a defender on you).**
+
+| Input | Move |
+| --- | --- |
+| Left stick into the defender | Back down (RT for an aggressive backdown) |
+| Left stick toward the hoop + X | Drop step |
+| Rotate the right stick, or left stick toward the baseline | Spin |
+| Flick right stick up | Face up |
+| RT + flick right stick down | Step-away |
+| Left stick neutral + hold right stick up | Go-to shot (post hook for bigs, post fade for guards) |
+| Right stick diagonal up | Post hook |
+| Right stick diagonal down | Post fade |
+| RT + right stick down and to the side | Post hop |
+| Left stick toward the hoop + right stick up | Post layup |
+| LT + RT + right stick up | Post dunk |
+| Pump fake, then hold the right stick again | Up and under |
+
+Away from the basket, LT protects the ball instead: a low dribble shielded by
+your body that is much harder to steal.
+
+**Contact.** Players can't pass through each other. Running into someone at
+speed is a bump: both lose speed and the runner is knocked off his line, or
+stumbles if he did all the running. Contact on a shooter during the gather
+tightens the green and lowers the make chance (the HUD shows BUMPED). Set
+screens don't give ground, and a post player backing down moves the defender,
+more so with RT.
+
+**Coaching (D-pad / 1-4).** Up cycles the offence (Balanced, Attack the Rim,
+Spread the Floor), down cycles the defence (Normal, Tight, Sag Off), left
+toggles crashing the boards and right toggles help defence. The current
+settings sit at the bottom of the screen.
+
+**Screens.** Hold LB / L1 (Q) to call the pick and roll. The nearest big runs
+over and sets it beside your defender. Defenders who run into a set screen get
+hung up. Let go and the screener rolls to the rim, so you can hit him with a
+pass or throw the lob.
 
 **Cameras.** Broadcast is the side-on TV view. Drive sits behind the team with
 the ball and looks down the court at the basket they attack, so the court runs
@@ -92,8 +153,9 @@ you to the teammate closest to the ball.
 Hold shoot and the player gathers, rises and the meter fills. Release with the
 fill inside the green band.
 
-- **Green window.** About ±0.05 of the meter for jumpers, ±0.075 for layups and
-  ±0.1 for dunks. It shrinks while a defender's hands are close (up to half as wide) and on
+- **Green window.** About ±0.05 of the meter for jumpers, ±0.066 for rhythm
+  shots and ±0.075 for layups and dunks. It shrinks while a defender's hands
+  are close (up to half as wide), when you take contact in the gather, and on
   deep shots past 7.6 m. You can watch it tighten as a defender closes out.
 - **Contest.** At release, every defender hand is measured against the ball.
   A hand 0.2 m away is a full contest, 1.1 m or more is none. Hands well below

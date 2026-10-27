@@ -22,6 +22,7 @@ var rim_touched := false       # rim or board touched since the last shot
 var is_pass := false
 var pass_team := -1
 var interception_rolls := {}   # player -> true once that defender has had a go
+var intercept_p := 0.35        # chance a defender in reach picks off this pass
 
 var _mesh: Node3D
 
