@@ -174,7 +174,7 @@ func _draw_help() -> void:
 	var lines := [
 		"WASD move  ·  Shift sprint  ·  Q switch player",
 		"Offence: hold Space to shoot, release in the green  ·  E pass  ·  C crossover",
-		"Defence: Space jump to contest  ·  F steal  ·  P pause",
+		"Defence: Space jump to contest  ·  F steal  ·  V camera  ·  P pause",
 	]
 	var y := size.y - 18.0 - (lines.size() - 1) * 20.0
 	for l in lines:

@@ -33,8 +33,14 @@ godot --path . -- --autoplay
 | Crossover | C (also automatic when you cut toward your off hand) | Y / Triangle |
 | Steal | F or L | B / Circle |
 | Switch player | Q | LB |
+| Camera: Broadcast / Drive | V | Back / Select |
 | Pause | P or Esc | |
 | Play again (after the final) | R | |
+
+**Cameras.** Broadcast is the side-on TV view. Drive sits behind the team with
+the ball and looks down the court at the basket they attack, so the court runs
+up and down the screen. It swings to the other end when possession changes.
+Controls follow the camera, so up is always "into the screen".
 
 On offence you always control the ball handler. On defence, Q switches you to
 the teammate closest to the ball.

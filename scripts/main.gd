@@ -4,6 +4,7 @@ extends Node3D
 
 const Game = preload("res://scripts/game.gd")
 const Hud = preload("res://scripts/hud.gd")
+const Court = preload("res://scripts/court.gd")
 
 const SIM_HZ := 60.0
 
@@ -17,6 +18,13 @@ var _prev_pause := false
 var _shot_path := ""
 var _shot_frame := -1
 var _shot_meter := false
+
+enum CamMode { BROADCAST, DRIVE }
+const CAM_NAMES := ["BROADCAST", "DRIVE"]
+var cam_mode: int = CamMode.BROADCAST
+var _prev_cam_key := false
+var _look := Vector3.ZERO
+var _drive_dir := 1.0       # which basket the drive camera faces (+1 / -1 along X)
 
 
 func _ready() -> void:
@@ -56,6 +64,8 @@ func _ready() -> void:
 	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
 
 	for a in args:
+		if a == "--camera=drive":
+			cam_mode = CamMode.DRIVE
 		if a.begins_with("--screenshot="):
 			var parts: PackedStringArray = a.substr(13).split(":")
 			_shot_path = parts[0]
@@ -100,6 +110,11 @@ func _process(delta: float) -> void:
 	if pause_down and not _prev_pause:
 		paused = not paused
 	_prev_pause = pause_down
+	var cam_key := Input.is_physical_key_pressed(KEY_V) or Input.is_joy_button_pressed(0, JOY_BUTTON_BACK)
+	if cam_key and not _prev_cam_key:
+		cam_mode = (cam_mode + 1) % CAM_NAMES.size()
+		game._show_banner("CAMERA: %s" % CAM_NAMES[cam_mode], 1.0)
+	_prev_cam_key = cam_key
 	if game.phase == "final" and Input.is_physical_key_pressed(KEY_R):
 		get_tree().reload_current_scene()
 		return
@@ -132,7 +147,24 @@ func _process(delta: float) -> void:
 func _update_camera(delta: float) -> void:
 	var target: Vector3 = game.ball.position
 	_focus = _focus.lerp(target, 1.0 - exp(-3.0 * delta))
-	var fx := clampf(_focus.x, -9.5, 9.5)
-	var desired := Vector3(fx * 0.9, 10.5, 17.5 + _focus.z * 0.15)
-	cam.position = cam.position.lerp(desired, 1.0 - exp(-4.0 * delta))
-	cam.look_at(Vector3(fx, 1.0, _focus.z * 0.35), Vector3.UP)
+	var desired: Vector3
+	var look: Vector3
+	if cam_mode == CamMode.DRIVE:
+		# 2K-style drive cam: behind the offence, looking down the court at
+		# the basket they attack, so the court runs up and down the screen
+		var want_dir := float(game.attack_side(game.offense))
+		_drive_dir = lerpf(_drive_dir, want_dir, 1.0 - exp(-2.5 * delta))
+		var fx := clampf(_focus.x, -Court.HALF_L + 2.0, Court.HALF_L - 2.0)
+		desired = Vector3(fx - _drive_dir * 11.5, 7.8, _focus.z * 0.55)
+		look = Vector3(fx + _drive_dir * 3.5, 1.0, _focus.z * 0.4)
+		# when the drive camera swings ends, go wide so it arcs around instead of
+		# passing through the players
+		desired.z += (1.0 - absf(_drive_dir)) * 14.0
+	else:
+		var fx := clampf(_focus.x, -9.5, 9.5)
+		desired = Vector3(fx * 0.9, 10.5, 17.5 + _focus.z * 0.15)
+		look = Vector3(fx, 1.0, _focus.z * 0.35)
+	var k := 1.0 - exp(-4.0 * delta)
+	cam.position = cam.position.lerp(desired, k)
+	_look = _look.lerp(look, k)
+	cam.look_at(_look, Vector3.UP)
