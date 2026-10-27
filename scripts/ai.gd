@@ -1,0 +1,318 @@
+extends RefCounted
+## CPU basketball brain. It only ever produces a PlayerInput, the same thing a
+## human produces, so CPU players obey exactly the same rules and animations.
+
+const PlayerInput = preload("res://scripts/player_input.gd")
+const Court = preload("res://scripts/court.gd")
+
+# Player.State values
+const S_NORMAL := 0
+const S_SHOOTING := 1
+
+# Offensive spots: (distance out from the rim along the court, sideline offset)
+const SPOTS := [Vector2(7.6, 0.0), Vector2(6.3, 5.0), Vector2(6.3, -5.0), Vector2(1.2, 6.7), Vector2(2.1, -2.3)]
+
+var _mem := {}
+
+
+func _m(p) -> Dictionary:
+	if not _mem.has(p):
+		_mem[p] = {
+			"decide": randf_range(0.2, 0.6), "target": p.pos, "drive": false,
+			"wants_shot": false, "wants_pass": -1, "release_at": 0.72, "hold": 0.0,
+			"cut": randf_range(2.0, 6.0), "cutting": 0.0, "cut_target": Vector3.ZERO,
+			"contest_delay": -1.0, "steal_cd": randf_range(1.0, 3.0), "drift": Vector3.ZERO,
+			"guard": p.pos, "cross": false,
+		}
+	return _mem[p]
+
+
+static func flat_dist(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+
+static func flat(v: Vector3) -> Vector3:
+	return Vector3(v.x, 0.0, v.z)
+
+
+func spot_for(team: int, i: int, g) -> Vector3:
+	var s: float = g.attack_side(team)
+	var sp: Vector2 = SPOTS[i]
+	return Vector3((Court.RIM_X - sp.x) * s, 0.0, sp.y * s)
+
+
+func think(p, g, dt: float):
+	var inp = PlayerInput.new()
+	var m := _m(p)
+	if g.phase == "break" or g.phase == "final":
+		return inp
+	if g.phase == "dead":
+		var team_ball: int = g.next_inbound.get("team", g.offense)
+		if p.team == team_ball:
+			_seek(p, spot_for(p.team, p.idx, g), inp, 0.6, 6.0)
+		else:
+			var spot := spot_for(team_ball, p.idx, g)
+			var hoop: Vector3 = g.hoop_of(team_ball)
+			_seek(p, spot + flat(hoop - spot).normalized() * 1.8, inp, 0.6, 6.0)
+		return inp
+	var holder = g.ball.holder
+	if holder == null:
+		_loose_ball(p, g, inp, m)
+	elif holder.team == p.team:
+		if holder == p:
+			_handler(p, g, inp, m, dt)
+		else:
+			_off_ball(p, g, inp, m, dt)
+	else:
+		_defend(p, g, inp, m, dt)
+	return inp
+
+
+func _seek(p, target: Vector3, inp, arrive := 0.35, sprint_dist := 5.0) -> void:
+	var d := Vector3(target.x - p.pos.x, 0.0, target.z - p.pos.z)
+	var l := d.length()
+	if l < arrive:
+		inp.move = Vector2.ZERO
+		return
+	var mag := clampf(l / 1.2, 0.3, 1.0)
+	inp.move = Vector2(d.x, d.z) / l * mag
+	inp.sprint = l > sprint_dist
+
+
+func _nearest_opp_dist(p, g, from := Vector3.INF) -> float:
+	var at: Vector3 = p.pos if from == Vector3.INF else from
+	var best := 999.0
+	for o in g.teams[1 - p.team]:
+		best = minf(best, flat_dist(at, o.pos))
+	return best
+
+
+static func _seg_dist(a: Vector3, b: Vector3, q: Vector3) -> float:
+	var ab := Vector2(b.x - a.x, b.z - a.z)
+	var aq := Vector2(q.x - a.x, q.z - a.z)
+	var t := clampf(aq.dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
+	return (aq - ab * t).length()
+
+
+func _best_pass(p, g) -> Array:
+	var best := -1
+	var best_s := -999.0
+	var best_open := 0.0
+	var hoop: Vector3 = g.hoop_of(p.team)
+	for t in g.teams[p.team]:
+		if t == p:
+			continue
+		var open := _nearest_opp_dist(t, g)
+		var lane := 0.0
+		for o in g.teams[1 - p.team]:
+			if _seg_dist(p.pos, t.pos, o.pos) < 0.9:
+				lane += 1.0
+		var dist := flat_dist(p.pos, t.pos)
+		var sc := open - lane * 2.5 - maxf(0.0, dist - 9.0) * 0.4
+		if flat_dist(t.pos, hoop) < 3.0:
+			sc += 1.0
+		if sc > best_s:
+			best_s = sc
+			best = t.idx
+			best_open = open - lane * 2.5
+	return [best, best_open]
+
+
+# ---------------------------------------------------------------- offence
+
+func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
+	var hoop: Vector3 = g.hoop_of(p.team)
+	var s: float = g.attack_side(p.team)
+	var d_hoop := flat_dist(p.pos, hoop)
+	var near_def := _nearest_opp_dist(p, g)
+	m["hold"] += dt
+
+	# mid-shot: keep holding until the chosen release point on the meter
+	if p.state == S_SHOOTING:
+		inp.shoot = not p.shot_released and p.shot_fill < m["release_at"]
+		return
+
+	m["decide"] -= dt
+	if m["decide"] <= 0.0:
+		m["decide"] = randf_range(0.3, 0.7)
+		_handler_decide(p, g, m, d_hoop, near_def, hoop, s)
+	if m["drive"] and d_hoop < 2.3:
+		m["drive"] = false
+		if near_def > 0.9 or randf() < 0.3:
+			m["wants_shot"] = true
+		else:
+			var kick := _best_pass(p, g)
+			if kick[0] >= 0 and kick[1] > 1.6:
+				m["wants_pass"] = kick[0]
+			else:
+				m["wants_shot"] = true
+	if m["cross"] and p.state == S_NORMAL:
+		m["cross"] = false
+		inp.cross_pressed = true
+
+	if m["wants_shot"] and p.state == S_NORMAL:
+		m["wants_shot"] = false
+		m["drive"] = false
+		m["hold"] = 0.0
+		# CPU timing: aim for the green with some spread, worse when contested
+		var spread: float = p.skill_sigma * (1.0 + 0.8 * clampf(1.5 - near_def, 0.0, 1.0))
+		# (-0.02: the release lands one tick after the CPU lets go)
+		m["release_at"] = g.GREEN_CENTER - 0.02 + randfn(0.0, spread)
+		inp.shoot = true
+		return
+	if m["wants_pass"] >= 0 and p.state == S_NORMAL:
+		inp.pass_pressed = true
+		inp.pass_target = m["wants_pass"]
+		m["wants_pass"] = -1
+		m["hold"] = 0.0
+		return
+	_seek(p, m["target"], inp, 0.4, 3.0)
+	inp.sprint = d_hoop > 10.0 or m["drive"]
+
+
+func _handler_decide(p, g, m: Dictionary, d_hoop: float, near_def: float, hoop: Vector3, s: float) -> void:
+	m["drive"] = false
+	if d_hoop > 9.5:
+		# bring it up the floor to the top of the key
+		m["target"] = Vector3(hoop.x - s * 7.6, 0.0, randf_range(-2.5, 2.5))
+		if near_def < 0.9 and randf() < 0.3:
+			var bp := _best_pass(p, g)
+			if bp[0] >= 0 and bp[1] > 2.0:
+				m["wants_pass"] = bp[0]
+		return
+	var range_ok := d_hoop < (7.9 if p.is_shooter else 5.2)
+	if d_hoop < 2.4 and (near_def > 1.1 or randf() < 0.25):
+		m["wants_shot"] = true
+		return
+	if g.shot_clock < 3.0:
+		m["wants_shot"] = true
+		return
+	if near_def > 1.6 and range_ok and randf() < 0.55:
+		m["wants_shot"] = true
+		return
+	var bp2 := _best_pass(p, g)
+	if bp2[0] >= 0 and bp2[1] > 2.3 and randf() < 0.35 + m["hold"] * 0.1:
+		m["wants_pass"] = bp2[0]
+		return
+	if near_def < 2.5 and randf() < 0.35:
+		m["drive"] = true
+		m["cross"] = randf() < 0.5
+		m["target"] = Vector3(hoop.x - s * 1.4, 0.0, randf_range(-1.5, 1.5))
+		return
+	# probe around the current spot
+	var base := spot_for(p.team, p.idx, g)
+	var t: Vector3 = flat(p.pos).lerp(base, 0.3) + Vector3(randf_range(-1.8, 1.8), 0.0, randf_range(-1.8, 1.8))
+	t.x = clampf(t.x, -Court.HALF_L + 1.0, Court.HALF_L - 1.0)
+	t.z = clampf(t.z, -Court.HALF_W + 0.6, Court.HALF_W - 0.6)
+	m["target"] = t
+
+
+func _off_ball(p, g, inp, m: Dictionary, dt: float) -> void:
+	var hoop: Vector3 = g.hoop_of(p.team)
+	var s: float = g.attack_side(p.team)
+	var handler = g.ball.holder
+	var spot := spot_for(p.team, p.idx, g)
+	if m["cutting"] > 0.0:
+		m["cutting"] -= dt
+		_seek(p, m["cut_target"], inp, 0.3, 2.0)
+		inp.sprint = true
+		return
+	m["cut"] -= dt
+	if m["cut"] <= 0.0:
+		m["cut"] = randf_range(3.5, 7.0)
+		m["drift"] = Vector3(randf_range(-0.8, 0.8), 0.0, randf_range(-0.8, 0.8))
+		if randf() < 0.45 and flat_dist(handler.pos, hoop) < 9.0:
+			m["cutting"] = 1.8
+			m["cut_target"] = Vector3(hoop.x - s * 1.2, 0.0, randf_range(-1.0, 1.0))
+	# spacing: don't crowd the ball
+	if flat_dist(spot, handler.pos) < 2.6:
+		spot += flat(spot - handler.pos).normalized() * 2.2
+	_seek(p, spot + m["drift"], inp, 0.4, 4.0)
+
+
+# ---------------------------------------------------------------- defence
+
+func _guard_spot(p, g, man, on_ball: bool) -> Vector3:
+	var hoop: Vector3 = g.hoop_of(man.team)
+	var to_hoop := flat(hoop - man.pos)
+	var man_d := to_hoop.length()
+	var dirh := to_hoop / maxf(man_d, 0.01)
+	var gap := clampf(0.85 + (man_d - 6.0) * 0.06, 0.7, 1.4) if on_ball else clampf(1.6 + man_d * 0.12, 1.6, 3.0)
+	return flat(man.pos) + dirh * gap
+
+
+func _defend(p, g, inp, m: Dictionary, dt: float) -> void:
+	var holder = g.ball.holder
+	var man = g.teams[holder.team][p.idx]
+	var on_ball: bool = holder == man
+	var hoop: Vector3 = g.hoop_of(holder.team)
+	var target := _guard_spot(p, g, man, on_ball)
+	if not on_ball:
+		target = target.lerp(flat(holder.pos), 0.2)
+		# help when the ball gets deep and I'm the closest helper
+		if flat_dist(holder.pos, hoop) < 3.2:
+			var closest := true
+			for t in g.teams[p.team]:
+				if t != p and g.teams[holder.team][t.idx] != holder and flat_dist(t.pos, holder.pos) < flat_dist(p.pos, holder.pos):
+					closest = false
+			if closest:
+				target = flat(holder.pos) + flat(hoop - holder.pos).normalized() * 0.8
+	# react with a little lag so drives and crossovers can create space
+	var lag := 4.5 if on_ball else 3.0
+	m["guard"] = (m["guard"] as Vector3).lerp(target, 1.0 - exp(-lag * dt))
+	_seek(p, m["guard"], inp, 0.25, 3.0)
+
+	# close out and contest a shot
+	if holder.state == S_SHOOTING and not holder.shot_released:
+		var d := flat_dist(p.pos, holder.pos)
+		if d < 3.0 and (on_ball or d < 1.8):
+			if m["contest_delay"] < 0.0:
+				m["contest_delay"] = randf_range(0.12, 0.4)
+			# react first, then close out
+			var to_s := flat(holder.pos - p.pos)
+			if to_s.length() > 0.7 and m["contest_delay"] < 0.15:
+				inp.move = Vector2(to_s.x, to_s.z).normalized()
+				inp.sprint = true
+			m["contest_delay"] -= dt
+			if m["contest_delay"] <= 0.0 and holder.state_t > 0.12:
+				inp.jump_pressed = true
+				m["contest_delay"] = 99.0
+	else:
+		m["contest_delay"] = -1.0
+
+	# reach for the ball now and then
+	m["steal_cd"] -= dt
+	if on_ball and g.grace <= 0.0 and m["steal_cd"] <= 0.0 and flat_dist(p.pos, man.pos) < 1.3 and man.state == S_NORMAL:
+		m["steal_cd"] = randf_range(1.2, 3.0)
+		if randf() < 0.2:
+			inp.steal_pressed = true
+
+
+# ---------------------------------------------------------------- loose ball
+
+func _loose_ball(p, g, inp, m: Dictionary) -> void:
+	var ball = g.ball
+	var bp: Vector3 = ball.position
+	var bv: Vector3 = ball.vel
+	var land := Vector3(bp.x + bv.x * 0.45, 0.0, bp.z + bv.z * 0.45)
+	if ball.in_shot and not ball.rim_touched:
+		# crash the glass: aim for the rebound zone in front of the rim
+		var st: int = ball.shot.get("team", g.offense)
+		var hoop: Vector3 = g.hoop_of(st)
+		land = Vector3(hoop.x - g.attack_side(st) * 1.6, 0.0, clampf(bp.z, -1.5, 1.5))
+	var my_d := flat_dist(p.pos, land)
+	var rank := 0
+	for t in g.teams[p.team]:
+		if t != p and flat_dist(t.pos, land) < my_d:
+			rank += 1
+	if rank < 2 or my_d < 2.5:
+		_seek(p, land, inp, 0.1, 2.0)
+		if bp.y > 1.9 and bp.y < 3.4 and bv.y < 0.5 and flat_dist(p.pos, bp) < 1.1 and p.on_ground():
+			inp.jump_pressed = true
+		return
+	# everyone else holds shape for the last possession
+	if p.team == g.offense:
+		_seek(p, spot_for(p.team, p.idx, g), inp, 0.5, 5.0)
+	else:
+		var man = g.teams[1 - p.team][p.idx]
+		_seek(p, _guard_spot(p, g, man, false), inp, 0.5, 5.0)

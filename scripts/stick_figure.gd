@@ -1,0 +1,283 @@
+extends Node3D
+## Procedural stick figure. Builds a pose every frame from the player's state
+## with two-bone IK for arms and legs, blending between poses with smoothed
+## weights so every transition (dribble, crossover, gather, contest) is fluid.
+## Local space matches the player node: +Z forward, +X to the player's right.
+
+const UPPER_ARM := 0.31
+const FOREARM := 0.30
+const THIGH := 0.47
+const SHIN := 0.47
+const LIMB_R := 0.042
+const SPINE_R := 0.055
+const HEAD_R := 0.125
+const BALL_R := 0.12
+
+const S_NORMAL := 0
+const S_SHOOTING := 1
+const S_CONTEST := 2
+const S_STEAL := 3
+const S_PASSING := 4
+
+var player
+var color := Color.WHITE
+
+## World-space hand positions [left, right], read by the contest system.
+var hand_world: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+
+var _segs := {}
+var _knobs := {}
+var _head: MeshInstance3D
+
+var _gait := 0.0
+var _gdir := Vector3(0, 0, 1)
+var _w_gait := 0.0
+var _w_crouch := 0.15
+var _w_def := 0.0
+var _w_up := 0.0
+var _w_reach := 0.0
+var _w_pass := 0.0
+var _w_follow := 0.0
+var _w_shoot := 0.0
+var _w_air := 0.0
+var _hand_free: Array[Vector3] = [Vector3(-0.25, 0.9, 0.0), Vector3(0.25, 0.9, 0.0)]
+var _contact_w: Array[float] = [0.0, 0.0]
+var _contact_last: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+
+
+func _ready() -> void:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.roughness = 0.5
+	var head_mat := StandardMaterial3D.new()
+	head_mat.albedo_color = color.lightened(0.35)
+	head_mat.roughness = 0.45
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 1.0
+	cyl.bottom_radius = 1.0
+	cyl.height = 1.0
+	cyl.radial_segments = 10
+	cyl.rings = 1
+	var sph := SphereMesh.new()
+	sph.radius = 1.0
+	sph.height = 2.0
+	sph.radial_segments = 12
+	sph.rings = 6
+	for n in ["spine", "neck", "shoulders", "hips", "uarm_l", "farm_l", "uarm_r", "farm_r",
+			"thigh_l", "shin_l", "thigh_r", "shin_r", "foot_l", "foot_r"]:
+		var mi := MeshInstance3D.new()
+		mi.mesh = cyl
+		mi.material_override = mat
+		add_child(mi)
+		_segs[n] = mi
+	for n in ["shoulder_l", "shoulder_r", "elbow_l", "elbow_r", "hand_l", "hand_r", "hip_l", "hip_r",
+			"knee_l", "knee_r", "ankle_l", "ankle_r", "pelvis", "chest"]:
+		var mi := MeshInstance3D.new()
+		mi.mesh = sph
+		mi.material_override = mat
+		add_child(mi)
+		_knobs[n] = mi
+	_head = MeshInstance3D.new()
+	_head.mesh = sph
+	_head.material_override = head_mat
+	add_child(_head)
+
+
+static func _ik(a: Vector3, t: Vector3, l1: float, l2: float, pole: Vector3) -> Array:
+	var to := t - a
+	var d := to.length()
+	if d < 0.001:
+		return [a + pole.normalized() * l1, t]
+	var dir := to / d
+	var dc := clampf(d, absf(l1 - l2) + 0.01, l1 + l2 - 0.002)
+	var end := a + dir * dc
+	var cos_a := clampf((l1 * l1 + dc * dc - l2 * l2) / (2.0 * l1 * dc), -1.0, 1.0)
+	var sin_a := sqrt(1.0 - cos_a * cos_a)
+	var perp := pole - dir * pole.dot(dir)
+	if perp.length() < 0.001:
+		perp = dir.cross(Vector3.RIGHT)
+	perp = perp.normalized()
+	var mid := a + dir * (l1 * cos_a) + perp * (l1 * sin_a)
+	return [mid, end]
+
+
+static func _approach(cur: float, target: float, rate: float, dt: float) -> float:
+	return lerpf(cur, target, 1.0 - exp(-rate * dt))
+
+
+func update_pose(dt: float) -> void:
+	if dt <= 0.0:
+		return
+	var p = player
+	var g = p.game
+	var inv: Basis = p.global_transform.basis.inverse()
+	var v_local: Vector3 = inv * p.vel
+	var speed := Vector2(v_local.x, v_local.z).length()
+	var air: bool = p.jump_y > 0.02
+	var with_ball: bool = p.has_ball()
+	var st: int = p.state
+	var holder = g.ball.holder
+	var defending: bool = holder != null and holder.team != p.team
+
+	# ---- blend weights
+	var t_gait := clampf(speed / 2.2, 0.0, 1.0)
+	var t_crouch := 0.12
+	var t_def := 0.0
+	if defending:
+		t_def = 1.0
+		t_crouch = 0.8 if Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.0 else 0.45
+	elif with_ball and st == S_NORMAL:
+		t_crouch = 0.38
+	if st == S_SHOOTING:
+		t_def = 0.0
+		t_crouch = 0.55 if (p.state_t < JUMP_DIP and not air) else 0.0
+	if air:
+		t_gait = 0.0
+		t_crouch = 0.0
+	var t_up := 1.0 if st == S_CONTEST else 0.0
+	if defending and holder.state == S_SHOOTING and not holder.shot_released \
+			and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 2.5:
+		t_up = maxf(t_up, 0.75)
+	var t_reach := 1.0 if (st == S_STEAL and p.state_t < 0.3) else 0.0
+	var t_pass := 1.0 if (st == S_PASSING and p.state_t < 0.2) else 0.0
+	var t_follow := 1.0 if (st == S_SHOOTING and p.shot_released) else 0.0
+	var t_shoot := 1.0 if (st == S_SHOOTING and not p.shot_released) else 0.0
+
+	_w_gait = _approach(_w_gait, t_gait, 10.0, dt)
+	_w_crouch = _approach(_w_crouch, t_crouch, 9.0, dt)
+	_w_def = _approach(_w_def, t_def, 6.0, dt)
+	_w_up = _approach(_w_up, t_up, 14.0, dt)
+	_w_reach = _approach(_w_reach, t_reach, 20.0, dt)
+	_w_pass = _approach(_w_pass, t_pass, 18.0, dt)
+	_w_follow = _approach(_w_follow, t_follow, 16.0, dt)
+	_w_shoot = _approach(_w_shoot, t_shoot, 14.0, dt)
+	_w_air = _approach(_w_air, 1.0 if air else 0.0, 12.0, dt)
+
+	# ---- gait
+	var cyc := 1.0 + speed * 0.28            # metres per full stride cycle
+	_gait = fmod(_gait + speed / cyc * TAU * dt, TAU * 64.0)
+	var gdir := Vector3(v_local.x, 0.0, v_local.z)
+	if gdir.length() > 0.2:
+		_gdir = _gdir.lerp(gdir.normalized(), 1.0 - exp(-10.0 * dt)).normalized()
+
+	# ---- torso
+	var bob := absf(sin(_gait)) * 0.05 * _w_gait
+	var pelvis := Vector3(0.0, 0.98 - _w_crouch * 0.24 - bob, -_w_crouch * 0.04)
+	var lean_f := clampf(v_local.z * 0.04, -0.15, 0.3) * (1.0 - _w_shoot) + _w_crouch * 0.25
+	var lean_s := clampf(v_local.x * 0.025, -0.12, 0.12)
+	var chest := pelvis + Vector3(sin(lean_s), 1.0, sin(lean_f)).normalized() * 0.52
+	var neck := chest + Vector3(0.0, 0.08, 0.015)
+	var head := neck + Vector3(0.0, HEAD_R + 0.02, 0.01)
+	var sh: Array[Vector3] = [chest + Vector3(-0.19, -0.03, 0.0), chest + Vector3(0.19, -0.03, 0.0)]
+	var hips: Array[Vector3] = [pelvis + Vector3(-0.11, 0.0, 0.0), pelvis + Vector3(0.11, 0.0, 0.0)]
+
+	# ---- legs
+	var amp := cyc * 0.21 * _w_gait
+	var lift := (0.06 + speed * 0.03) * _w_gait * (1.0 - 0.5 * _w_def)
+	var stance := 0.12 + _w_def * 0.16
+	var knees: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+	var ankles: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+	for i in 2:
+		var s := -1.0 if i == 0 else 1.0
+		var ph := _gait + (0.0 if s > 0.0 else PI)
+		var f := Vector3(s * stance, 0.07, 0.04 + _w_def * 0.03 * s) + _gdir * sin(ph) * amp
+		f.y += maxf(0.0, cos(ph)) * lift
+		# tuck in the air
+		f = f.lerp(Vector3(s * 0.13, 0.2, -0.06), _w_air * 0.7)
+		var leg := _ik(hips[i], f, THIGH, SHIN, Vector3(s * 0.15, 0.0, 1.0))
+		knees[i] = leg[0]
+		ankles[i] = leg[1]
+
+	# ---- arms
+	var ball_l: Vector3 = p.ball_local
+	var dhand: float = p.dribble_hand()
+	var elbows: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+	var hands: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+	for i in 2:
+		var s := -1.0 if i == 0 else 1.0
+		var swing := sin(_gait + (PI if s > 0.0 else 0.0)) * 0.3 * _w_gait
+		var free: Vector3 = sh[i] + Vector3(s * 0.07, -0.53 + 0.12 * _w_gait, swing)
+		free = free.lerp(sh[i] + Vector3(s * 0.4, -0.12, 0.24 + 0.04 * sin(_gait * 0.5 + s)), _w_def)
+		if with_ball and st == S_NORMAL:
+			free = sh[i] + Vector3(s * 0.16, -0.3, 0.3)     # off-hand guards the ball
+		free = free.lerp(sh[i] + Vector3(s * 0.07, 0.57, 0.1), _w_up)
+		var follow := Vector3(-0.03, 0.56, 0.24) if s > 0.0 else Vector3(0.06, 0.42, 0.2)
+		free = free.lerp(sh[i] + follow, _w_follow)
+		free = free.lerp(sh[i] + Vector3(-s * 0.06, -0.08, 0.56), _w_pass)
+		if s > 0.0:
+			free = free.lerp(sh[i] + Vector3(-0.12, -0.38, 0.56), _w_reach)
+		_hand_free[i] = _hand_free[i].lerp(free, 1.0 - exp(-16.0 * dt))
+
+		# contact with the ball: the dribbling hand rides the top of the ball,
+		# both hands cradle it through the gather and set point
+		var want := 0.0
+		if with_ball:
+			if st == S_SHOOTING and not p.shot_released:
+				want = 1.0
+				_contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
+			elif st == S_NORMAL and is_equal_approx(dhand, s):
+				want = 1.0
+				_contact_last[i] = Vector3(ball_l.x, maxf(ball_l.y + BALL_R + 0.02, 0.76), ball_l.z)
+		_contact_w[i] = _approach(_contact_w[i], want, 18.0, dt)
+		var hand := _hand_free[i].lerp(_contact_last[i], _contact_w[i])
+		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(_w_up, maxf(_w_shoot, _w_follow)))
+		var arm := _ik(sh[i], hand, UPPER_ARM, FOREARM, pole)
+		elbows[i] = arm[0]
+		hands[i] = arm[1]
+		hand_world[i] = p.global_transform * hands[i]
+
+	# ---- place meshes
+	_seg("spine", pelvis, chest, SPINE_R)
+	_seg("neck", chest, neck + Vector3(0, 0.03, 0), LIMB_R)
+	_seg("shoulders", sh[0], sh[1], LIMB_R)
+	_seg("hips", hips[0], hips[1], LIMB_R)
+	_seg("uarm_l", sh[0], elbows[0], LIMB_R)
+	_seg("farm_l", elbows[0], hands[0], LIMB_R * 0.9)
+	_seg("uarm_r", sh[1], elbows[1], LIMB_R)
+	_seg("farm_r", elbows[1], hands[1], LIMB_R * 0.9)
+	_seg("thigh_l", hips[0], knees[0], LIMB_R * 1.1)
+	_seg("shin_l", knees[0], ankles[0], LIMB_R)
+	_seg("thigh_r", hips[1], knees[1], LIMB_R * 1.1)
+	_seg("shin_r", knees[1], ankles[1], LIMB_R)
+	_seg("foot_l", ankles[0], ankles[0] + Vector3(0.0, -0.05, 0.15), LIMB_R * 0.9)
+	_seg("foot_r", ankles[1], ankles[1] + Vector3(0.0, -0.05, 0.15), LIMB_R * 0.9)
+	_knob("shoulder_l", sh[0], LIMB_R)
+	_knob("shoulder_r", sh[1], LIMB_R)
+	_knob("elbow_l", elbows[0], LIMB_R)
+	_knob("elbow_r", elbows[1], LIMB_R)
+	_knob("hand_l", hands[0], LIMB_R * 1.35)
+	_knob("hand_r", hands[1], LIMB_R * 1.35)
+	_knob("hip_l", hips[0], LIMB_R * 1.1)
+	_knob("hip_r", hips[1], LIMB_R * 1.1)
+	_knob("knee_l", knees[0], LIMB_R * 1.05)
+	_knob("knee_r", knees[1], LIMB_R * 1.05)
+	_knob("ankle_l", ankles[0], LIMB_R)
+	_knob("ankle_r", ankles[1], LIMB_R)
+	_knob("pelvis", pelvis, SPINE_R)
+	_knob("chest", chest, SPINE_R)
+	_head.transform = Transform3D(Basis.from_scale(Vector3.ONE * HEAD_R), head)
+
+
+const JUMP_DIP := 0.18
+
+
+func _seg(n: String, a: Vector3, b: Vector3, r: float) -> void:
+	var mi: MeshInstance3D = _segs[n]
+	var d := b - a
+	var l := d.length()
+	if l < 0.0001:
+		mi.visible = false
+		return
+	mi.visible = true
+	var y := d / l
+	var x := y.cross(Vector3.FORWARD)
+	if x.length() < 0.01:
+		x = y.cross(Vector3.RIGHT)
+	x = x.normalized()
+	var z := x.cross(y)
+	mi.transform = Transform3D(Basis(x * r, y * l, z * r), (a + b) * 0.5)
+
+
+func _knob(n: String, p: Vector3, r: float) -> void:
+	var mi: MeshInstance3D = _knobs[n]
+	mi.transform = Transform3D(Basis.from_scale(Vector3.ONE * r), p)

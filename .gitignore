@@ -1,0 +1,5 @@
+# Godot 4 editor cache and import data
+.godot/
+*.import
+export_presets.cfg
+/build/
