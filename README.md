@@ -14,8 +14,8 @@ are no art assets to import.
 2. Open Godot, click **Import**, and pick `project.godot` in this folder.
 3. Press **F5** (or the Play button).
 
-To watch the CPU play itself, open **Project > Project Settings > General >
-Editor > Run** ... or run from a terminal:
+To watch the CPU play both sides (your player's meter still shows), run from a
+terminal:
 
 ```
 godot --path . -- --autoplay
