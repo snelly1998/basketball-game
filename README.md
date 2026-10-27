@@ -23,35 +23,77 @@ godot --path . -- --autoplay
 
 ## Controls
 
-| Action | Keyboard | Gamepad |
+The layout follows 2K. Keyboard keys mirror the gamepad: IJKL are the four face
+buttons and the arrow keys are the right stick.
+
+| Action | Gamepad (Xbox / PlayStation) | Keyboard |
 | --- | --- | --- |
-| Move | WASD / arrows | Left stick |
-| Sprint | Shift | Right trigger |
-| Shoot (hold, release in the green) | Space or J | X / Square |
-| Jump to contest or rebound (on defence) | Space or J | X / Square |
-| Pass (toward where you're steering) | E or K | A / Cross |
-| Crossover | C (also automatic when you cut toward your off hand) | Y / Triangle |
-| Steal | F or L | B / Circle |
-| Switch player | Q | LB |
-| Camera: Broadcast / Drive | V | Back / Select |
-| Pause | P or Esc | |
-| Play again (after the final) | R | |
+| Move | Left stick | WASD |
+| Sprint | RT / R2 | Shift |
+| Dribble moves | Right stick flick | Arrow keys |
+| Shoot (hold, release in the green) | X / Square | J or Space |
+| Pass (toward where you're steering) | A / Cross | K or E |
+| Call a screen (hold) | B / Circle | L |
+| Steal (defence) | X / Square | J or F |
+| Jump, block, rebound (defence) | Y / Triangle | I or Space |
+| Switch player (defence) | A / Cross or LB | K or Q |
+| Camera: Broadcast / Drive | Back / Select | V |
+| Pause | | P or Esc |
+| Play again (after the final) | | R |
+
+**Dribble moves (right stick).** Directions are relative to your player and the
+hand the ball is in:
+
+| Flick | Move |
+| --- | --- |
+| Toward your off hand | Crossover |
+| Toward your ball hand | Hesitation (freeze, then burst) |
+| Back, away from where you face | Stepback (a shot right after is a stepback jumper) |
+| Back and toward your off hand | Behind the back |
+| Back and toward your ball hand | Between the legs |
+| Forward | Spin move |
+
+Moves right in front of a defender can freeze them for a moment (ankles).
+Cutting hard toward your off hand also switches hands on its own.
+
+**Shots are contextual, like 2K's shot button.** What you get depends on where
+you are and what you're doing when you press shoot:
+
+| Situation | Shot |
+| --- | --- |
+| Sprinting at the rim from close | Dunk |
+| Close to the rim | Layup |
+| Sprint + left stick to the side | Hop shot (hop layup when close) |
+| Driving downhill from 2.6 to 4.8 m | Floater |
+| Back or side to the basket inside 4.2 m | Hook shot |
+| Holding the stick away from the basket | Fadeaway |
+| Within a moment of a stepback | Stepback jumper |
+| Anything else | Jump shot |
+
+Each shot has its own timing, green window and arc. Fades, hooks, floaters and
+dunks are harder to contest than a set jumper, but fades, floaters and hooks
+are a little less accurate than an open jumper.
+
+**Screens.** Hold B / Circle (L) to call for a pick. The nearest big runs over
+and sets it beside your defender. Defenders who run into a set screen get hung
+up. Let go and the screener rolls to the rim, so you can hit them for the
+pick and roll.
 
 **Cameras.** Broadcast is the side-on TV view. Drive sits behind the team with
 the ball and looks down the court at the basket they attack, so the court runs
 up and down the screen. It swings to the other end when possession changes.
 Controls follow the camera, so up is always "into the screen".
 
-On offence you always control the ball handler. On defence, Q switches you to
-the teammate closest to the ball.
+On offence you always control the ball handler. On defence, A / Cross switches
+you to the teammate closest to the ball.
 
 ## How shooting works
 
 Hold shoot and the player gathers, rises and the meter fills. Release with the
 fill inside the green band.
 
-- **Green window.** About ±0.05 of the meter for jumpers and ±0.075 for layups.
-  It shrinks while a defender's hands are close (up to half as wide) and on
+- **Green window.** About ±0.05 of the meter for jumpers, ±0.075 for layups and
+  ±0.1 for dunks. It shrinks while a defender's hands are close (up to half as wide) and on
   deep shots past 7.6 m. You can watch it tighten as a defender closes out.
 - **Contest.** At release, every defender hand is measured against the ball.
   A hand 0.2 m away is a full contest, 1.1 m or more is none. Hands well below

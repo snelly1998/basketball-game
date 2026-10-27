@@ -40,6 +40,8 @@ var _w_pass := 0.0
 var _w_follow := 0.0
 var _w_shoot := 0.0
 var _w_air := 0.0
+var _w_fade := 0.0
+var _w_screen := 0.0
 var _hand_free: Array[Vector3] = [Vector3(-0.25, 0.9, 0.0), Vector3(0.25, 0.9, 0.0)]
 var _contact_w: Array[float] = [0.0, 0.0]
 var _contact_last: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
@@ -152,6 +154,12 @@ func update_pose(dt: float) -> void:
 	_w_follow = _approach(_w_follow, t_follow, 16.0, dt)
 	_w_shoot = _approach(_w_shoot, t_shoot, 14.0, dt)
 	_w_air = _approach(_w_air, 1.0 if air else 0.0, 12.0, dt)
+	var fading: bool = st == S_SHOOTING and p.shot_type == "FADEAWAY" and air
+	_w_fade = _approach(_w_fade, 1.0 if fading else 0.0, 10.0, dt)
+	_w_screen = _approach(_w_screen, 1.0 if p.screen_set else 0.0, 10.0, dt)
+	var one_hand: bool = st == S_SHOOTING and p.is_one_hand_shot()
+	var knee_drive: bool = st == S_SHOOTING and p.shot_type in ["LAYUP", "HOP LAYUP", "DUNK", "FLOATER"]
+	var shot_hand: float = p.shot_hand
 
 	# ---- gait
 	var cyc := 1.0 + speed * 0.28            # metres per full stride cycle
@@ -163,7 +171,7 @@ func update_pose(dt: float) -> void:
 	# ---- torso
 	var bob := absf(sin(_gait)) * 0.05 * _w_gait
 	var pelvis := Vector3(0.0, 0.98 - _w_crouch * 0.24 - bob, -_w_crouch * 0.04)
-	var lean_f := clampf(v_local.z * 0.04, -0.15, 0.3) * (1.0 - _w_shoot) + _w_crouch * 0.25
+	var lean_f := clampf(v_local.z * 0.04, -0.15, 0.3) * (1.0 - _w_shoot) + _w_crouch * 0.25 - _w_fade * 0.32
 	var lean_s := clampf(v_local.x * 0.025, -0.12, 0.12)
 	var chest := pelvis + Vector3(sin(lean_s), 1.0, sin(lean_f)).normalized() * 0.52
 	var neck := chest + Vector3(0.0, 0.08, 0.015)
@@ -174,7 +182,7 @@ func update_pose(dt: float) -> void:
 	# ---- legs
 	var amp := cyc * 0.21 * _w_gait
 	var lift := (0.06 + speed * 0.03) * _w_gait * (1.0 - 0.5 * _w_def)
-	var stance := 0.12 + _w_def * 0.16
+	var stance := 0.12 + maxf(_w_def, _w_screen) * 0.16
 	var knees: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	var ankles: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	for i in 2:
@@ -182,8 +190,11 @@ func update_pose(dt: float) -> void:
 		var ph := _gait + (0.0 if s > 0.0 else PI)
 		var f := Vector3(s * stance, 0.07, 0.04 + _w_def * 0.03 * s) + _gdir * sin(ph) * amp
 		f.y += maxf(0.0, cos(ph)) * lift
-		# tuck in the air
-		f = f.lerp(Vector3(s * 0.13, 0.2, -0.06), _w_air * 0.7)
+		# tuck in the air; layups and dunks drive the off knee up
+		if knee_drive and is_equal_approx(s, -shot_hand):
+			f = f.lerp(Vector3(s * 0.1, 0.62, 0.3), _w_air * 0.9)
+		else:
+			f = f.lerp(Vector3(s * 0.13, 0.2, -0.06), _w_air * 0.7)
 		var leg := _ik(hips[i], f, THIGH, SHIN, Vector3(s * 0.15, 0.0, 1.0))
 		knees[i] = leg[0]
 		ankles[i] = leg[1]
@@ -201,7 +212,18 @@ func update_pose(dt: float) -> void:
 		if with_ball and st == S_NORMAL:
 			free = sh[i] + Vector3(s * 0.16, -0.3, 0.3)     # off-hand guards the ball
 		free = free.lerp(sh[i] + Vector3(s * 0.07, 0.57, 0.1), _w_up)
+		free = free.lerp(sh[i] + Vector3(-s * 0.15, -0.25, 0.2), _w_screen)   # arms crossed on a screen
+		if one_hand and not is_equal_approx(s, shot_hand):
+			free = sh[i] + Vector3(s * 0.25, 0.1, 0.3)     # off arm shields the ball
 		var follow := Vector3(-0.03, 0.56, 0.24) if s > 0.0 else Vector3(0.06, 0.42, 0.2)
+		if is_equal_approx(s, shot_hand):
+			match p.shot_type:
+				"LAYUP", "HOP LAYUP", "FLOATER":
+					follow = Vector3(0.0, 0.55, 0.35)
+				"DUNK":
+					follow = Vector3(0.0, 0.3, 0.5)
+				"HOOK":
+					follow = Vector3(s * 0.25, 0.58, 0.0)
 		free = free.lerp(sh[i] + follow, _w_follow)
 		free = free.lerp(sh[i] + Vector3(-s * 0.06, -0.08, 0.56), _w_pass)
 		if s > 0.0:
@@ -213,8 +235,13 @@ func update_pose(dt: float) -> void:
 		var want := 0.0
 		if with_ball:
 			if st == S_SHOOTING and not p.shot_released:
-				want = 1.0
-				_contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
+				if one_hand:
+					if is_equal_approx(s, shot_hand):
+						want = 1.0
+						_contact_last[i] = ball_l + Vector3(0.0, -0.12, -0.04)
+				else:
+					want = 1.0
+					_contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
 			elif st == S_NORMAL and is_equal_approx(dhand, s):
 				want = 1.0
 				_contact_last[i] = Vector3(ball_l.x, maxf(ball_l.y + BALL_R + 0.02, 0.76), ball_l.z)

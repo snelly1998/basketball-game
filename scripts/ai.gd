@@ -22,7 +22,7 @@ func _m(p) -> Dictionary:
 			"wants_shot": false, "wants_pass": -1, "release_at": 0.72, "hold": 0.0,
 			"cut": randf_range(2.0, 6.0), "cutting": 0.0, "cut_target": Vector3.ZERO,
 			"contest_delay": -1.0, "steal_cd": randf_range(1.0, 3.0), "drift": Vector3.ZERO,
-			"guard": p.pos, "cross": false,
+			"guard": p.pos, "cross": false, "flick": Vector3.ZERO, "call_screen": 0.0,
 		}
 	return _mem[p]
 
@@ -59,7 +59,9 @@ func think(p, g, dt: float):
 	if holder == null:
 		_loose_ball(p, g, inp, m)
 	elif holder.team == p.team:
-		if holder == p:
+		if holder != p and (p.screen_t > 0.0 or p.roll_t > 0.0):
+			_screener(p, g, inp, holder)
+		elif holder == p:
 			_handler(p, g, inp, m, dt)
 		else:
 			_off_ball(p, g, inp, m, dt)
@@ -133,6 +135,9 @@ func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
 		return
 
 	m["decide"] -= dt
+	if m.get("step_shot", false) and m["decide"] <= 0.0:
+		m["step_shot"] = false
+		m["wants_shot"] = true
 	if m["decide"] <= 0.0:
 		m["decide"] = randf_range(0.3, 0.7)
 		_handler_decide(p, g, m, d_hoop, near_def, hoop, s)
@@ -149,6 +154,19 @@ func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
 	if m["cross"] and p.state == S_NORMAL:
 		m["cross"] = false
 		inp.cross_pressed = true
+	var flick: Vector3 = m["flick"]
+	if flick != Vector3.ZERO and p.state == S_NORMAL:
+		m["flick"] = Vector3.ZERO
+		inp.stick_flick = Vector2(flick.x, flick.z)
+	if m["call_screen"] > 0.0:
+		m["call_screen"] -= dt
+		inp.screen = true
+	# use a set screen: drive off the screener's shoulder
+	var scr = g.screener_for(p.team)
+	if scr != null and scr.screen_set and not m["drive"]:
+		var past: Vector3 = flat(scr.pos) + flat(hoop - scr.pos).normalized() * 1.2 + flat(scr.pos - p.pos).normalized() * 1.0
+		m["target"] = past
+		m["drive"] = true
 
 	if m["wants_shot"] and p.state == S_NORMAL:
 		m["wants_shot"] = false
@@ -159,6 +177,9 @@ func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
 		# (-0.02: the release lands one tick after the CPU lets go)
 		m["release_at"] = g.GREEN_CENTER - 0.02 + randfn(0.0, spread)
 		inp.shoot = true
+		# attack the rim at full speed: wings and bigs throw it down
+		inp.sprint = d_hoop < 3.0 and (p.idx >= 2 or randf() < 0.3) and Vector2(p.vel.x, p.vel.z).length() > 3.5
+		inp.move = Vector2(hoop.x - p.pos.x, hoop.z - p.pos.z).normalized() if inp.sprint else Vector2.ZERO
 		return
 	if m["wants_pass"] >= 0 and p.state == S_NORMAL:
 		inp.pass_pressed = true
@@ -190,9 +211,27 @@ func _handler_decide(p, g, m: Dictionary, d_hoop: float, near_def: float, hoop: 
 	if near_def > 1.6 and range_ok and randf() < 0.55:
 		m["wants_shot"] = true
 		return
+	if near_def > 1.05 and range_ok and d_hoop > 4.0 and randf() < 0.22:
+		m["wants_shot"] = true      # pull-up over a soft contest
+		return
 	var bp2 := _best_pass(p, g)
 	if bp2[0] >= 0 and bp2[1] > 2.3 and randf() < 0.35 + m["hold"] * 0.1:
 		m["wants_pass"] = bp2[0]
+		return
+	if near_def < 1.6 and d_hoop < 10.0 and g.screener_for(p.team) == null and randf() < 0.12:
+		m["call_screen"] = randf_range(1.5, 2.5)
+		return
+	if near_def < 1.4 and randf() < 0.3:
+		# a dribble move to shake the defender: pick a pro-stick direction
+		var choices := [p.right_vec() * -p.dribble_side, p.right_vec() * p.dribble_side, -p.forward_vec(),
+			(-p.forward_vec() - p.right_vec() * p.dribble_side).normalized(), p.forward_vec()]
+		var pick: int = randi() % choices.size()
+		m["flick"] = choices[pick]
+		m["drive"] = randf() < 0.6 and pick != 2
+		if pick == 2 and range_ok:
+			m["decide"] = 0.35      # stepback, then let it fly
+			m["step_shot"] = true
+		m["target"] = Vector3(hoop.x - s * 1.4, 0.0, randf_range(-1.5, 1.5))
 		return
 	if near_def < 2.5 and randf() < 0.35:
 		m["drive"] = true
@@ -228,6 +267,31 @@ func _off_ball(p, g, inp, m: Dictionary, dt: float) -> void:
 	if flat_dist(spot, handler.pos) < 2.6:
 		spot += flat(spot - handler.pos).normalized() * 2.2
 	_seek(p, spot + m["drift"], inp, 0.4, 4.0)
+
+
+func _screener(p, g, inp, holder) -> void:
+	var hoop: Vector3 = g.hoop_of(p.team)
+	if p.roll_t > 0.0 and p.screen_t <= 0.0:
+		# pick and roll: dive to the rim
+		_seek(p, Vector3(hoop.x - g.attack_side(p.team) * 1.4, 0.0, 0.4), inp, 0.3, 1.0)
+		inp.sprint = true
+		return
+	if p.screen_set:
+		return
+	var defender = g.teams[1 - p.team][holder.idx]
+	var d_to_h := flat(holder.pos - defender.pos)
+	if d_to_h.length() < 0.01:
+		d_to_h = flat(hoop - defender.pos)
+	var n := d_to_h.normalized()
+	var lat := Vector3(-n.z, 0.0, n.x)
+	if lat.dot(flat(p.pos - defender.pos)) < 0.0:
+		lat = -lat
+	var spot: Vector3 = flat(defender.pos) + lat * 0.62 + n * 0.1
+	if flat_dist(p.pos, spot) < 0.35:
+		p.screen_set = true
+		p.screen_spot = p.pos
+		return
+	_seek(p, spot, inp, 0.1, 1.5)
 
 
 # ---------------------------------------------------------------- defence

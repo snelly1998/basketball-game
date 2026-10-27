@@ -21,7 +21,7 @@ const TEAM_NAMES := ["HOME", "CPU"]
 const TEAM_COLORS := [Color(0.25, 0.55, 1.0), Color(0.95, 0.28, 0.25)]
 const ROLES := ["PG", "SG", "SF", "PF", "C"]
 const NUMBERS := [[3, 11, 23, 4, 34], [1, 7, 30, 15, 21]]
-const SIGMA := [0.045, 0.04, 0.05, 0.065, 0.075]   # CPU release spread by role
+const SIGMA := [0.06, 0.055, 0.07, 0.09, 0.1]     # CPU release spread by role
 const SHOOTERS := [true, true, true, false, false]
 
 var court
@@ -131,6 +131,9 @@ func tick(dt: float) -> void:
 		_switch_user()
 
 	for p in players:
+		if p == ball.holder and inputs[p].screen:
+			call_screen(p)
+	for p in players:
 		p.sim(dt, inputs[p])
 	_separate()
 
@@ -164,11 +167,22 @@ func _separate() -> void:
 			var dz: float = b.pos.z - a.pos.z
 			var l := sqrt(dx * dx + dz * dz)
 			if l < 0.62 and l > 0.0001:
-				var push := (0.62 - l) * 0.5
-				a.pos.x -= dx / l * push
-				a.pos.z -= dz / l * push
-				b.pos.x += dx / l * push
-				b.pos.z += dz / l * push
+				# a set screen doesn't give ground, and defenders who run into it get hung up
+				var wa := 0.5
+				var wb := 0.5
+				if a.screen_set and b.team != a.team:
+					wa = 0.0
+					wb = 1.0
+					b.stumble(0.12)
+				elif b.screen_set and a.team != b.team:
+					wa = 1.0
+					wb = 0.0
+					a.stumble(0.12)
+				var push := 0.62 - l
+				a.pos.x -= dx / l * push * wa
+				a.pos.z -= dz / l * push * wa
+				b.pos.x += dx / l * push * wb
+				b.pos.z += dz / l * push * wb
 	# nobody stands directly under the rim (keeps layups finishable)
 	for p in players:
 		for side in [-1, 1]:
@@ -212,6 +226,8 @@ func _closest_to_ball(team: int):
 func _change_possession(team: int) -> void:
 	offense = team
 	shot_clock = SHOT_CLOCK
+	for p in players:
+		p.clear_screen()
 	if user_player != null and team != human_team:
 		user_player = _closest_to_ball(human_team)
 
@@ -292,6 +308,8 @@ func _dead_ball(team: int, spot: Vector3, delay: float, text: String) -> void:
 func _inbound(team: int, spot: Vector3) -> void:
 	phase = "live"
 	offense = team
+	for p in players:
+		p.clear_screen()
 	shot_clock = SHOT_CLOCK
 	var best = null
 	var best_d := 999.0
@@ -401,15 +419,21 @@ func _on_through_hoop(side: int) -> void:
 		return
 	var team := 0 if side == attack_side(0) else 1
 	var pts := 2
+	var how := ""
 	if ball.shot.get("team", -1) == team:
 		pts = ball.shot.get("points", 2)
 		stats["fgm"][team] += 1
+		var kind: String = ball.shot.get("type", "")
+		if kind == "DUNK":
+			how = "  ·  SLAM!"
+		elif kind in ["FLOATER", "HOOK", "FADEAWAY", "STEPBACK", "HOP SHOT", "HOP LAYUP"]:
+			how = "  ·  " + kind
 	score[team] += pts
 	court.swish(side)
 	ball.vel = Vector3(ball.vel.x * 0.2, ball.vel.y * 0.4, ball.vel.z * 0.2)
 	ball.in_shot = false
 	ball.shot = {}
-	_show_banner("+%d  %s" % [pts, TEAM_NAMES[team]], 1.6)
+	_show_banner("+%d  %s%s" % [pts, TEAM_NAMES[team], how], 1.6)
 	if phase == "buzzer":
 		_end_quarter()
 		return
@@ -465,8 +489,9 @@ static func contest_label(c: float) -> String:
 ## when shooting from well beyond the arc.
 func green_half_width(p, contest: float) -> float:
 	var dist := flat_dist(p.pos, hoop_of(p.team))
-	var hw := 0.075 if dist < 2.6 else 0.048
-	hw *= 1.0 - 0.5 * contest
+	var sp: Dictionary = p.shot_params()
+	var hw: float = sp["hw"]
+	hw *= 1.0 - 0.5 * contest * sp["contest"]
 	if dist > 7.6:
 		hw *= clampf(1.0 - (dist - 7.6) * 0.2, 0.3, 1.0)
 	return hw
@@ -495,10 +520,15 @@ func release_shot(p, fill: float) -> void:
 	var hoop := hoop_of(p.team)
 	var dist := flat_dist(p.pos, hoop)
 	var three := is_three_point(p.pos, side)
-	var close := dist < 2.6
+	var sp: Dictionary = p.shot_params()
+	var kind: String = p.shot_type
+	var close: bool = sp["close"]
 	var cres := contest_at(p, start)
 	var contest: float = cres[0]
 	var blocker = cres[1]
+	# how much the contest bites depends on the shot: fades, hooks, floaters
+	# and dunks are harder to bother than a set jumper
+	var eff: float = contest * sp["contest"]
 	var hw := green_half_width(p, contest)
 	var diff := fill - GREEN_CENTER
 	var ad := absf(diff)
@@ -509,22 +539,26 @@ func release_shot(p, fill: float) -> void:
 		grade = "GREEN"
 	elif ad <= hw + 0.07:
 		grade = "SLIGHTLY EARLY" if diff < 0.0 else "SLIGHTLY LATE"
-		timing = 0.8 if close else 0.55
+		timing = 0.65 if close else 0.55
 	elif ad <= hw + 0.17:
 		grade = "EARLY" if diff < 0.0 else "LATE"
-		timing = 0.55 if close else 0.28
+		timing = 0.45 if close else 0.28
 	else:
 		grade = "VERY EARLY" if diff < 0.0 else "VERY LATE"
-		timing = 0.3 if close else 0.08
+		timing = 0.25 if close else 0.08
 
 	var range_m := _range_mult(dist)
+	if kind == "FLOATER" or kind == "HOOK":
+		range_m = 0.9
+	elif kind == "FADEAWAY":
+		range_m *= 0.92
 	var make_p := 0.0
 	if grade == "GREEN":
-		make_p = 1.0 - 0.6 * pow(contest, 1.3)
+		make_p = 1.0 - 0.6 * pow(eff, 1.3)
 		if dist > 8.0:
 			make_p *= range_m / 0.88
 	else:
-		make_p = timing * range_m * (1.0 - 0.75 * pow(contest, 1.2))
+		make_p = timing * range_m * (1.0 - 0.75 * pow(eff, 1.2))
 	make_p = clampf(make_p, 0.0, 1.0)
 
 	ball.holder = null
@@ -533,7 +567,7 @@ func release_shot(p, fill: float) -> void:
 	ball.in_shot = true
 	ball.rim_touched = false
 	ball.is_pass = false
-	ball.shot = {"team": p.team, "points": 3 if three else 2, "shooter": p}
+	ball.shot = {"team": p.team, "points": 3 if three else 2, "shooter": p, "type": kind}
 	p.catch_cd = 0.6
 	stats["fga"][p.team] += 1
 	if grade == "GREEN" and p == user_player:
@@ -542,14 +576,14 @@ func release_shot(p, fill: float) -> void:
 	last_shot = {
 		"team": p.team, "grade": grade, "contest": contest, "label": contest_label(contest),
 		"chance": make_p, "fill": fill, "hw": hw, "t": 0.0, "shooter": p,
-		"user": p == user_player, "points": 3 if three else 2,
+		"user": p == user_player, "points": 3 if three else 2, "type": kind,
 	}
 
 	if autoplay:
-		print("  shot t%d %s d=%.1f fill=%.2f %s c=%.2f p=%.2f" % [p.team, p.role, dist, fill, grade, contest, make_p])
+		print("  shot t%d %s %s d=%.1f fill=%.2f %s c=%.2f p=%.2f" % [p.team, p.role, kind, dist, fill, grade, contest, make_p])
 
 	# blocks: a high, close hand from a defender in the air
-	if blocker != null and contest > 0.88 and blocker.jump_y > 0.15 and randf() < 0.18:
+	if blocker != null and contest > 0.88 and blocker.jump_y > 0.15 and randf() < 0.18 * sp["contest"]:
 		var away := Vector3(start.x - hoop.x, 0.0, start.z - hoop.z).normalized()
 		ball.vel = away * randf_range(3.0, 5.0) + Vector3(randf_range(-1.5, 1.5), -0.5, randf_range(-1.5, 1.5))
 		ball.in_shot = false
@@ -575,7 +609,18 @@ func release_shot(p, fill: float) -> void:
 		if grade.begins_with("VERY") and randf() < 0.4:
 			off = to_shooter * randf_range(-0.9, 0.6) + lat * randf_range(-0.4, 0.4)   # airball
 		target = hoop + off
-	var apex := maxf(start.y, Court.RIM_H) + (0.55 if close else 1.0 + dist * 0.1)
+	var apex := maxf(start.y, Court.RIM_H)
+	match kind:
+		"DUNK":
+			apex = maxf(start.y + 0.05, Court.RIM_H + 0.2)
+		"LAYUP", "HOP LAYUP":
+			apex += 0.55
+		"FLOATER":
+			apex += 2.0 + dist * 0.05
+		"HOOK":
+			apex += 1.4
+		_:
+			apex += 1.0 + dist * 0.1
 	ball.vel = launch_velocity(start, target, apex)
 
 
@@ -620,15 +665,49 @@ func do_pass(p, target_idx: int, dir: Vector3) -> bool:
 	return true
 
 
-## A crossover right in front of a defender can leave them flat-footed.
-func on_crossover(p) -> void:
+## A dribble move right in front of a defender can leave them flat-footed.
+func on_dribble_move(p, _kind: String, ankles: float) -> void:
 	for d in teams[1 - p.team]:
 		if flat_dist(d.pos, p.pos) < 1.5 and d.on_ground() and d.state == Player.State.NORMAL:
-			var chance := 0.15 if d == user_player else 0.28
+			var chance := (0.15 if d == user_player else 0.28) * ankles
 			if randf() < chance:
 				d.stumble(0.45)
 				if p == user_player:
 					_show_banner("ANKLES!", 0.9)
+
+
+func screener_for(team: int):
+	for p in teams[team]:
+		if p.screen_t > 0.0:
+			return p
+	return null
+
+
+## The ball handler calls for a pick: the nearest big comes to set it. Holding
+## the button keeps the screen up; let go and the screener rolls to the rim.
+func call_screen(handler) -> void:
+	var current = screener_for(handler.team)
+	if current != null:
+		current.screen_t = maxf(current.screen_t, 0.5 if current.screen_set else 1.5)
+		return
+	if grace > 0.0 or not phase_is_live():
+		return
+	var best = null
+	var best_s := 999.0
+	for p in teams[handler.team]:
+		if p == handler or p.roll_t > 0.0:
+			continue
+		var s := flat_dist(p.pos, handler.pos) - (2.0 if p.idx >= 3 else 0.0)
+		if s < best_s:
+			best_s = s
+			best = p
+	if best == null or flat_dist(best.pos, handler.pos) > 11.0:
+		return
+	best.screen_t = 3.5
+	best.screen_set = false
+	best.roll_t = 0.0
+	if autoplay:
+		print("  screen by t%d %s for %s" % [best.team, best.role, handler.role])
 
 
 func try_steal(p) -> void:

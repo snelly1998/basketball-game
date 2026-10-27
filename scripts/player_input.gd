@@ -11,12 +11,15 @@ var pass_target := -1         # teammate index, or -1 to pick by direction
 var steal_pressed := false
 var jump_pressed := false     # contest / rebound jump when not holding the ball
 var cross_pressed := false    # crossover to the other hand
+var stick_flick := Vector2.ZERO  # right-stick flick, world XZ direction (dribble moves)
+var screen := false           # held: call for a screen
 
 
 func to_dict() -> Dictionary:
 	return {
 		"m": [move.x, move.y], "sp": sprint, "sh": shoot, "pa": pass_pressed,
 		"pt": pass_target, "st": steal_pressed, "j": jump_pressed, "x": cross_pressed,
+		"fl": [stick_flick.x, stick_flick.y], "sc": screen,
 	}
 
 
@@ -31,4 +34,7 @@ static func from_dict(d: Dictionary):
 	inp.steal_pressed = d.get("st", false)
 	inp.jump_pressed = d.get("j", false)
 	inp.cross_pressed = d.get("x", false)
+	var fl: Array = d.get("fl", [0.0, 0.0])
+	inp.stick_flick = Vector2(fl[0], fl[1])
+	inp.screen = d.get("sc", false)
 	return inp

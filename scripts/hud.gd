@@ -41,6 +41,7 @@ func _draw() -> void:
 	_draw_feedback()
 	_draw_banner()
 	_draw_user_tag()
+	_draw_player_labels()
 	_draw_help()
 
 
@@ -139,7 +140,7 @@ func _draw_feedback() -> void:
 	var r := Rect2(cx - 220, 120, 440, 66)
 	draw_style_box(_panel, r)
 	_text(Vector2(cx - 220, 150), who + title, 24, Color(_grade_color(grade), a), HORIZONTAL_ALIGNMENT_CENTER, 440)
-	var sub := "%s  ·  %d%% shot  ·  %d PT" % [ls["label"], int(round(ls["chance"] * 100.0)), ls["points"]]
+	var sub := "%s  ·  %s  ·  %d%% shot  ·  %d PT" % [ls.get("type", "JUMPER"), ls["label"], int(round(ls["chance"] * 100.0)), ls["points"]]
 	_text(Vector2(cx - 220, 176), sub, 15, Color(_contest_color(ls["contest"]), a), HORIZONTAL_ALIGNMENT_CENTER, 440)
 
 
@@ -170,11 +171,35 @@ func _draw_user_tag() -> void:
 	_text(sp + Vector2(-40, -18), "#%d %s" % [p.number, p.role], 13, C_TEXT, HORIZONTAL_ALIGNMENT_CENTER, 80)
 
 
+## Dribble move names under your player, and SCREEN / ROLL over screeners.
+func _draw_player_labels() -> void:
+	var up = game.user_player
+	if up != null and up.last_move_t < 0.8 and up.last_move != "":
+		var anchor: Vector3 = up.global_position
+		if not cam.is_position_behind(anchor):
+			var sp := cam.unproject_position(anchor) + Vector2(0, 26)
+			var a := clampf((0.8 - up.last_move_t) / 0.25, 0.0, 1.0)
+			_text(sp - Vector2(100, 0), up.last_move, 15, Color(C_YELLOW, a), HORIZONTAL_ALIGNMENT_CENTER, 200)
+	for p in game.players:
+		var label := ""
+		if p.screen_t > 0.0:
+			label = "SCREEN"
+		elif p.roll_t > 0.0:
+			label = "ROLL"
+		if label == "" or p.team != game.human_team:
+			continue
+		var anchor2: Vector3 = p.global_position + Vector3(0, 2.3, 0)
+		if cam.is_position_behind(anchor2):
+			continue
+		var sp2 := cam.unproject_position(anchor2)
+		_text(sp2 - Vector2(50, 0), label, 13, C_TEXT, HORIZONTAL_ALIGNMENT_CENTER, 100)
+
+
 func _draw_help() -> void:
 	var lines := [
-		"WASD move  ·  Shift sprint  ·  Q switch player",
-		"Offence: hold Space to shoot, release in the green  ·  E pass  ·  C crossover",
-		"Defence: Space jump to contest  ·  F steal  ·  V camera  ·  P pause",
+		"WASD move  ·  Shift sprint  ·  Arrows dribble moves  ·  Q switch  ·  V camera  ·  P pause",
+		"Offence: hold J/Space shoot, release in the green  ·  K pass  ·  hold L call screen",
+		"Defence: J steal  ·  I/Space jump to block or rebound  ·  K switch player",
 	]
 	var y := size.y - 18.0 - (lines.size() - 1) * 20.0
 	for l in lines:
