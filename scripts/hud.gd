@@ -14,6 +14,7 @@ const C_RED := Color(1.0, 0.33, 0.3)
 var game
 var cam: Camera3D
 var font: Font
+var show_help := true
 var _panel := StyleBoxFlat.new()
 
 
@@ -43,7 +44,8 @@ func _draw() -> void:
 	_draw_user_tag()
 	_draw_player_labels()
 	_draw_icon_pass()
-	_draw_help()
+	if show_help:
+		_draw_help()
 
 
 func _draw_scoreboard() -> void:

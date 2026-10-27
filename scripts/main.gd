@@ -25,6 +25,9 @@ var cam_mode: int = CamMode.BROADCAST
 var _prev_cam_key := false
 var _look := Vector3.ZERO
 var _drive_dir := 1.0       # which basket the drive camera faces (+1 / -1 along X)
+var showcase := false       # demo recording: CPU vs CPU, the camera alternates
+var _showcase_t := 0.0
+const SHOWCASE_CUT := 15.0
 
 
 func _ready() -> void:
@@ -66,6 +69,9 @@ func _ready() -> void:
 	for a in args:
 		if a == "--camera=drive":
 			cam_mode = CamMode.DRIVE
+		if a == "--showcase":
+			showcase = true
+			hud.show_help = false
 		if a.begins_with("--screenshot="):
 			var parts: PackedStringArray = a.substr(13).split(":")
 			_shot_path = parts[0]
@@ -119,6 +125,11 @@ func _process(delta: float) -> void:
 		get_tree().reload_current_scene()
 		return
 
+	if showcase:
+		_showcase_t += delta
+		var want: int = int(_showcase_t / SHOWCASE_CUT) % CAM_NAMES.size()
+		if want != cam_mode:
+			cam_mode = want
 	if not paused:
 		var dt := minf(delta, 0.05)
 		var steps := maxi(1, int(ceil(dt * SIM_HZ)))
