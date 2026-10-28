@@ -1255,7 +1255,7 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 			ind.sprint = _sc["dunk"]
 	elif _sc["shot"] and drv.state == Player.State.SHOOTING and not drv.shot_released:
 		# hold through the gather, let it go at the top of the jump
-		ind.shoot = drv.state_t < float(drv.shot_params()["jump_at"]) + 0.16
+		ind.shoot = drv.state_t < float(drv.shot_params()["jump_at"]) + (0.34 if _sc["dunk"] else 0.16)
 		ind.sprint = _sc["dunk"]
 	if _sc["solo"]:
 		for p in players:

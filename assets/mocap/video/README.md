@@ -15,6 +15,8 @@ open pose tracker, because the CMU database has no layups or dunks.
   (video frame numbers; smooths, fixes bone lengths, fits to the stick
   figure, puts a ballistic arc between takeoff and landing),
   `tools/pose/viz.py` and `sheet.py` to check the result.
-- Layup: frames 58, 75, 97, 104 of S3. Dunk: frames 30, 43, 61, 68 of S5.
+- Layup: frames 58, 75, 97, 102 of S3. Dunk: frames 30, 43, 61, 68 of S5, both
+  with `--lift2d` (depth from the 2D track and fixed bone lengths, which is
+  much sharper than the tracker's own depth).
 - Other videos in the set: S1 above-head shot, S2 and S7 hooks, S4 tip-in,
   S6 two-foot layup, S8 layup past a defender, S9 jumper after a dribble.

@@ -102,6 +102,7 @@ var _js_f := 0.0            # frame in the jump shot clip
 var _js_vy0 := 0.0          # take-off speed of this jump
 var _js_on := false
 var _js_name := "jumper"    # which one-shot clip: the jumper, or the layup / dunk from video
+var video_ball := Vector3.INF   # where the layup/dunk clip's hands hold the ball (rig units), or INF
 var _js_lock: Array[Vector3] = [Vector3.INF, Vector3.INF]   # planted foot (world) on the last steps
 var _w_hang := 0.0
 var _hang_th := 0.0         # body swing under the rim (radians, + toward the basket)
@@ -506,6 +507,8 @@ func update_pose(dt: float) -> void:
 		if mw > 0.001:
 			var ov := maxf(maxf(maxf(_w_up, _w_pass), maxf(_w_follow, _w_shoot)),
 				maxf(maxf(_w_reach, _w_screen), maxf(_w_intense, maxf(_w_post, _w_protect))))
+			if _js_on and _js_name != "jumper":
+				ov = 0.0      # a layup or dunk from video: the real player's arms, ball and all
 			arm_mw = mw * (1.0 - ov)
 			free_now = free_now.lerp(mo["hand_l" if i == 0 else "hand_r"], arm_mw)
 
@@ -729,6 +732,7 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 				_js_on = false
 	_js_w = _approach(_js_w, 1.0 if _js_on else 0.0, 14.0 if _js_on else 6.0, dt)
 	if _js_w < 0.005:
+		video_ball = Vector3.INF
 		return {}
 	var a := int(_js_f)
 	var b := mini(a + 1, e["len"] - 1)
@@ -741,6 +745,17 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 		pose[j].y -= lift
 	if not is_equal_approx(p.shot_hand, e["hand"]):
 		pose = MotionLib.mirror_pose(pose)
+	video_ball = Vector3.INF
+	if _js_name != "jumper" and _js_on:
+		# the ball sits just past the shooting hand, or between both hands
+		var side := "r" if p.shot_hand > 0.0 else "l"
+		var hs: Vector3 = pose["hand_" + side]
+		var es: Vector3 = pose["elbow_" + side]
+		var ho: Vector3 = pose["hand_" + ("l" if side == "r" else "r")]
+		var palm := hs + (hs - es).normalized() * 0.1
+		if ho.distance_to(hs) < 0.35:
+			palm = (hs + ho) * 0.5 + ((hs - es).normalized() + (ho - pose["elbow_" + ("l" if side == "r" else "r")]).normalized()) * 0.05
+		video_ball = palm
 	return pose
 
 

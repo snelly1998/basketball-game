@@ -54,7 +54,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 4
+const VERSION := 5
 
 
 ## The shared library: read from the baked file when it matches these specs,

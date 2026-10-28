@@ -21,8 +21,9 @@ var _shot_path := ""
 var _shot_frame := -1
 var _shot_meter := false
 
-enum CamMode { BROADCAST, DRIVE, CLOSE }
-const CAM_NAMES := ["BROADCAST", "DRIVE", "CLOSE"]
+enum CamMode { BROADCAST, DRIVE, CLOSE, FOLLOW }
+const CAM_NAMES := ["BROADCAST", "DRIVE", "CLOSE", "FOLLOW"]
+var follow_off := Vector3(0.0, 1.4, 6.5)   # --camera=follow: fixed offset from the player being shown
 var cam_mode: int = CamMode.BROADCAST
 var _prev_cam_key := false
 var _look := Vector3.ZERO
@@ -117,11 +118,19 @@ func _start(args: PackedStringArray, home: Array, away: Array) -> void:
 			cam_mode = CamMode.DRIVE
 		if a == "--camera=close":
 			cam_mode = CamMode.CLOSE
+		if a.begins_with("--camera=follow"):
+			cam_mode = CamMode.FOLLOW      # recordings: one player, up close
+			if a.contains(":"):
+				var v: PackedFloat64Array = a.get_slice(":", 1).split_floats(",")
+				if v.size() == 3:
+					follow_off = Vector3(v[0], v[1], v[2])
 		if a == "--showcase":
 			showcase = true
 			hud.show_help = false
 		if a == "--clean":
 			hud.show_help = false
+		if a == "--nohud":
+			hud.visible = false
 		if a.begins_with("--zoom="):
 			cam.fov = 46.0 / maxf(float(a.substr(7)), 0.2)     # tighter shot for recordings
 		if a.begins_with("--scenario="):
@@ -194,7 +203,7 @@ func _process(delta: float) -> void:
 	_prev_pause = pause_down
 	var cam_key := Input.is_physical_key_pressed(KEY_V) or Input.is_joy_button_pressed(0, JOY_BUTTON_BACK)
 	if cam_key and not _prev_cam_key:
-		cam_mode = (cam_mode + 1) % CAM_NAMES.size()
+		cam_mode = (cam_mode + 1) % 3
 		game._show_banner("CAMERA: %s" % CAM_NAMES[cam_mode], 1.0)
 	_prev_cam_key = cam_key
 	if game.phase == "final" and Input.is_physical_key_pressed(KEY_R):
@@ -204,7 +213,7 @@ func _process(delta: float) -> void:
 	if showcase:
 		_showcase_t += delta
 		# opens on the close camera, then broadcast, then drive
-		var want: int = (int(_showcase_t / SHOWCASE_CUT) + CamMode.CLOSE) % CAM_NAMES.size()
+		var want: int = (int(_showcase_t / SHOWCASE_CUT) + CamMode.CLOSE) % 3
 		if want != cam_mode:
 			cam_mode = want
 	if not paused:
@@ -248,6 +257,12 @@ func _update_camera(delta: float) -> void:
 		# when the drive camera swings ends, go wide so it arcs around instead of
 		# passing through the players
 		desired.z += (1.0 - absf(_drive_dir)) * 14.0
+	elif cam_mode == CamMode.FOLLOW:
+		var who = game.user_player if game.user_player != null else game.ball.holder
+		var at: Vector3 = who.pos if who != null else _focus
+		var up: float = who.jump_y if who != null else 0.0
+		desired = Vector3(at.x, up * 0.6, at.z) + follow_off
+		look = Vector3(at.x, 1.1 + up * 0.8, at.z)
 	elif cam_mode == CamMode.CLOSE:
 		# low on the sideline and tight on the ball, to see the bodies move
 		var fx := clampf(_focus.x, -13.5, 13.5)
@@ -257,7 +272,7 @@ func _update_camera(delta: float) -> void:
 		var fx := clampf(_focus.x, -9.5, 9.5)
 		desired = Vector3(fx * 0.9, 10.5, 17.5 + _focus.z * 0.15)
 		look = Vector3(fx, 1.0, _focus.z * 0.35)
-	var k := 1.0 - exp(-4.0 * delta)
+	var k := 1.0 - exp((-12.0 if cam_mode == CamMode.FOLLOW else -4.0) * delta)
 	cam.position = cam.position.lerp(desired, k)
 	_look = _look.lerp(look, k)
 	cam.look_at(_look, Vector3.UP)

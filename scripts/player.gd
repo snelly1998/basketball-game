@@ -978,6 +978,8 @@ func _update_ball_local(dt: float) -> void:
 			pocket = Vector3(0.35 * shot_hand, 1.3, 0.1)
 		var a := _gather_from.lerp(pocket, clampf(k * 2.0, 0.0, 1.0))
 		var target_pt := a.lerp(_set_point(), clampf(k * 2.0 - 1.0, 0.0, 1.0))
+		if rig != null and rig.video_ball != Vector3.INF:
+			target_pt = target_pt.lerp(rig.video_ball, rig._js_w)    # the real player's hands
 		if shot_type in DUNKS and jump_y > 0.05:
 			# in the air the hand takes the ball to the front of the rim
 			var hoop: Vector3 = game.hoop_of(team)

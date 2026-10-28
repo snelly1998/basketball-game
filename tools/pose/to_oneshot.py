@@ -15,14 +15,59 @@ def gauss(a, sig):
     p = np.concatenate([np.repeat(a[:1], r, 0), a, np.repeat(a[-1:], r, 0)])
     return np.apply_along_axis(lambda v: np.convolve(v, k, "valid"), 0, p)
 W = gauss(W.reshape(n, -1), 0.9).reshape(n, 33, 3)
+
+# Depth from the 2D track: the image positions are accurate, MediaPipe's depth
+# isn't. Each bone keeps its real length; what the image doesn't show of it
+# goes toward or away from the camera, on the side MediaPipe's depth says.
+# Extra nodes: 33 pelvis, 34 shoulder centre, 35 head.
+TREE = [(33, 23), (33, 24), (23, 25), (25, 27), (27, 31), (24, 26), (26, 28), (28, 32),
+        (33, 34), (34, 11), (34, 12), (11, 13), (13, 15), (12, 14), (14, 16), (34, 35)]
+def lift2d(d, Wm):
+    n = len(Wm)
+    I = np.array([[[q[0] * d["w"], -q[1] * d["h"]] for q in f["img"]] for f in d["frames"]], float)
+    I = gauss(I.reshape(n, -1), 0.8).reshape(n, 33, 2)
+    def ext(A):
+        m = lambda a, b: (A[:, a] + A[:, b]) * 0.5
+        return np.concatenate([A, m(23, 24)[:, None], m(11, 12)[:, None], m(7, 8)[:, None]], 1)
+    I = ext(I); M = ext(Wm)
+    L = {}
+    for a, b in TREE:
+        L[(a, b)] = np.median(np.linalg.norm(M[:, b] - M[:, a], axis=1))
+    for (a, b), (c, e) in [((23, 25), (24, 26)), ((25, 27), (26, 28)), ((27, 31), (28, 32)),
+                           ((11, 13), (12, 14)), ((13, 15), (14, 16)), ((34, 11), (34, 12)), ((33, 23), (33, 24))]:
+        m_ = (L[(a, b)] + L[(c, e)]) * 0.5
+        L[(a, b)] = L[(c, e)] = m_
+    # pixels per metre: the bones that are least foreshortened set it
+    ratio = np.stack([np.linalg.norm(I[:, b] - I[:, a], axis=1) / L[(a, b)] for a, b in TREE], 1)
+    s = np.percentile(ratio, 85, axis=1)
+    s = gauss(s[:, None], 6.0)[:, 0]
+    out = np.zeros((n, 36, 3))
+    for a, b in TREE:
+        d2 = (I[:, b] - I[:, a]) / s[:, None]
+        l2 = np.linalg.norm(d2, axis=1)
+        Lb = L[(a, b)]
+        k = np.minimum(1.0, Lb / np.maximum(l2, 1e-6))
+        d2 = d2 * k[:, None]
+        dz = np.sqrt(np.maximum(Lb * Lb - (l2 * k) ** 2, 0.0))
+        sign = np.sign(gauss((M[:, b, 2] - M[:, a, 2])[:, None], 1.5)[:, 0])
+        out[:, b, 0] = out[:, a, 0] + d2[:, 0]
+        out[:, b, 1] = out[:, a, 1] + d2[:, 1]
+        out[:, b, 2] = out[:, a, 2] + dz * sign
+    out[:, 7] = out[:, 35]; out[:, 8] = out[:, 35]
+    return out
+if "--lift2d" in sys.argv:
+    W = lift2d(d, W)
 mid = lambda a, b: (W[:, a] + W[:, b]) * 0.5
-J = {
-    "pelvis": mid(23, 24), "head": mid(7, 8),
+if "--lift2d" in sys.argv:
+    J = {"pelvis": W[:, 33], "head": W[:, 35]}
+else:
+    J = {"pelvis": mid(23, 24), "head": mid(7, 8)}
+J.update({
     "shoulder_l": W[:, 11], "elbow_l": W[:, 13], "hand_l": W[:, 15],
     "shoulder_r": W[:, 12], "elbow_r": W[:, 14], "hand_r": W[:, 16],
     "hip_l": W[:, 23], "knee_l": W[:, 25], "ankle_l": W[:, 27], "toe_l": W[:, 31],
     "hip_r": W[:, 24], "knee_r": W[:, 26], "ankle_r": W[:, 28], "toe_r": W[:, 32],
-}
+})
 J["chest"] = mid(11, 12) * 0.92 + J["pelvis"] * 0.08
 # constant bone lengths (depth noise stretches limbs), solved outward from the hips
 chains = [("hip_l", "knee_l"), ("knee_l", "ankle_l"), ("ankle_l", "toe_l"), ("hip_r", "knee_r"),
