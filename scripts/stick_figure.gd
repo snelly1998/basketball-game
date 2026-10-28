@@ -146,7 +146,7 @@ func update_pose(dt: float) -> void:
 
 	# ---- blend weights
 	var t_gait := clampf(speed / 2.2, 0.0, 1.0)
-	var t_crouch := 0.12
+	var t_crouch := 0.22        # players in a game are rarely bolt upright
 	var t_def := 0.0
 	if defending:
 		t_def = 1.0
@@ -154,7 +154,7 @@ func update_pose(dt: float) -> void:
 		if p.intense:
 			t_crouch = 1.0
 	elif with_ball and st == S_NORMAL:
-		t_crouch = 0.38
+		t_crouch = 0.5          # low with the ball: knees bent, hips back
 		if p.posting or p.protecting:
 			t_crouch = 0.7
 	if st == S_SHOOTING:
@@ -210,17 +210,21 @@ func update_pose(dt: float) -> void:
 		_gdir = _gdir.lerp(gdir.normalized(), 1.0 - exp(-10.0 * dt)).normalized()
 
 	# ---- torso
-	var bob := absf(sin(_gait)) * 0.05 * _w_gait
-	var pelvis := Vector3(0.0, 0.98 - _w_crouch * 0.24 - bob, -_w_crouch * 0.04)
-	var lean_f := clampf(v_local.z * 0.04, -0.15, 0.3) * (1.0 - _w_shoot) + _w_crouch * 0.25 - _w_fade * 0.32
+	var bob := absf(sin(_gait)) * 0.045 * _w_gait
+	# weight shifts over the planted foot each step
+	var sway := -cos(_gait) * 0.028 * _w_gait * (1.0 - _w_def)
+	var pelvis := Vector3(sway, 0.98 - _w_crouch * 0.24 - bob, -_w_crouch * 0.1)
+	var lean_f := clampf(v_local.z * 0.045, -0.15, 0.32) * (1.0 - _w_shoot) + _w_crouch * 0.34 - _w_fade * 0.32
 	var lean_s := clampf(v_local.x * 0.025, -0.12, 0.12)
 	lean_f += _bump.z * 0.25 + _w_post * 0.1 - _w_plant * 0.3   # sit back into a plant
 	lean_s += _bump.x * 0.25
 	var chest := pelvis + Vector3(sin(lean_s), 1.0, sin(lean_f)).normalized() * 0.52
 	var neck := chest + Vector3(0.0, 0.08, 0.015)
 	var head := neck + Vector3(0.0, HEAD_R + 0.02, 0.01)
-	var sh: Array[Vector3] = [chest + Vector3(-0.19, -0.03, 0.0), chest + Vector3(0.19, -0.03, 0.0)]
-	var hips: Array[Vector3] = [pelvis + Vector3(-0.11, 0.0, 0.0), pelvis + Vector3(0.11, 0.0, 0.0)]
+	# shoulders turn against the hips as the arms swing
+	var twist := cos(_gait) * _w_gait * (1.0 - _w_def) * (1.0 - _w_shoot)
+	var sh: Array[Vector3] = [chest + Vector3(-0.19, -0.03, -0.05 * twist), chest + Vector3(0.19, -0.03, 0.05 * twist)]
+	var hips: Array[Vector3] = [pelvis + Vector3(-0.11, 0.0, 0.03 * twist), pelvis + Vector3(0.11, 0.0, -0.03 * twist)]
 
 	# ---- legs
 	var stance := 0.12 + maxf(_w_def, _w_screen) * 0.16
@@ -287,7 +291,8 @@ func update_pose(dt: float) -> void:
 				_foot_lock[i] = land
 				_foot_swing[i] = -1.0
 			var fw: Vector3 = _foot_lock[i]
-			var lift := (0.05 + spd_w * 0.02) * (1.0 - 0.5 * _w_def)
+			# the heel kicks up behind at speed before the knee drives through
+			var lift := (0.05 + spd_w * 0.04) * (1.0 - 0.5 * _w_def)
 			if _rhythm:
 				var u := fmod(_gphase + (0.5 if i == 1 else 0.0), 1.0)
 				if u < duty:
@@ -305,7 +310,7 @@ func update_pose(dt: float) -> void:
 					var remaining := (1.0 - k) * (1.0 - duty) * cycle
 					var target_w := home_w + vel_w * (remaining + stance_t * 0.5)
 					fw = _foot_from[i].lerp(target_w, k * k * (3.0 - 2.0 * k))
-					fw.y = 0.07 + sin(k * PI) * lift
+					fw.y = 0.07 + sin(pow(k, 0.7) * PI) * lift
 			else:
 				var target_w := home_w
 				if _foot_swing[i] < 0.0:
@@ -338,9 +343,15 @@ func update_pose(dt: float) -> void:
 	var hands: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	for i in 2:
 		var s := -1.0 if i == 0 else 1.0
-		var swing := cos(_gait) * s * 0.3 * _w_gait      # opposite arm to the forward leg
-		var free: Vector3 = sh[i] + Vector3(s * 0.07, -0.53 + 0.12 * _w_gait, swing)
-		free = free.lerp(sh[i] + Vector3(s * 0.4, -0.12, 0.24 + 0.04 * sin(_gait * 0.5 + s)), _w_def)
+		var swing := cos(_gait) * s * 0.26       # opposite arm to the forward leg
+		# arms hang loose standing; running they bend near 90 degrees and swing
+		# from the shoulder, the hand rising as it comes forward
+		var rest: Vector3 = sh[i] + Vector3(s * 0.08, -0.52, 0.06)
+		var run: Vector3 = sh[i] + Vector3(s * 0.1, -0.34 + 0.14 * maxf(swing, 0.0) / 0.26, swing)
+		var free: Vector3 = rest.lerp(run, _w_gait)
+		# defence: lead hand up at the ball, trail hand low in the passing lane
+		var def_hand: Vector3 = Vector3(0.3, 0.1, 0.36) if s > 0.0 else Vector3(-0.5, -0.3, 0.16)
+		free = free.lerp(sh[i] + def_hand + Vector3(0.0, 0.03 * sin(_gait * 0.5 + s), 0.0), _w_def)
 		if with_ball and st == S_NORMAL:
 			free = sh[i] + Vector3(s * 0.16, -0.3, 0.3)     # off-hand guards the ball
 		free = free.lerp(sh[i] + Vector3(s * 0.55, -0.02, 0.32), _w_intense)   # wide, active hands
@@ -381,10 +392,11 @@ func update_pose(dt: float) -> void:
 					_contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
 			elif st == S_NORMAL and is_equal_approx(dhand, s):
 				want = 1.0
-				_contact_last[i] = Vector3(ball_l.x, maxf(ball_l.y + BALL_R + 0.02, 0.76), ball_l.z)
+				_contact_last[i] = Vector3(ball_l.x, maxf(ball_l.y + BALL_R + 0.02, 0.62), ball_l.z)
 		_contact_w[i] = _approach(_contact_w[i], want, 18.0, dt)
 		var hand := _hand_free[i].lerp(_contact_last[i], _contact_w[i])
-		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(_w_up, maxf(_w_shoot, _w_follow)))
+		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.2, -0.3, -1.0), _w_gait * (1.0 - _w_def))
+		pole = pole.lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(_w_up, maxf(_w_shoot, _w_follow)))
 		var arm := _ik(sh[i], hand, UPPER_ARM, FOREARM, pole)
 		elbows[i] = arm[0]
 		hands[i] = arm[1]

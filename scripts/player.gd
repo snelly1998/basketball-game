@@ -901,7 +901,11 @@ func _update_ball_local(dt: float) -> void:
 			_sync_left = wrapf(want - dribble_phase, -0.5, 0.5)
 		else:
 			_sync_left = 0.0
+	# keep it low (knee to hip) with a defender close; a speed dribble in the
+	# open is pushed higher and further out in front
 	var top := DRIBBLE_TOP
+	if game.nearest_opponent_dist(self) < 2.5:
+		top = 0.74
 	if posting or protecting:
 		top = 0.62
 		freq = 1.9
@@ -937,7 +941,7 @@ func _update_ball_local(dt: float) -> void:
 		# the ball swaps hands as the body comes round
 		var sk := smoothstep(0.3, 0.9, move_t / float(MOVES[move_kind]["t"]))
 		lateral = lerpf(dribble_side, -dribble_side, sk) * 0.3
-	var fwd := 0.3 + spd * 0.045
+	var fwd := 0.3 + spd * 0.06
 	if posting:
 		# back to the defender: ball out front, on the hand away from him
 		fwd = 0.38
