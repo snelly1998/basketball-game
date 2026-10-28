@@ -104,11 +104,14 @@ var _js_on := false
 var _js_name := "jumper"    # which one-shot clip: the jumper, or the layup / dunk from video
 var video_ball := Vector3.INF   # where the layup/dunk clip's hands hold the ball (rig units), or INF
 var _js_lock: Array[Vector3] = [Vector3.INF, Vector3.INF]   # planted foot (world) on the last steps
-var _dm_w := 0.0            # dribble move clip weight
+var _dm_w := 0.0            # dribble move layer weight
 var _dm_on := false
-var _dm_name := ""          # which dribble move clip
+var _dm_kind := ""          # which dribble move
 var _dm_u := 0.0            # progress through it, 0..1
-var _dm_mirror := false     # the move started in the other hand from the clip's
+var _dm_s := 1.0            # the hand the ball started in (+1 right)
+var _dm_feet := false       # the move places the feet (only near standing)
+var _dm_from: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # world: foot before its step
+var _dm_to: Array[Vector3] = [Vector3.INF, Vector3.INF]       # world: where the step lands
 var _w_hang := 0.0
 var _hang_th := 0.0         # body swing under the rim (radians, + toward the basket)
 var _hang_w := 0.0
@@ -282,20 +285,7 @@ func update_pose(dt: float) -> void:
 		# a jumper: the real shooter's dip, lift and landing for body and legs
 		mo = js
 		mw = _js_w
-	var dm := _dribble_move(dt, st, air)
-	if not dm.is_empty() and _js_w < 0.5:
-		# a dribble move from video takes over the body for its length
-		if mw > 0.001:
-			var bl := {}
-			for j in MotionLib.JOINTS:
-				bl[j] = (mo[j] as Vector3).lerp(dm[j], _dm_w)
-			mo = bl
-			mw = lerpf(mw, 1.0, _dm_w)
-		else:
-			mo = dm
-			mw = _dm_w
-	else:
-		dm = {}
+	_dribble_move(dt, st, air)
 	if mw > 0.001:
 		var react := Vector3(_bump.x, 0.0, _bump.z) * 0.13
 		pelvis = pelvis.lerp(mo["pelvis"] + Vector3(0.0, -_w_plant * 0.07, 0.0), mw)
@@ -314,6 +304,19 @@ func update_pose(dt: float) -> void:
 			head += back
 			sh[0] += back
 			sh[1] += back
+	# ---- dribble move: weight shift, sink and lean layered on the clips
+	if _dm_w > 0.001:
+		var lay := _dm_layer()
+		var off: Vector3 = lay["pelvis"] * _dm_w
+		var rot := Basis(Vector3.RIGHT, lay["pitch"] * _dm_w) * Basis(Vector3.FORWARD, lay["roll"] * _dm_w)
+		var piv := pelvis
+		pelvis += off
+		chest = pelvis + rot * (chest - piv)
+		neck = pelvis + rot * (neck - piv)
+		head = pelvis + rot * (head - piv)
+		for i in 2:
+			sh[i] = pelvis + rot * (sh[i] - piv)
+			hips[i] += off
 
 	# ---- legs
 	var stance := 0.12 + maxf(_w_def, _w_screen) * 0.16
@@ -396,14 +399,8 @@ func update_pose(dt: float) -> void:
 				# last steps into a layup or dunk: a foot the clip has down stays
 				# where it landed while the body carries on over it
 				f = _video_foot(i, s, js["ankle_l" if i == 0 else "ankle_r"], xf, to_local, hips[i], max_r)
-		elif _dm_w > 0.5 and not air and not dm.is_empty():
-			# a dribble move from video: the same, then the feet carry on from
-			# wherever the move left them
-			f = _video_foot(i, s, mo["ankle_l" if i == 0 else "ankle_r"], xf, to_local, hips[i], max_r)
-			if _foot_swing[i] == -1.0:
-				_foot_lock[i] = _js_lock[i]
-			else:
-				_foot_swing[i] = -2.0
+		elif _dm_on and _dm_feet and not air:
+			f = _dm_foot(i, s, xf, to_local)
 		elif _mo_feet and not air:
 			f = _mocap_foot(i, s, mo, xf, to_local, hips[i], max_r, dt)
 			var mk: Vector3 = mo["knee_l" if i == 0 else "knee_r"]
@@ -475,6 +472,14 @@ func update_pose(dt: float) -> void:
 		ankle_world[i] = xf * ankles[i]
 
 	# ---- arms
+	if with_ball and st == S_NORMAL:
+		# with this frame's legs, the dribble still can't pass through them
+		var toe := Vector3(0.0, -0.05, 0.15)
+		var nb: Vector3 = p._keep_ball_off_legs(p.ball_local, [hips[0], knees[0], ankles[0], ankles[0] + toe,
+			hips[1], knees[1], ankles[1], ankles[1] + toe])
+		if not nb.is_equal_approx(p.ball_local):
+			p.ball_local = nb
+			g.ball.position = p.held_ball_world()
 	var ball_l: Vector3 = p.ball_local
 	var dhand: float = p.dribble_hand()
 	var elbows: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
@@ -697,9 +702,28 @@ const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT"
 ## take-off they start (the last plant and knee drive).
 const VIDEO_SHOTS := {"LAYUP": "layup", "HOP LAYUP": "layup", "DUNK": "dunk"}
 const VIDEO_LEAD := 0.3
-## Dribble moves from video: clip, and the hand the ball starts in (+1 right).
-const VIDEO_DRIBBLES := {"CROSSOVER": ["crossover", 1.0], "BETWEEN THE LEGS": ["between_legs", 1.0],
-	"HESITATION": ["hesitation", 1.0]}
+## Dribble moves, keyed from video of real players and layered on the
+## motion capture: progress (0..1) against the pelvis shift (x toward the hand
+## the ball started in), forward lean and side lean (+ toward that hand), and
+## the one step the move takes. Only the crossover's lunge and the between
+## the legs' jab step move a foot, so the ball always has room to go past.
+const DRIBBLE_KEYS := {
+	"CROSSOVER": {
+		"pelvis": [[0.0, Vector3.ZERO], [0.45, Vector3(-0.07, -0.09, 0.03)], [1.0, Vector3(-0.09, -0.06, 0.02)]],
+		"pitch": [[0.0, 0.0], [0.45, 0.24], [1.0, 0.14]],
+		"roll": [[0.0, 0.0], [0.45, -0.12], [1.0, -0.07]],
+		"step": {"foot": -1.0, "u0": 0.08, "u1": 0.5, "to": Vector3(-0.34, 0.0, 0.16)}},
+	"BETWEEN THE LEGS": {
+		"pelvis": [[0.0, Vector3.ZERO], [0.4, Vector3(-0.02, -0.11, -0.03)], [1.0, Vector3(-0.03, -0.08, 0.0)]],
+		"pitch": [[0.0, 0.0], [0.4, 0.22], [1.0, 0.14]],
+		"roll": [[0.0, 0.0], [0.5, 0.0], [1.0, -0.05]],
+		"step": {"foot": -1.0, "u0": 0.0, "u1": 0.32, "to": Vector3(-0.24, 0.0, 0.38)}},
+	"HESITATION": {
+		"pelvis": [[0.0, Vector3.ZERO], [0.25, Vector3(0.0, 0.04, -0.04)], [0.4, Vector3(0.0, 0.03, -0.03)],
+			[0.55, Vector3(0.0, -0.08, 0.05)], [1.0, Vector3(0.0, -0.03, 0.02)]],
+		"pitch": [[0.0, 0.0], [0.25, -0.08], [0.4, -0.05], [0.55, 0.34], [1.0, 0.14]],
+		"roll": [[0.0, 0.0], [1.0, 0.0]]},
+}
 
 
 ## The jump shot clip, timed to the game's shot: the dip runs over the
@@ -773,57 +797,87 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 	return pose
 
 
-## A dribble move from video, timed to the game's move: the crossover and
-## between the legs run over the hand switch, the hesitation over its freeze
-## and burst. The ball stays the game's (the dribbling hand rides it); the
-## body and legs come from the clip.
-func _dribble_move(dt: float, st: int, air: bool) -> Dictionary:
-	var lib = MotionLib.get_lib() if use_mocap else null
+## A dribble move, timed to the game's move: the crossover and between the
+## legs run over the hand switch, the hesitation over its stop and burst.
+func _dribble_move(dt: float, st: int, air: bool) -> void:
 	var p = player
 	var kind := ""
 	var u := 0.0
-	if lib != null and st == S_NORMAL and not air and p.has_ball() and not p.posting:
-		if (p.crossing or p._cross_queued) and VIDEO_DRIBBLES.has(p.cross_style):
+	if st == S_NORMAL and not air and p.has_ball() and not p.posting and not p.protecting:
+		if (p.crossing or p._cross_queued) and DRIBBLE_KEYS.has(p.cross_style):
 			kind = p.cross_style
 			if p.crossing:
 				u = clampf((p.dribble_phase - p._cross_start) / maxf(1.0 - p._cross_start, 0.01), 0.0, 1.0)
 		elif p.move_kind == "HESITATION":
 			kind = "HESITATION"
-			# the clip's stop takes the first 30%, its burst the rest
 			var t: float = p.move_t
-			u = 0.3 * t / 0.35 if t < 0.35 else lerpf(0.3, 1.0, clampf((t - 0.35) / 0.5, 0.0, 1.0))
-	if kind != "" and lib.entries.has(VIDEO_DRIBBLES[kind][0]):
-		if not _dm_on or _dm_name != VIDEO_DRIBBLES[kind][0]:
+			u = 0.4 * t / 0.35 if t < 0.35 else lerpf(0.4, 1.0, clampf((t - 0.35) / 0.5, 0.0, 1.0))
+	if kind != "":
+		if not _dm_on or _dm_kind != kind:
 			_dm_on = true
-			_dm_name = VIDEO_DRIBBLES[kind][0]
-			_dm_mirror = not is_equal_approx(p.dribble_side, VIDEO_DRIBBLES[kind][1])
-			_js_lock = [Vector3.INF, Vector3.INF]
+			_dm_kind = kind
+			_dm_s = p.dribble_side
 			_dm_u = 0.0
+			# at speed the running feet carry on; near standing the move steps
+			_dm_feet = Vector2(p.vel.x, p.vel.z).length() < 2.6 and DRIBBLE_KEYS[kind].has("step")
+			_dm_to = [Vector3.INF, Vector3.INF]
+			for i in 2:
+				if _foot_swing[i] != -1.0:
+					# a foot in the air plants where it is
+					var w: Vector3 = p.global_transform.scaled_local(Vector3.ONE * p.size) * _foot_last_local[i]
+					_foot_lock[i] = Vector3(w.x, 0.07, w.z)
+					_foot_swing[i] = -1.0
 		_dm_u = maxf(_dm_u, u)
 	elif _dm_on:
 		_dm_on = false
-	if not _dm_on and _dm_w < 0.005:
-		_dm_u = 0.0
-	_dm_w = _approach(_dm_w, 1.0 if _dm_on else 0.0, 12.0 if _dm_on else 6.0, dt)
-	if _dm_w < 0.005 or _dm_name == "" or lib == null or not lib.entries.has(_dm_name):
-		return {}
-	var e: Dictionary = lib.entries[_dm_name]
-	var f: float = _dm_u * (e["len"] - 1.0)
-	var a := int(f)
-	var b := mini(a + 1, e["len"] - 1)
-	var k := f - a
-	var pose := {}
-	for j in MotionLib.JOINTS:
-		pose[j] = (e["poses"][a][j] as Vector3).lerp(e["poses"][b][j], k)
-	# the clip player sinks very low; a game guard keeps a bit more height
-	var sink := maxf(0.0, 0.74 - pose["pelvis"].y) * 0.5
-	if sink > 0.0:
-		for j in MotionLib.JOINTS:
-			if not (j.begins_with("ankle") or j.begins_with("toe")):
-				pose[j].y += sink
-	if _dm_mirror:
-		pose = MotionLib.mirror_pose(pose)
-	return pose
+	_dm_w = _approach(_dm_w, 1.0 if _dm_on else 0.0, 9.0, dt)
+
+
+static func _key_at(keys: Array, u: float):
+	if u <= keys[0][0]:
+		return keys[0][1]
+	for k in range(keys.size() - 1):
+		var a: Array = keys[k]
+		var b: Array = keys[k + 1]
+		if u <= b[0]:
+			var t := (u - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.001)
+			t = t * t * (3.0 - 2.0 * t)
+			return lerp(a[1], b[1], t)
+	return keys[-1][1]
+
+
+## The move's pelvis shift and lean right now, sided to the start hand.
+func _dm_layer() -> Dictionary:
+	var d: Dictionary = DRIBBLE_KEYS.get(_dm_kind, DRIBBLE_KEYS["HESITATION"])
+	var pv: Vector3 = _key_at(d["pelvis"], _dm_u)
+	return {"pelvis": Vector3(pv.x * _dm_s, pv.y, pv.z), "pitch": float(_key_at(d["pitch"], _dm_u)),
+		"roll": float(_key_at(d["roll"], _dm_u)) * _dm_s}
+
+
+## A foot during a dribble move near standing: planted, or taking the move's
+## one step (lifted in an arc) to its spot beside or ahead of the body.
+func _dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vector3:
+	var st: Dictionary = DRIBBLE_KEYS[_dm_kind]["step"]
+	var mine: bool = is_equal_approx(s, float(st["foot"]) * _dm_s)
+	if mine and _dm_u >= float(st["u0"]):
+		if _dm_to[i] == Vector3.INF:
+			var to: Vector3 = st["to"]
+			_dm_from[i] = _foot_lock[i]
+			_dm_to[i] = xf * Vector3(to.x * _dm_s, 0.07, to.z)
+		var k := clampf((_dm_u - float(st["u0"])) / maxf(float(st["u1"]) - float(st["u0"]), 0.01), 0.0, 1.0)
+		var e := k * k * (3.0 - 2.0 * k)
+		var w: Vector3 = _dm_from[i].lerp(_dm_to[i], e)
+		w.y = 0.07 + sin(k * PI) * 0.09
+		if k >= 1.0:
+			if _foot_swing[i] != -1.0:
+				_on_plant(s)
+			_foot_lock[i] = _dm_to[i]
+			_foot_swing[i] = -1.0
+		else:
+			_foot_swing[i] = k * 0.99
+		return to_local * w
+	_foot_swing[i] = -1.0
+	return to_local * _foot_lock[i]
 
 
 ## The clip pose for this frame, in the player's local space: the clips

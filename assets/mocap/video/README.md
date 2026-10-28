@@ -21,25 +21,16 @@ open pose tracker, because the CMU database has no layups or dunks.
 - Other videos in the set: S1 above-head shot, S2 and S7 hooks, S4 tip-in,
   S6 two-foot layup, S8 layup past a defender, S9 jumper after a dribble.
 
-## Dribble moves (share-alike)
 
-`crossover.json`, `between_legs.json` and `hesitation.json` come from
-"Basketball-Basic Types of Dribbling.webm" on Wikimedia Commons
-(https://commons.wikimedia.org/wiki/File:Basketball-Basic_Types_of_Dribbling.webm),
-by Emmanuel Martinez and Law Murray (en:User:mart570), licensed CC BY-SA 3.0
-(https://creativecommons.org/licenses/by-sa/3.0/). These three files are
-adapted from that video (tracked, smoothed and refitted to the stick figure)
-and are themselves released under CC BY-SA 3.0. Credit the video in the
-game's credits. The share-alike licence covers these three animation files,
-not the rest of the game.
+## Dribble moves
 
-- Video times: crossover 23.4-24.2 s (front on, `--fwd=0,1 --depthk=0.6`),
-  between the legs 27.3-28.2 s (side on, `--fwd=-1,0 --depthk=0.6`),
-  hesitation 19.9-20.7 s (all `--lift2d`). `tools/pose/trim.py` cuts the
-  window out of the tracked video first.
-- `--fwd` fixes the facing when the hips can't give it; `--depthk` pulls in
-  the depth toward the camera, the least certain direction.
-- In game (`stick_figure.gd`, `_dribble_move`): the clip takes over the body
-  and legs for the move, timed to the hand switch (crossover, between the
-  legs) or the stop and burst (hesitation), mirrored when the ball starts in
-  the left hand. The ball and the dribbling hand stay the game's.
+The crossover, between the legs and hesitation are not made from video
+poses: played straight, the tracked poses folded the spine and bent knees the
+wrong way. Instead `DRIBBLE_KEYS` in `scripts/stick_figure.gd` keys a weight
+shift, sink, lean and one step per move, layered on the dribbling motion
+capture, with timings and stances read off real players (the Commons
+dribbling demo and Pexels clips). No video data ships for them.
+
+- `tools/pose/to_oneshot.py` has `--fwd=x,z` (a fixed facing when the hips
+  can't give it) and `--depthk=K` (pull in the depth toward the camera), and
+  `tools/pose/trim.py` cuts a window out of a tracked video, for future clips.

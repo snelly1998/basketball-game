@@ -243,6 +243,46 @@ func _keep_ball_clear(target: Vector3) -> Vector3:
 	return t
 
 
+## The legs in body space: hip, knee, ankle, toe, left then right.
+func _legs_local() -> Array:
+	var out := []
+	if rig == null or rig.leg_world.size() < 8:
+		for i in 8:
+			out.append(Vector3(0.12 * (-1.0 if i < 4 else 1.0), 0.0, 0.0))
+		return out
+	var inv := global_transform.scaled_local(Vector3.ONE * size).affine_inverse()
+	for w in rig.leg_world:
+		out.append(inv * w)
+	return out
+
+
+## The dribble never goes through the dribbler's own legs: where the ball
+## would touch a thigh, shin or foot it's moved out sideways, clear of it.
+func _keep_ball_off_legs(target: Vector3, legs: Array = []) -> Vector3:
+	if legs.is_empty():
+		if rig == null or rig.leg_world.size() < 8:
+			return target
+		legs = _legs_local()
+	var r := 0.12 / size + 0.055      # ball radius plus a leg's, in body units
+	var t := target
+	for pass_i in 3:
+		for leg in 2:
+			for k in 3:
+				var a: Vector3 = legs[leg * 4 + k]
+				var b: Vector3 = legs[leg * 4 + k + 1]
+				var c := Geometry3D.get_closest_point_to_segment(t, a, b)
+				if t.distance_to(c) >= r:
+					continue
+				var d := t - c
+				d.y = 0.0
+				var l := d.length()
+				if l >= r:
+					continue
+				var dir := d / l if l > 0.001 else Vector3(dribble_side, 0.0, 0.0)
+				t += dir * (r - l)
+	return t
+
+
 func has_ball() -> bool:
 	return game.ball.holder == self
 
@@ -1061,13 +1101,27 @@ func _update_ball_local(dt: float) -> void:
 		lateral = lerpf(dribble_side, -dribble_side, smoothstep(0.1, 0.9, prog)) * 0.3
 		var bell := sin(prog * PI)
 		match cross_style:
-			"BETWEEN THE LEGS":
-				fwd = lerpf(fwd, 0.02, bell)       # bounced through the stance
-				y = minf(y, lerpf(top, 0.55, bell))
+			"CROSSOVER", "BETWEEN THE LEGS":
+				# one bounce from hand to hand: straight down to the floor and up
+				# again, through a spot clear of the legs (well out in front of
+				# the knees, or in the gap between the feet)
+				var lg := _legs_local()
+				var m := Vector2(0.0, maxf(0.46, maxf(lg[1].z, lg[5].z) + 0.3))
+				var back_z := 0.3
+				if cross_style == "BETWEEN THE LEGS":
+					m = Vector2((lg[2].x + lg[6].x) * 0.5, (lg[2].z + lg[6].z) * 0.5)
+					back_z = m.y - 0.12
+				var a := Vector2(dribble_side * 0.3, fwd)
+				var b := Vector2(-dribble_side * 0.32, back_z)
+				var q := a.lerp(m, prog / 0.42) if prog < 0.42 else m.lerp(b, (prog - 0.42) / 0.58)
+				lateral = q.x
+				fwd = q.y
+				y = dribble_height(prog, top)
 			"BEHIND THE BACK":
 				fwd = lerpf(fwd, -0.3, bell)       # wrapped behind the hips
 	var target := Vector3(lateral, y, fwd)
 	target = _keep_ball_clear(target)
+	target = _keep_ball_off_legs(target)
 
 	# blend in from wherever the ball was caught
 	if _catch_t < 1.0:

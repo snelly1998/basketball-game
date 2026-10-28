@@ -1316,12 +1316,23 @@ func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 	_sc["t"] += dt
 	var n := int(_sc["t"] / CYCLE)
 	var tc: float = fmod(_sc["t"], CYCLE)
+	if OS.get_environment("MOVES_DEBUG") != "" and ball.holder == pg and pg.rig.leg_world.size() == 8:
+		# closest the ball comes to the dribbler's own legs (centre to leg surface)
+		var bp: Vector3 = ball.global_position
+		for leg in 2:
+			for k in 3:
+				var c := Geometry3D.get_closest_point_to_segment(bp, pg.rig.leg_world[leg * 4 + k], pg.rig.leg_world[leg * 4 + k + 1])
+				_sc["near"] = minf(_sc.get("near", 9.0), bp.distance_to(c) - 0.042 * pg.size)
 	if n != _sc["i"]:
+		if _sc["i"] >= 0 and _sc.has("near"):
+			print("move %s: ball centre to leg surface min %.3f m" % [ORDER[_sc["i"] % ORDER.size()], _sc["near"]])
+			_sc["near"] = 9.0
 		_sc["i"] = n
 		pg.pos = _sc["spot"]
 		pg.vel = Vector3.ZERO
 		pg.facing = atan2(float(attack_side(0)), 0.0)
 		pg.sync_transform()
+		pg.rig._feet_ready = false      # feet start under him again
 	for p in players:
 		var q = inputs[p]
 		q.move = Vector2.ZERO

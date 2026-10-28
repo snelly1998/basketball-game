@@ -43,9 +43,8 @@ const SPECS := [
 const JUMPER := ["06_15", 2.15, 2.68, 3.18, 3.45]
 
 ## Moves turned into 3D from video (tools/pose, see assets/mocap/video/README.md):
-## a run-in layup and a two-foot dunk, already in the shooter's frame, and the
-## crossover, between-the-legs and hesitation dribble moves.
-const VIDEO_MOVES := ["layup", "dunk", "crossover", "between_legs", "hesitation"]
+## a run-in layup and a two-foot dunk, already in the shooter's frame.
+const VIDEO_MOVES := ["layup", "dunk"]
 
 static var _lib = null
 
@@ -55,7 +54,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 6
+const VERSION := 7
 
 
 ## The shared library: read from the baked file when it matches these specs,
