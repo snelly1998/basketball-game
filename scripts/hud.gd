@@ -128,34 +128,45 @@ func _draw_meter() -> void:
 	var label: String = game.contest_label(contest)
 	if shooting and who.shot_contact > 0.15:
 		label += " + BUMPED"
-	_text(Vector2(sp.x - 70, bottom + 26), label, 14, _contest_color(contest), HORIZONTAL_ALIGNMENT_CENTER, w + 140)
+	_text(Vector2(sp.x - 70, bottom + 24), label, 11, _contest_color(contest), HORIZONTAL_ALIGNMENT_CENTER, w + 140)
 
 
+## The release on the last shot: a small, airy readout under the shot clock.
+## Timing on top, the shot's details spaced out underneath.
 func _draw_feedback() -> void:
 	var ls: Dictionary = game.last_shot
 	if ls.is_empty() or ls.get("t", 9.0) > 2.4:
 		return
 	var a := clampf((2.4 - ls["t"]) / 0.4, 0.0, 1.0)
 	var grade: String = ls["grade"]
-	var title := grade
-	if grade == "GREEN":
-		title = "GREEN RELEASE"
-	var who := "" if ls.get("user", false) else ("%s · " % game.TEAM_NAMES[ls["team"]])
-	var cx := size.x * 0.5
-	var r := Rect2(cx - 220, 120, 440, 66)
-	draw_style_box(_panel, r)
-	_text(Vector2(cx - 220, 150), who + title, 24, Color(_grade_color(grade), a), HORIZONTAL_ALIGNMENT_CENTER, 440)
+	if grade == "BLOCKED":
+		return
+	var title := "GREEN" if grade == "GREEN" else grade
 	var label: String = ls["label"]
 	if ls.get("bumped", false):
-		label += " + BUMPED"
-	var sub := "%s  ·  %s  ·  %d%% shot  ·  %d PT" % [ls.get("type", "JUMPER"), label, int(round(ls["chance"] * 100.0)), ls["points"]]
-	_text(Vector2(cx - 220, 176), sub, 15, Color(_contest_color(ls["contest"]), a), HORIZONTAL_ALIGNMENT_CENTER, 440)
+		label += " + bumped"
+	var parts := [str(ls.get("type", "JUMPER")).capitalize(), label.capitalize(),
+		"%d%%" % int(round(ls["chance"] * 100.0))]
+	var cx := size.x * 0.5
+	var w := 380.0
+	var r := Rect2(cx - w * 0.5, 120, w, 50)
+	var sb := _panel.duplicate()
+	sb.bg_color = Color(C_PANEL, 0.55 * a)
+	draw_style_box(sb, r)
+	draw_rect(Rect2(cx - w * 0.5 + 12, 131, 4, 28), Color(game.TEAM_COLORS[ls["team"]], a))
+	_text(Vector2(cx - w * 0.5, 140), title, 14, Color(_grade_color(grade), a), HORIZONTAL_ALIGNMENT_CENTER, w)
+	# details spread across the panel instead of run together
+	var col_w := (w - 40.0) / parts.size()
+	for k in parts.size():
+		_text(Vector2(cx - w * 0.5 + 20 + col_w * k, 161), parts[k], 11,
+			Color(C_DIM if k != 1 else _contest_color(ls["contest"]), a), HORIZONTAL_ALIGNMENT_CENTER, col_w)
 
 
 func _draw_banner() -> void:
-	if game.banner_t <= 0.0 or game.banner == "":
+	# only the end of the game gets a banner; plays speak for themselves
+	if game.phase != "final" or game.banner == "":
 		return
-	var a := clampf(game.banner_t / 0.3, 0.0, 1.0)
+	var a := 1.0
 	var cy := size.y * 0.42
 	var r := Rect2(size.x * 0.5 - 300, cy - 40, 600, 64)
 	var sb := _panel.duplicate()
