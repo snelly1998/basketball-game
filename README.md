@@ -34,7 +34,7 @@ More options after `--`: `--seed=N` replays the same game (run with
 `--camera=drive` picks the camera, `--clean` hides the help text, and
 `--home=TMMLL` / `--away=...` sets the body types (T Tim, M Malcolm,
 L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`, `dribble_moves`,
-`still_moves`, `guarded_moves`, `walk_dribble`, `solo_dunk` or `lineup` runs a set play, and
+`still_moves`, `guarded_moves`, `walk_dribble`, `solo_dunk`, `solo_jumper`, `contest_jumper` or `lineup` runs a set play, and
 `--zoom=F` tightens the camera.
 
 ## Controls
@@ -169,9 +169,13 @@ you to the teammate closest to the ball.
 
 ### Motion capture
 
-Running, dribbling and jump shots come from recordings of real people, from
-the CMU Graphics Lab Motion Capture Database (see `assets/mocap/cmu/README.md`
-for the clips and the credit CMU asks for).
+Movement comes from recordings of real people. Dribbling on the spot,
+jogging and running with the ball, the jump shot and the layup come from
+SkillMimic BallPlay, optical capture of a basketball player together with the
+ball (see `assets/mocap/skillmimic/README.md`, Apache 2.0, credit required).
+The walking dribble, running without the ball and the defensive stance and
+slides come from the CMU Graphics Lab Motion Capture Database (see
+`assets/mocap/cmu/README.md` for the clips and the credit CMU asks for).
 
 - `scripts/mocap/motion_lib.gd` cuts a clean loop out of each clip (walk, jog,
   run and sprint without the ball; standing, walking, jogging and running
@@ -181,18 +185,22 @@ for the clips and the credit CMU asks for).
   kept in step on one shared footstep rhythm, and plants each foot on the floor
   while the clip has it down, so feet don't slide. The dribble bounce follows
   the clip's footsteps.
-- Jumpers, stepbacks, fades and hop shots use a real jump shot: the knee dip
-  over the gather, the lift and tuck in the air timed to the game's jump, then
-  the landing.
+- Jumpers, stepbacks, fades and hop shots play SkillMimic's jump shot, and
+  layups its layup, the ball following the captured ball's path out of the
+  hands, timed to the game's jump.
 - Guarding the ball uses the CMU basketball player's defensive stance and
   slides (102_24, 102_27, 102_28), mirrored for sliding the other way.
 - Backpedalling, posting up and screens still use hand-built poses, and
-  shots, passes, contests and bumps are layered on top of the clips.
-- CMU has no layups or dunks, so the layup and dunk come from video of a real
-  player turned into 3D with an open pose tracker (see
-  `assets/mocap/video/README.md`): the last plant, takeoff, flight and
-  landing. Dunks then grab the rim and hang (a damped pendulum) before the
-  drop.
+  passes and bumps are layered on top of the clips.
+- No motion capture with a dunk has been found yet, so the dunk comes from
+  video of a real player turned into 3D with an open pose tracker (see
+  `assets/mocap/video/README.md`). Dunks then grab the rim and hang (a damped
+  pendulum) before the drop.
+- Arms reach with physics on top of the clips: a defender jumping to block
+  picks the hand nearer the ball, aims at where the ball will be, drifts
+  toward it and leans the chest in. Passes are thrown to where the receiver's
+  chest will be when the ball arrives, and both hands reach out to meet it;
+  a pass or rebound is only caught when a hand actually gets to the ball.
 - The crossover, between the legs and hesitation are keyed moves (weight
   shift, sink, lean and one step, timed from real players) layered on the
   dribbling motion capture. The ball takes one bounce from hand to hand
@@ -201,8 +209,8 @@ for the clips and the credit CMU asks for).
   `still_moves` on the spot and `guarded_moves` with a defender up on him
   (`MOVES_DEBUG=1` prints how close the ball came to the legs, and how close
   the two heads came).
-- Dribbling on the spot sinks into a wide, low base (feet about twice
-  shoulder width, as in the round 3 gym footage). Opponents up against each
+- Dribbling on the spot uses the captured player's own wide, low base.
+  Opponents up against each
   other never lean into the other's half of the gap, so chests and heads
   stay apart.
 - The clips are baked into `assets/mocap/motion_lib.bin` so the game starts
@@ -210,7 +218,7 @@ for the clips and the credit CMU asks for).
   `godot --headless --path . -s tests/bake_motion_lib.gd`. When you export
   the game, add `*.bin, *.bvh` to the export's "Filters to export non-resource
   files".
-- `godot --path . res://mocap_demo.tscn -- --clips=06_13,102_28` plays raw
+- `godot --path . res://mocap_demo.tscn -- --clips=06_02,102_28` plays raw
   clips side by side on the court.
 
 ### Contact physics
@@ -300,7 +308,7 @@ make chance that was rolled.
 | `scripts/game.gd` | Rules, possession, clocks, passing, steals, the shot and contest model |
 | `scripts/player.gd` | Movement, dribble cycle and crossovers, the jump shot, defensive actions |
 | `scripts/stick_figure.gd` | Procedural rig: two-bone IK arms and legs, blended poses |
-| `scripts/ai.gd` | CPU offence (spacing, cuts, drives, kick-outs), man defence, rebounding |
+| `scripts/ai.gd` | CPU offence (a 1-3-1 set: point, two wings, a baseline runner on the ball side, high post; cuts, drives, kick-outs), a 2-3 zone on defence, rebounding |
 | `scripts/ball.gd` | Ball physics: rim torus, backboard, floor, made-basket detection |
 | `scripts/court.gd` | NBA-sized court texture, hoops, nets, arena |
 | `scripts/human_input.gd` | Keyboard and gamepad mapping |

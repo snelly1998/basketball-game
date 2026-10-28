@@ -9,8 +9,16 @@ const Court = preload("res://scripts/court.gd")
 const S_NORMAL := 0
 const S_SHOOTING := 1
 
-# Offensive spots: (distance out from the rim along the court, sideline offset)
-const SPOTS := [Vector2(7.6, 0.0), Vector2(6.3, 5.0), Vector2(6.3, -5.0), Vector2(1.2, 6.7), Vector2(2.1, -2.3)]
+# Offence: a 1-3-1 set. Spots are (distance out from the rim along the
+# court, sideline offset), by position: the point guard up top, the two wings
+# and the centre across the free-throw line extended (the centre at the high
+# post), and the power forward running the baseline to the ball's side.
+const SPOTS := [Vector2(7.4, 0.0), Vector2(4.4, 5.0), Vector2(4.4, -5.0), Vector2(0.7, 3.6), Vector2(4.2, 0.0)]
+const BASELINE_RUNNER := 3
+# Defence: a 2-3 zone, the same way round: two guards up at the elbows
+# extended, the forwards on the blocks out toward the short corners, and
+# the centre in front of the rim.
+const ZONE := [Vector2(5.6, 2.0), Vector2(5.6, -2.0), Vector2(1.9, 3.7), Vector2(1.9, -3.7), Vector2(1.1, 0.0)]
 
 var _mem := {}
 
@@ -40,7 +48,40 @@ static func flat(v: Vector3) -> Vector3:
 func spot_for(team: int, i: int, g) -> Vector3:
 	var s: float = g.attack_side(team)
 	var sp: Vector2 = SPOTS[i]
-	return Vector3((Court.RIM_X - sp.x) * s, 0.0, sp.y * s)
+	var z := sp.y * s
+	if i == BASELINE_RUNNER and g.ball.holder != null:
+		# the baseline man runs under the rim to whichever side the ball is on
+		var bz: float = g.ball.position.z
+		z = 3.6 * (1.0 if bz >= 0.0 else -1.0) if absf(bz) > 1.0 else z
+	return Vector3((Court.RIM_X - sp.x) * s, 0.0, z)
+
+
+## A defender's spot in the 2-3 zone against the team attacking `att`. The
+## whole zone shades toward the ball and sinks as it gets nearer the rim.
+func zone_spot(att: int, i: int, g) -> Vector3:
+	var s: float = g.attack_side(att)
+	var sp: Vector2 = ZONE[i]
+	var bp: Vector3 = g.ball.position
+	var shade := clampf(bp.z * 0.3, -1.4, 1.4)
+	var out := sp.x
+	var ball_out := absf(Court.RIM_X * s - bp.x)
+	if i < 2:
+		out = clampf(lerpf(sp.x, ball_out - 1.2, 0.4), 3.8, 7.2)   # the top two step up toward the ball
+	return Vector3((Court.RIM_X - out) * s, 0.0, sp.y + shade)
+
+
+## Which zone spot is the ball in: that defender steps out to guard it.
+func zone_ball_idx(def_team: int, g) -> int:
+	var holder = g.ball.holder
+	var att: int = 1 - def_team
+	var best := 0
+	var best_d := INF
+	for t in g.teams[def_team]:
+		var d := flat_dist(zone_spot(att, t.idx, g), holder.pos if holder != null else g.ball.position)
+		if d < best_d:
+			best_d = d
+			best = t.idx
+	return best
 
 
 func think(p, g, dt: float):
@@ -53,9 +94,7 @@ func think(p, g, dt: float):
 		if p.team == team_ball:
 			_seek(p, spot_for(p.team, p.idx, g), inp, 0.6, 6.0)
 		else:
-			var spot := spot_for(team_ball, p.idx, g)
-			var hoop: Vector3 = g.hoop_of(team_ball)
-			_seek(p, spot + flat(hoop - spot).normalized() * 1.8, inp, 0.6, 6.0)
+			_seek(p, zone_spot(team_ball, p.idx, g), inp, 0.6, 6.0)
 		return inp
 	var holder = g.ball.holder
 	if holder == null and p.alley_t > 0.0:
@@ -414,20 +453,20 @@ func _guard_spot(p, g, man, on_ball: bool) -> Vector3:
 
 func _defend(p, g, inp, m: Dictionary, dt: float) -> void:
 	var holder = g.ball.holder
-	var man = g.teams[holder.team][p.idx]
-	var on_ball: bool = holder == man
 	var hoop: Vector3 = g.hoop_of(holder.team)
-	var target := _guard_spot(p, g, man, on_ball)
+	# 2-3 zone: hold my spot; whoever's area the ball is in steps out to it
+	var on_ball: bool = zone_ball_idx(p.team, g) == p.idx
+	var spot := zone_spot(holder.team, p.idx, g)
+	var man = holder
 	if not on_ball:
-		target = target.lerp(flat(holder.pos), 0.2)
-		# help when the ball gets deep and I'm the closest helper
-		if flat_dist(holder.pos, hoop) < 3.2 and g.coaching[p.team]["help"]:
-			var closest := true
-			for t in g.teams[p.team]:
-				if t != p and g.teams[holder.team][t.idx] != holder and flat_dist(t.pos, holder.pos) < flat_dist(p.pos, holder.pos):
-					closest = false
-			if closest:
-				target = flat(holder.pos) + flat(hoop - holder.pos).normalized() * 0.8
+		# the attacker nearest my spot is the one I'm watching
+		var best_d := INF
+		for o in g.teams[holder.team]:
+			var d := flat_dist(o.pos, spot)
+			if d < best_d:
+				best_d = d
+				man = o
+	var target := _guard_spot(p, g, holder, true) if on_ball else spot.lerp(flat(man.pos), 0.25 if flat_dist(man.pos, spot) < 2.5 else 0.0)
 	# react with a little lag so drives and crossovers can create space
 	var lag := 4.5 if on_ball else 3.0
 	m["guard"] = (m["guard"] as Vector3).lerp(target, 1.0 - exp(-lag * dt))
@@ -494,5 +533,4 @@ func _loose_ball(p, g, inp, m: Dictionary) -> void:
 	if p.team == g.offense:
 		_seek(p, spot_for(p.team, p.idx, g), inp, 0.5, 5.0)
 	else:
-		var man = g.teams[1 - p.team][p.idx]
-		_seek(p, _guard_spot(p, g, man, false), inp, 0.5, 5.0)
+		_seek(p, zone_spot(1 - p.team, p.idx, g), inp, 0.5, 5.0)

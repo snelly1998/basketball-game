@@ -25,10 +25,12 @@ const STAND_TRAVEL := 3.0   # loop cost per metre the root wanders in a standing
 ## sideways) instead of the way they travel. Names ending in "stand" are
 ## played by time, the feet placed by the game.
 const SPECS := [
-	["ball_stand", "06_13", "ball", 0.2, -1.0, 2.5, {}],
+	# with the ball: SkillMimic basketball capture where it has the move (on
+	# the spot, jog, run); its clips have no walking dribble, so that stays CMU
+	["ball_stand", "sm:back", "ball", 0.2, -1.0, 2.5, {}],
 	["ball_walk", "06_04|06_05|06_03|06_02", "ball", 0.3, -1.0, 0.9, {}],
-	["ball_jog", "102_17|102_16|102_18|102_19|102_30|102_31", "ball", 0.1, -1.0, 0.65, {}],
-	["ball_run", "102_13|102_14", "ball", 0.1, -1.0, 0.55, {}],
+	["ball_jog", "sm:run_pick2run_3|sm:lrun", "ball", 0.1, -1.0, 0.65, {}],
+	["ball_run", "sm:run_run_3", "ball", 0.1, -1.0, 0.55, {}],
 	["free_walk", "08_01", "free", 0.1, -1.0, 0.8, {}],
 	["free_jog", "35_17|35_22|16_35", "free", 0.1, -1.0, 0.6, {}],
 	["free_run", "09_01|09_02|09_03", "free", 0.05, -1.0, 0.55, {}],
@@ -38,13 +40,17 @@ const SPECS := [
 	["def_slide", "102_28@2.7-3.8|102_28@1.4-2.3|102_27@0.3-1.35", "def", 0.0, -1.0, 0.35, {"face": true}],
 ]
 
-## The jump shot: clip, then clip times (s) for the start of the dip, take-off,
-## landing and back on balance.
-const JUMPER := ["06_15", 2.15, 2.68, 3.18, 3.45]
+## One-shot moves from real basketball motion capture with the ball
+## (SkillMimic BallPlay-M, "sm:" clips in assets/mocap/skillmimic): clip, then
+## clip times (s) for the start, take-off, landing and back on balance.
+const ONESHOTS := {
+	"jumper": ["sm:shot_style1", 0.13, 0.633, 1.15, 1.65],
+	"layup": ["sm:layup", 1.45, 2.017, 2.417, 2.65],
+}
 
-## Moves turned into 3D from video (tools/pose, see assets/mocap/video/README.md):
-## a run-in layup and a two-foot dunk, already in the shooter's frame.
-const VIDEO_MOVES := ["layup", "dunk"]
+## Moves turned into 3D from video (tools/pose, see assets/mocap/video/README.md),
+## kept only where there's no motion capture yet: the two-foot dunk.
+const VIDEO_MOVES := ["dunk"]
 
 static var _lib = null
 
@@ -54,7 +60,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 8
+const VERSION := 9
 
 
 ## The shared library: read from the baked file when it matches these specs,
@@ -69,7 +75,7 @@ static func get_lib():
 
 
 static func _key() -> String:
-	return "%d %s %s %s %s %s" % [VERSION, str(SPECS), str(JUMPER), LEG, FPS, FADE]
+	return "%d %s %s %s %s %s" % [VERSION, str(SPECS), str(ONESHOTS), LEG, FPS, FADE]
 
 
 func save_baked(path: String = BAKED) -> bool:
@@ -114,10 +120,9 @@ func _build() -> void:
 				var r: PackedFloat64Array = cand_spec.get_slice("@", 1).split_floats("-")
 				t0 = r[0]
 				t1 = r[1]
-			var b = Bvh.load_file("res://assets/mocap/cmu/%s.bvh" % clip_name)
-			if b == null:
+			var c = _load_clip(clip_name)
+			if c == null:
 				continue
-			var c = Clip.from_bvh(b, clip_name)
 			if c.missing.has("ankle_l"):
 				continue
 			var t_start := Time.get_ticks_msec()
@@ -137,14 +142,24 @@ func _build() -> void:
 		sets[sp[2]].append(m)
 	for k in sets:
 		sets[k].sort_custom(func(a, b): return a["speed"] < b["speed"])
-	var js := _make_oneshot("jumper", JUMPER)
-	if not js.is_empty():
-		entries["jumper"] = js
+	for nm in ONESHOTS:
+		var os := _make_oneshot(nm, ONESHOTS[nm])
+		if not os.is_empty():
+			entries[nm] = os
 	for nm in VIDEO_MOVES:
 		var vm := _load_video_move(nm)
 		if not vm.is_empty():
 			entries[nm] = vm
 	ok = not sets["ball"].is_empty() and not sets["free"].is_empty()
+
+
+## A clip by name: "sm:NAME" is SkillMimic basketball motion capture,
+## anything else a CMU BVH file.
+static func _load_clip(clip_name: String):
+	if clip_name.begins_with("sm:"):
+		return Clip.from_points("res://assets/mocap/skillmimic/%s.json" % clip_name.substr(3), clip_name)
+	var b = Bvh.load_file("res://assets/mocap/cmu/%s.bvh" % clip_name)
+	return Clip.from_bvh(b, clip_name) if b != null else null
 
 
 ## Resample the clip to FPS in world metres, keeping the joints we draw.
@@ -309,10 +324,9 @@ func _make_entry(nm: String, c, set_name: String, t0: float, t1: float, min_len:
 ## contact is left out in the air: "lift" is how high the lower foot is, so
 ## the game's own jump height can replace it.
 func _make_oneshot(nm: String, spec: Array) -> Dictionary:
-	var b = Bvh.load_file("res://assets/mocap/cmu/%s.bvh" % spec[0])
-	if b == null:
+	var c = _load_clip(spec[0])
+	if c == null:
 		return {}
-	var c = Clip.from_bvh(b, spec[0])
 	var w := _resample(c)
 	if w.is_empty():
 		return {}
@@ -342,11 +356,16 @@ func _make_oneshot(nm: String, spec: Array) -> Dictionary:
 			d[j] = Vector3(rel.dot(right), w[i][j].y, rel.dot(fwd)) * k_fit
 		d["pelvis"] = (d["hip_l"] + d["hip_r"]) * 0.5
 		d["neck"] = d["chest"].lerp(d["head"], 0.45)
+		if not c.ball.is_empty():
+			# the real ball, in the same frame (SkillMimic tracks it)
+			var bf: float = clampf(i / FPS * c.fps, 0.0, c.ball.size() - 1.001)
+			var bw: Vector3 = (c.ball[int(bf)] as Vector3).lerp(c.ball[int(bf) + 1], bf - int(bf)) - org
+			d["ball"] = Vector3(bw.dot(right), c.ball[int(bf)].y, bw.dot(fwd)) * k_fit
 		poses.append(d)
 		lift.append(maxf(0.0, (minf(w[i]["ankle_l"].y, w[i]["ankle_r"].y) - floor_y) * k_fit - 0.02))
 	if poses[0]["hip_l"].x > poses[0]["hip_r"].x:
 		for d in poses:
-			for j in JOINTS:
+			for j in d:
 				d[j] = Vector3(-d[j].x, d[j].y, d[j].z)
 	# which hand shoots: the one higher at the top
 	var top: Dictionary = poses[int((spec[3] - spec[1]) * FPS * 0.5 + (spec[2] - spec[1]) * FPS * 0.5)]

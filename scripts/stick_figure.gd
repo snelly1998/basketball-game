@@ -97,7 +97,10 @@ var _mo_lift: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # foot offset from
 var _mo_lift_t: Array[float] = [9.0, 9.0]
 var _mo_contact: Array[float] = [1.0, 1.0]
 var _mo_wait: Array[bool] = [false, false]
-var _ds_w := 0.0     # how far into the wide on-the-spot dribble stance
+var _w_reach_lean := 0.0
+var _catch_w := 0.0      # hands out for a pass or rebound
+var _reach_side := 0.0     # the hand a block or contest jump reaches with
+var _ds_w := 0.0     # how much of the on-the-spot dribble clip is playing: its feet are wide
 var _js_w := 0.0            # jump shot clip weight
 var _js_f := 0.0            # frame in the jump shot clip
 var _js_vy0 := 0.0          # take-off speed of this jump
@@ -342,8 +345,22 @@ func update_pose(dt: float) -> void:
 			head += back
 			sh[0] += back
 			sh[1] += back
+	# ---- in the air for a block or contest: the body leans out over the
+	# ball's side and toward it, the way a reaching jumper's trunk follows the arm
+	_w_reach_lean = _approach(_w_reach_lean, 1.0 if st == S_CONTEST and air else 0.0, 7.0, dt)
+	if _w_reach_lean > 0.01 and g.ball.holder != p:
+		var bl: Vector3 = inv0 * p.predict_ball(0.1)
+		var off := Vector3(bl.x - chest.x, 0.0, bl.z - chest.z)
+		if off.length() > 0.05:
+			var ang := clampf(off.length() * 0.45, 0.0, 0.38) * _w_reach_lean
+			var rot := Basis(Vector3.UP.cross(off.normalized()), ang)
+			chest = pelvis + rot * (chest - pelvis)
+			neck = pelvis + rot * (neck - pelvis)
+			head = pelvis + rot * (head - pelvis)
+			sh[0] = pelvis + rot * (sh[0] - pelvis)
+			sh[1] = pelvis + rot * (sh[1] - pelvis)
 	# ---- legs
-	var stance := 0.12 + maxf(maxf(_w_def, _w_screen) * 0.16, _ds_w * 0.2)
+	var stance := 0.12 + maxf(maxf(_w_def, _w_screen) * 0.16, _ds_w * 0.3)
 	var knees: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	var ankles: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	var xf: Transform3D = p.global_transform.scaled_local(Vector3.ONE * p.size)
@@ -578,6 +595,22 @@ func update_pose(dt: float) -> void:
 		var bt := _ball_track(s, sh[i], to_local)
 		if bt.w > 0.001:
 			free_now = free_now.lerp(bt.pos, bt.w)
+		# a pass or a rebound coming: both hands go out to meet the ball, either
+		# side of it, at full stretch while it's still out of reach
+		if i == 0:
+			_catch_w = _approach(_catch_w, 1.0 if p.catch_target != Vector3.INF and not with_ball else 0.0, 12.0, dt)
+		if _catch_w > 0.001 and p.catch_target != Vector3.INF:
+			var ct: Vector3 = to_local * p.catch_target
+			var side := (ct - (sh[0] + sh[1]) * 0.5)
+			side = Vector3(side.z, 0.0, -side.x).normalized() if Vector2(side.x, side.z).length() > 0.05 else Vector3.RIGHT
+			if side.x * s < 0.0:
+				side = -side
+			var tgt: Vector3 = ct + side * (BALL_R + 0.03) / p.size
+			var dd := tgt.distance_to(sh[i])
+			var rr := ARM_REACH * arm_k
+			if dd > rr:
+				tgt = sh[i] + (tgt - sh[i]) * (rr * 1.01 / dd)
+			free_now = free_now.lerp(tgt, _catch_w)
 		var hand := free_now.lerp(_contact_last[i], _contact_w[i])
 		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.2, -0.3, -1.0), _w_gait * (1.0 - _w_def))
 		pole = pole.lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(_w_up, maxf(_w_shoot, _w_follow)))
@@ -708,18 +741,26 @@ func _ball_track(s: float, shoulder: Vector3, to_local: Transform3D) -> Dictiona
 	var g = p.game
 	var none := {"w": 0.0, "pos": Vector3.ZERO}
 	if p.state != S_CONTEST or p.jump_y < 0.05:
+		_reach_side = 0.0
 		return none
 	var b = g.ball
 	if b.holder != null and b.holder.team == p.team:
 		return none
-	var at: Vector3 = to_local * (b.position + b.vel * 0.06)
+	# a hand takes about a tenth of a second to get there: aim that far ahead
+	var at: Vector3 = to_local * p.predict_ball(0.1)
 	var d := at.distance_to(shoulder)
-	if d > ARM_REACH * arm_k + 0.45:
+	var reach := ARM_REACH * arm_k
+	if d > reach + 2.0:
 		return none
-	# the nearer hand goes; the other stays up
-	if (at.x >= 0.0) != (s > 0.0) and absf(at.x) > 0.08:
+	# the nearer hand goes, picked once per jump so it doesn't swap mid-air;
+	# the other stays up
+	if _reach_side == 0.0:
+		_reach_side = 1.0 if at.x >= 0.0 else -1.0
+	if not is_equal_approx(s, _reach_side):
 		return none
-	return {"w": clampf(1.4 - d / (ARM_REACH * arm_k + 0.45), 0.0, 1.0), "pos": at}
+	# out of reach the arm still points straight at it, at full stretch
+	var tgt := at if d <= reach else shoulder + (at - shoulder) * (reach * 1.02 / d)
+	return {"w": lerpf(0.65, 1.0, smoothstep(reach + 1.2, reach * 0.6, d)), "pos": tgt}
 const LEG_JOINTS := ["knee_l", "ankle_l", "toe_l", "knee_r", "ankle_r", "toe_r"]
 const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER",
 	"POST FADE", "POST HOP"]
@@ -806,10 +847,17 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 	var lift: float = lerpf(e["lift"][a], e["lift"][b], k)
 	for j in MotionLib.JOINTS:
 		pose[j].y -= lift
+	var clip_ball := Vector3.INF
+	if e["poses"][a].has("ball"):
+		clip_ball = (e["poses"][a]["ball"] as Vector3).lerp(e["poses"][b]["ball"], k) - Vector3(0.0, lift, 0.0)
 	if not is_equal_approx(p.shot_hand, e["hand"]):
 		pose = MotionLib.mirror_pose(pose)
+		clip_ball.x = -clip_ball.x
 	video_ball = Vector3.INF
-	if _js_name != "jumper" and _js_on:
+	if _js_name != "jumper" and _js_on and clip_ball != Vector3.INF:
+		# the real ball from the motion capture, where the player's hands had it
+		video_ball = clip_ball
+	elif _js_name != "jumper" and _js_on:
 		# the ball sits just past the shooting hand, or between both hands
 		var side := "r" if p.shot_hand > 0.0 else "l"
 		var hs: Vector3 = pose["hand_" + side]
@@ -1048,26 +1096,8 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 		for n in _mo_wts:
 			if lib.entries[n]["stand"]:
 				_ds_w += _mo_wts[n] / tot
-		if _ds_w > 0.001:
-			_dribble_stance(out, _ds_w)
 		_ds_w *= _mo_w
 	return out
-
-
-const UPPER_JOINTS := ["chest", "neck", "head", "shoulder_l", "elbow_l", "hand_l", "shoulder_r", "elbow_r", "hand_r"]
-
-## Dribbling on the spot, real players sit in a wide, low base with the chest
-## over the knees (feet near twice shoulder width in the round 3 gym clips).
-## The standing clip is taller, so sink it and tip it forward; the feet
-## (placed by the game when standing) go wider with _ds_w.
-func _dribble_stance(out: Dictionary, w: float) -> void:
-	var sink := 0.16 * w
-	var piv: Vector3 = out["pelvis"]
-	var rot := Basis(Vector3.RIGHT, 0.26 * w)
-	for j in UPPER_JOINTS:
-		out[j] = piv + rot * (out[j] - piv) + Vector3(0.0, -sink, 0.0)
-	for j in ["pelvis", "hip_l", "hip_r"]:
-		out[j] += Vector3(0.0, -sink, -0.03 * w)
 
 
 ## Where a foot goes when the clips drive the feet: locked to the floor while
@@ -1083,7 +1113,7 @@ func _mocap_foot(i: int, s: float, mo: Dictionary, xf: Transform3D, to_local: Tr
 		# never let a planted leg stretch past its reach: step early, and wait
 		# for the clip's next step before planting again
 		var hip_w := xf * hip
-		if hip_w.distance_to(Vector3(_foot_lock[i].x, clip_f.y, _foot_lock[i].z)) > (THIGH + SHIN) * 0.995:
+		if hip_w.distance_to(Vector3(_foot_lock[i].x, clip_f.y, _foot_lock[i].z)) > (THIGH + SHIN) * 0.97:
 			down = false
 			_mo_wait[i] = true
 			mo_forced += 1

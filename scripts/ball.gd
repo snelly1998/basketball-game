@@ -21,6 +21,8 @@ var shot := {}                 # {team, points, shooter}
 var rim_touched := false       # rim or board touched since the last shot
 var is_pass := false
 var pass_team := -1
+var pass_to = null               # who a pass is thrown to
+var prev_pos := Vector3.ZERO     # last tick's position, for swept catches
 var interception_rolls := {}   # player -> true once that defender has had a go
 var intercept_p := 0.35        # chance a defender in reach picks off this pass
 

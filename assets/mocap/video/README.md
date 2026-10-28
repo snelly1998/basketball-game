@@ -1,7 +1,8 @@
 # Moves from video
 
-`layup.json` and `dunk.json` were made from video of a real player with an
-open pose tracker, because the CMU database has no layups or dunks.
+`dunk.json` was made from video of a real player with an open pose tracker,
+because no motion capture with a dunk has been found yet. (The layup that
+used to be here is replaced by SkillMimic motion capture.)
 
 - Footage: supplementary videos S3 (one-leg layup) and S5 (two-foot dunk) of
   Erčulj F, Štrumbelj E (2015) "Basketball Shot Types and Shot Success in

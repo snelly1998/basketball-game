@@ -79,6 +79,8 @@ var vel := Vector3.ZERO
 var facing := 0.0           # yaw; local +Z is forward
 var jump_y := 0.0
 var vy := 0.0
+var contest_aim := Vector3.INF   # where a block or contest jump went for the ball
+var _contest_t := 0.3
 
 var state: int = State.NORMAL
 var state_t := 0.0
@@ -159,6 +161,7 @@ const BODIES := {
 }
 const STEAL_AIM_ERR := 0.13       # metres: how far off a swipe's aim typically is
 var catch_cd := 0.0
+var catch_target := Vector3.INF   # where the hands are going to take the ball (set by the game)
 var stumble_t := 0.0
 var _steal_done := false
 var steal_aim := Vector3.ZERO     # where this swipe goes for the ball (world)
@@ -289,6 +292,48 @@ func has_ball() -> bool:
 
 func on_ground() -> bool:
 	return jump_y <= 0.0001 and vy <= 0.0
+
+
+## Where the ball will be in t seconds: on its flight if it's loose or shot,
+## carried up with a shooter still in the air, or moved with whoever has it.
+func predict_ball(t: float) -> Vector3:
+	var b = game.ball
+	var h = b.holder
+	if h == null:
+		return b.position + b.vel * t + Vector3(0.0, -0.5 * GRAVITY * t * t, 0.0)
+	var up := 0.0
+	if h.state == State.SHOOTING and (h.vy > 0.0 or h.jump_y > 0.0):
+		up = maxf(h.vy * t - 0.5 * GRAVITY * t * t, -h.jump_y)
+	return b.position + Vector3(h.vel.x * t, up, h.vel.z * t)
+
+
+## Leave the floor to block or contest: a real defender jumps at the ball,
+## not straight up. Pick the moment in the jump when the hand can get closest
+## to where the ball will be, and carry the body toward that spot.
+func contest_jump() -> void:
+	_set_state(State.CONTEST)
+	vy = 3.6
+	var top := 2.3 * size * lerpf(1.0, rig.arm_k if rig else 1.0, 0.4)
+	var best := INF
+	contest_aim = Vector3.INF
+	for k in range(3, 13):
+		var t := k * 0.05
+		var bp := predict_ball(t)
+		var hand_y := top + vy * t - 0.5 * GRAVITY * t * t
+		var flat := Vector2(bp.x - pos.x, bp.z - pos.z)
+		# the hand can be about an arm's length out to the side of the body
+		var miss := Vector2(maxf(flat.length() - 0.55 * size, 0.0), maxf(bp.y - hand_y, 0.0)).length()
+		if miss < best:
+			best = miss
+			contest_aim = bp
+			_contest_t = t
+	if contest_aim == Vector3.INF:
+		return
+	var to := Vector3(contest_aim.x - pos.x, 0.0, contest_aim.z - pos.z)
+	var need := maxf(to.length() - 0.45 * size, 0.0)
+	var drift := to.normalized() * minf(need / _contest_t, 1.8) if to.length() > 0.01 else Vector3.ZERO
+	# take-off keeps some of the run and adds the push toward the ball
+	vel = Vector3(vel.x, 0.0, vel.z) * 0.5 + drift
 
 
 func held_ball_world() -> Vector3:
@@ -453,8 +498,7 @@ func sim(dt: float, inp) -> void:
 				steal_cd = 0.9
 				_aim_steal()
 			elif not with_ball and inp.jump_pressed and on_ground():
-				_set_state(State.CONTEST)
-				vy = 3.6
+				contest_jump()
 		State.SHOOTING:
 			_update_shot(inp, shoot_edge, stick_on)
 		State.CONTEST:

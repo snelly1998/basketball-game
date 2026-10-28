@@ -336,9 +336,7 @@ func on_pump_fake(p) -> void:
 			continue
 		var chance := 0.45 if d.intense else 0.38
 		if randf() < chance:
-			d.state = Player.State.CONTEST
-			d.state_t = 0.0
-			d.vy = 3.6
+			d.contest_jump()
 			if p == user_player or autoplay:
 				_show_banner("BIT ON THE FAKE", 0.8)
 
@@ -408,6 +406,8 @@ func _change_possession(team: int) -> void:
 func _grab(p) -> void:
 	var was_pass: bool = ball.is_pass
 	var off_rim: bool = ball.rim_touched
+	if was_pass:
+		stats["passes_caught"] = stats.get("passes_caught", 0) + 1
 	var from_team: int = ball.last_touch_team
 	ball.holder = p
 	ball.in_shot = false
@@ -428,10 +428,17 @@ func _grab(p) -> void:
 
 
 func _check_catches() -> void:
+	for p in players:
+		p.catch_target = Vector3.INF
+	if ball.prev_pos.distance_to(ball.position) > 0.6:
+		ball.prev_pos = ball.position     # just let go of: nothing to sweep yet
 	if ball.in_shot and not ball.rim_touched:
 		# a shot on its way up can't be caught; only once it drops off the rim area
 		if not (ball.vel.y < 0.0 and ball.position.y < 2.4):
+			ball.prev_pos = ball.position
 			return
+	# whoever the ball is coming to reaches for it; it's theirs once it's in
+	# their hands (or trapped against the chest), never snatched from a distance
 	var best = null
 	var best_d := 999.0
 	for p in players:
@@ -440,7 +447,29 @@ func _check_catches() -> void:
 		var dxz := flat_dist(ball.position, p.pos)
 		var reach: float = 2.3 * p.size * lerpf(1.0, p.rig.arm_k, 0.4) + p.jump_y + (0.25 if p.state == Player.State.CONTEST else 0.0)
 		var grab_r: float = 0.9 if p.alley_t > 0.0 else 0.65
-		if dxz > grab_r or ball.position.y > reach:
+		var mine: bool = ball.is_pass and ball.pass_to == p
+		# where the ball's path comes closest to his chest: that's where the
+		# hands go to take it
+		var chest_pt: Vector3 = p.pos + p.vel * 0.1 + Vector3(0.0, 1.15 * p.size + p.jump_y, 0.0)
+		var v2: float = maxf(ball.vel.length_squared(), 0.01)
+		var tt := clampf((chest_pt - ball.position).dot(ball.vel) / v2, 0.0, 0.6 if mine else 0.25)
+		var meet: Vector3 = ball.position + ball.vel * tt + Vector3(0.0, -4.9 * tt * tt, 0.0)
+		if mine and dxz < 9.0:
+			# the man it's thrown to gets his hands up for it as soon as it's coming
+			p.catch_target = meet
+		if dxz > grab_r + 0.9 or ball.position.y > reach + 0.6:
+			continue
+		p.catch_target = meet
+		# swept: a fast pass covers a fifth of a metre a tick
+		var in_hand := 9.0
+		for h in p.rig.hand_world:
+			var c := Geometry3D.get_closest_point_to_segment(h, ball.prev_pos, ball.position)
+			in_hand = minf(in_hand, h.distance_to(c))
+		var chest: Vector3 = p.global_position + Vector3(0.0, (1.25 + p.jump_y / p.size) * p.size, 0.0)
+		# a ball on or near the floor is scooped up from right at his feet
+		var held: bool = in_hand < Ball.R + 0.1 or ball.position.distance_to(chest) < 0.3 * p.size \
+			or (ball.position.y < 0.6 and dxz < 0.45)
+		if not held or dxz > grab_r or ball.position.y > reach:
 			continue
 		if ball.is_pass and p.team != ball.pass_team:
 			if ball.interception_rolls.has(p):
@@ -451,6 +480,7 @@ func _check_catches() -> void:
 		if dxz < best_d:
 			best_d = dxz
 			best = p
+	ball.prev_pos = ball.position
 	if best != null:
 		_grab(best)
 
@@ -585,6 +615,7 @@ func _end_quarter() -> void:
 	_show_banner("END OF %s" % _period_name(), 2.5)
 	if autoplay:
 		print("  bodies: closest %.2f m, ticks with an overlap under 0.5 m: %d" % [stats.get("closest", 9.0), stats.get("overlaps", 0)])
+		print("  passes: %d thrown, %d caught" % [stats.get("passes", 0), stats.get("passes_caught", 0)])
 	quarter += 1
 	phase = "break"
 	phase_t = 2.5
@@ -857,9 +888,14 @@ func do_pass(p, target_idx: int, dir: Vector3, kind := "chest") -> bool:
 				_show_banner("NO-LOOK PASS", 0.8)
 		_:
 			var t := clampf(dist / 13.0, 0.15, 1.3)
-			var target: Vector3 = best.pos + best.vel * t + Vector3(0.0, 1.25, 0.0)
+			# chest high and a forearm out in front of him, toward the passer:
+			# his hands come out to take it there
+			var meet: Vector3 = best.pos + best.vel * t
+			var back := Vector3(start.x - meet.x, 0.0, start.z - meet.z).normalized()
+			var target: Vector3 = meet + back * 0.4 * best.size + Vector3(0.0, 1.2 * best.size, 0.0)
 			v = (target - start) / t + Vector3(0.0, 0.5 * 9.8 * t, 0.0)
 	_launch_pass(p, start, v, intercept)
+	ball.pass_to = best
 	return true
 
 
@@ -874,7 +910,10 @@ func _launch_pass(p, start: Vector3, v: Vector3, intercept: float) -> void:
 	ball.rim_touched = false
 	ball.last_touch_team = p.team
 	ball.interception_rolls = {}
+	ball.pass_to = null
+	ball.prev_pos = start
 	p.catch_cd = 0.4
+	stats["passes"] = stats.get("passes", 0) + 1
 
 
 ## The teammate best placed to finish at the rim for an alley-oop.
@@ -1198,7 +1237,7 @@ func start_scenario(name: String) -> void:
 			_sc["guard"] = teams[1][0]
 		grace = 99.0
 		return
-	if not name in ["block_layup", "solo_layup", "solo_dunk"]:
+	if not name in ["block_layup", "solo_layup", "solo_dunk", "solo_jumper", "contest_jumper"]:
 		return
 	var s := float(attack_side(0))
 	var hx: float = Court.RIM_X * s
@@ -1228,8 +1267,9 @@ func start_scenario(name: String) -> void:
 	_inbound(0, drv.pos)
 	grace = 99.0
 	_sc = {"drv": drv, "big": big, "t": 0.0, "shot": false, "jumped": false,
-		"lead": randf_range(0.0, 0.12), "aim_z": randf_range(-0.4, 0.4), "solo": name != "block_layup",
-		"dunk": name == "solo_dunk"}
+		"lead": randf_range(0.0, 0.12), "aim_z": randf_range(-0.4, 0.4),
+		"solo": name != "block_layup" and name != "contest_jumper",
+		"dunk": name == "solo_dunk", "jumper": name.ends_with("jumper")}
 	if _sc["solo"]:
 		# everyone else waits at the other end, so the move can be seen on its own
 		k = 0
@@ -1272,7 +1312,14 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 		ind.shot_stick = Vector2.ZERO
 		ind.screen = false
 		ind.lt = false
-		if flat_dist(drv.pos, hoop) < 2.45:
+		if _sc["jumper"] and flat_dist(drv.pos, hoop) < 5.6:
+			# pull up: stop, square up, then rise
+			ind.move = Vector2.ZERO
+			ind.sprint = false
+			if Vector2(drv.vel.x, drv.vel.z).length() < 0.6:
+				_sc["shot"] = true
+				ind.shoot = true
+		elif not _sc["jumper"] and flat_dist(drv.pos, hoop) < 2.45:
 			_sc["shot"] = true
 			ind.shoot = true
 			ind.sprint = _sc["dunk"]
