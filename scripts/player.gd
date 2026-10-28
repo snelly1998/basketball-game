@@ -48,6 +48,7 @@ const SHOTS := {
 	"DUNK":         {"vy": 4.3, "jump_at": 0.34, "hw": 0.075, "contest": 0.6,  "close": true},
 	"POST DUNK":    {"vy": 4.1, "jump_at": 0.30, "hw": 0.070, "contest": 0.6,  "close": true},
 	"ALLEY-OOP":    {"vy": 0.0, "jump_at": 0.0,  "hw": 0.085, "contest": 0.6,  "close": true},
+	"FREE THROW":   {"vy": 0.0, "jump_at": 0.3,  "hw": 0.06,  "contest": 0.0,  "close": false},
 }
 const ONE_HAND := ["LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH", "DUNK",
 	"POST DUNK", "ALLEY-OOP", "FLOATER", "HOOK", "POST HOOK"]
@@ -141,12 +142,24 @@ var _air_peak := 0.0
 var _buffer_flick := Vector3.ZERO   # a move pressed during another move plays right after it
 var _buffer_t := 0.0
 var _sync_left := 0.0       # how far the bounce is off the footsteps
+var _pull_t := 0.0          # how long the dribbler has been pulling the ball back to turn round
 var contact_cd := 0.0
 var bump_dir := Vector3.ZERO
+var bump_k := 0.0           # how hard the last hit was
+var reckless := false       # (set plays) jumps at the ball without keeping his verticality
 
 var ball_local := Vector3(0.3, DRIBBLE_TOP, 0.3)
 var _catch_local := Vector3.ZERO
 var _catch_t := 1.0
+var dribble_floor_u := 0.42   # phase of the bounce when the ball hits the floor
+var dribble_palm_dy := 0.0   # how far above the ball the dribbling palm waits while the ball is free
+var _settle_from := Vector2.ZERO   # where a move left the ball (lateral, forward), easing back to the pocket
+var _settle_t := 1.0
+var _db_key := Vector4.INF
+var _db := {}
+var _db_last := {}
+var _db_off := 0.0
+var _db_palm_off := 0.0
 
 var steal_cd := 0.0
 ## Body types you pick from before the game. size scales the whole body
@@ -163,6 +176,9 @@ const STEAL_AIM_ERR := 0.13       # metres: how far off a swipe's aim typically 
 var catch_cd := 0.0
 var catch_target := Vector3.INF   # where the hands are going to take the ball (set by the game)
 var stumble_t := 0.0
+var fall_t := 0.0            # knocked to the floor: sitting there, then getting up
+var fall_dir := Vector3.ZERO # which way the hit sent him
+var _fall_on_land := 0.0     # a hard hit in the air: how long he goes down for when he lands
 var _steal_done := false
 var steal_aim := Vector3.ZERO     # where this swipe goes for the ball (world)
 var steal_hand := 1.0             # swiping hand: +1 right, -1 left
@@ -334,6 +350,20 @@ func contest_jump() -> void:
 	var drift := to.normalized() * minf(need / _contest_t, 1.8) if to.length() > 0.01 else Vector3.ZERO
 	# take-off keeps some of the run and adds the push toward the ball
 	vel = Vector3(vel.x, 0.0, vel.z) * 0.5 + drift
+	# a CPU defender goes up straight at a shooter close by instead of flying
+	# into his body (the user has to keep his own verticality)
+	var h = game.ball.holder
+	if (game.user_player != self or game.autoplay) and not reckless and h != null and h.team != team:
+		var at := Vector3(h.pos.x - pos.x, 0.0, h.pos.z - pos.z)
+		var d := at.length()
+		if d > 0.01:
+			var dir := at / d
+			var air := 2.0 * vy / GRAVITY
+			var room := maxf(d - 0.34 * (size + h.size) - 0.05, 0.0)
+			var into := vel.dot(dir)
+			var cap := room / air
+			if into > cap:
+				vel -= dir * (into - cap)
 
 
 func held_ball_world() -> Vector3:
@@ -379,7 +409,7 @@ func hoop_dist() -> float:
 
 ## The hand currently controlling the dribble (+1 right, -1 left).
 func dribble_hand() -> float:
-	if crossing and dribble_phase >= 0.42:
+	if crossing and dribble_phase >= dribble_floor_u:
 		return -dribble_side
 	return dribble_side
 
@@ -387,6 +417,7 @@ func dribble_hand() -> float:
 func on_catch(world_pos: Vector3) -> void:
 	_catch_local = to_local(world_pos) / size
 	_catch_t = 0.0
+	_settle_t = 1.0
 	dribble_phase = 0.0
 	crossing = false
 	_cross_queued = false
@@ -409,9 +440,26 @@ func stumble(t: float) -> void:
 	stumble_t = maxf(stumble_t, t)
 
 
+## Body contact strong enough to move the whole body: the hit carries him
+## along the push, the upper body whips with it, and a hard enough one in the
+## air puts him on the floor when he comes down.
+func knock(dir: Vector3, strength: float) -> void:
+	var d := Vector3(dir.x, 0.0, dir.z).normalized()
+	vel += d * strength * 2.2 / maxf(size, 0.5)
+	bump(d, strength)
+	bump_t = 0.45
+	if not on_ground() and strength > 0.45:
+		_fall_on_land = 0.9 + strength * 0.6
+		fall_dir = d
+	elif strength > 0.75:
+		fall_t = 0.8 + strength * 0.5
+		fall_dir = d
+
+
 func bump(dir: Vector3, strength: float) -> void:
 	bump_t = 0.3
 	bump_dir = dir
+	bump_k = strength
 	if state == State.SHOOTING and not shot_released:
 		shot_contact = clampf(shot_contact + strength, 0.0, 1.0)
 
@@ -438,6 +486,7 @@ func sim(dt: float, inp) -> void:
 	steal_cd = maxf(0.0, steal_cd - dt)
 	catch_cd = maxf(0.0, catch_cd - dt)
 	stumble_t = maxf(0.0, stumble_t - dt)
+	fall_t = maxf(0.0, fall_t - dt)
 	move_cd = maxf(0.0, move_cd - dt)
 	step_window = maxf(0.0, step_window - dt)
 	fake_window = maxf(0.0, fake_window - dt)
@@ -569,14 +618,20 @@ func sim(dt: float, inp) -> void:
 		target = -hoop_dir().rotated(Vector3.UP, dribble_side * 0.6) * 4.2
 		accel = 45.0
 		free_run = false
-	elif crossing and cross_style == "CROSSOVER" and Vector2(vel.x, vel.z).length() > 1.5:
-		# the body follows the ball across: a quick lateral shift to the new hand
+	elif crossing:
+		# the body follows the ball across: a hard step to the new hand's side,
+		# biggest on the crossover, a little less through the legs or behind
 		var prog := clampf((dribble_phase - _cross_start) / maxf(1.0 - _cross_start, 0.01), 0.0, 1.0)
-		target += right_vec() * -dribble_side * 1.7 * sin(prog * PI)
-		accel = 20.0
+		var push: float = {"CROSSOVER": 1.7, "BETWEEN THE LEGS": 1.1, "BEHIND THE BACK": 1.3}.get(cross_style, 1.2)
+		target += right_vec() * -dribble_side * push * sin(prog * PI)
+		accel = 24.0
 		free_run = false
 	if stumble_t > 0.0:
 		target *= 0.15
+	if fall_t > 0.0:
+		target = Vector3.ZERO     # on the floor
+		accel = 9.0
+		free_run = false
 	if land_t > 0.0:
 		target *= 0.35
 	if not on_ground():
@@ -603,6 +658,9 @@ func sim(dt: float, inp) -> void:
 		if jump_y <= 0.0:
 			jump_y = 0.0
 			vy = 0.0
+			if _fall_on_land > 0.0:
+				fall_t = _fall_on_land       # knocked out of the air: down he goes
+				_fall_on_land = 0.0
 			# a big jump takes a beat to recover from
 			if _air_peak > 0.25:
 				land_t = 0.08 + 0.14 * minf(_air_peak, 1.0)
@@ -628,6 +686,11 @@ func _locomote(target: Vector3, dt: float, defending: bool) -> void:
 		vel = flat_v.move_toward(Vector3.ZERO, brake * dt)
 		return
 	var wdir := target / want
+	if has_ball() and not defending:
+		# with the ball, going backwards is a retreat dribble, not a sprint
+		var back := -wdir.dot(forward_vec())
+		if back > 0.3:
+			want = minf(want, lerpf(want, 2.6, clampf((back - 0.3) / 0.5, 0.0, 1.0)))
 	if spd < 0.4:
 		vel = flat_v.move_toward(wdir * want, ACCEL_JOG * dt)
 		return
@@ -668,8 +731,8 @@ func _update_facing(dt: float) -> void:
 		if shot_type == "HOOK" or shot_type == "POST HOOK":
 			# shoulder to the rim, ball on the far side
 			face = to_hoop.rotated(Vector3.UP, -shot_hand * PI * 0.5)
-	elif move_kind == "STEPBACK" or move_kind == "STEP-AWAY" or screen_set:
-		return
+	elif move_kind == "STEPBACK" or move_kind == "STEP-AWAY" or screen_set or crossing:
+		return      # crossing over, the body slides across still square to the play
 	elif posting:
 		face = -to_hoop          # back to the basket
 	elif holder != null and holder.team != team:
@@ -687,7 +750,21 @@ func _update_facing(dt: float) -> void:
 		var rate := 5.5 if has_ball() else 7.5
 		if state == State.SHOOTING or move_kind == "FACE UP":
 			rate = 10.0
-		facing = lerp_angle(facing, want, 1.0 - exp(-rate * dt))
+		var nf := lerp_angle(facing, want, 1.0 - exp(-rate * dt))
+		if has_ball() and state == State.NORMAL and move_kind == "" and not posting:
+			# a dribbler can't spin round on the spot: going back the way he
+			# came he first pulls the ball back and backpedals, then turns
+			# with it, at the speed his feet and the dribble allow
+			var diff := wrapf(want - facing, -PI, PI)
+			if absf(diff) > 2.0 and flat_vel.length() > 0.4:
+				_pull_t += dt
+			elif absf(diff) < 1.3:
+				_pull_t = 0.0
+			var max_turn := 5.0
+			if _pull_t > 0.0:
+				max_turn = 0.0 if _pull_t < 0.35 else 3.2
+			nf = facing + clampf(wrapf(nf - facing, -PI, PI), -max_turn * dt, max_turn * dt)
+		facing = nf
 
 
 # ---------------------------------------------------------------- dribble moves
@@ -806,6 +883,8 @@ func _update_move_timer(dt: float) -> void:
 
 ## X / Square: picks the shot from the situation, like 2K's shot button.
 func pick_shot_type(inp) -> String:
+	if game.ft_shooter() == self:
+		return "FREE THROW"
 	var dirh := hoop_dir()
 	var d := hoop_dist()
 	var move3 := Vector3(inp.move.x, 0.0, inp.move.y)
@@ -1036,14 +1115,98 @@ func _set_point() -> Vector3:
 
 # ---------------------------------------------------------------- dribble
 
-static func dribble_height(u: float, top: float) -> float:
-	# Hand pushes the ball down, it accelerates to the floor, rebounds and
-	# decelerates back into the palm. C1-continuous across the loop.
-	if u < 0.42:
-		var k := u / 0.42
-		return lerpf(top, BALL_R, k * k)
-	var k2 := (u - 0.42) / 0.58
-	return lerpf(BALL_R, top, 1.0 - (1.0 - k2) * (1.0 - k2))
+const DRIBBLE_E := 0.8       # the ball keeps this share of its speed off the floor
+
+## The bounce as real physics, in rig units. The palm catches the ball still
+## rising, rides it up to the top and pushes it back down; it falls under
+## gravity, comes off the floor slower and rises into the palm again. Solved
+## for the push that makes one loop take exactly the dribble's period.
+func dribble_solve(top: float, period: float, min_hold := 0.0) -> Dictionary:
+	var key := Vector4(top, period, size, min_hold)
+	if key.is_equal_approx(_db_key):
+		return _db
+	var g := 9.81 / size
+	var r := BALL_R / size
+	var d := {}
+	# a slow bounce rhythm (walking) means the palm carries the ball a moment
+	# at the top: the hand still meets it on the way up, never waits for it
+	var tau := minf(0.09, period * 0.18)    # catch to top, and top to release
+	var hold := min_hold
+	while hold < period * 0.5:
+		var tf := period - 2.0 * tau - hold    # out of the hand
+		var lo := 0.0
+		var hi := 40.0
+		for it in 40:
+			var vr := (lo + hi) * 0.5
+			var hr := top - vr * tau * 0.5
+			var t1 := (-vr + sqrt(vr * vr + 2.0 * g * maxf(hr - r, 0.0))) / g
+			var t2 := tf - t1
+			if t2 <= 0.0:
+				lo = vr
+				continue
+			var vu := DRIBBLE_E * (vr + g * t1)
+			var vc := vu - g * t2
+			var hc := r + vu * t2 - 0.5 * g * t2 * t2
+			d = {"g": g, "r": r, "tau": tau, "tf": tf, "h": hold * 0.5, "vr": vr, "hr": hr, "t1": t1, "vu": vu,
+				"vc": vc, "hc": hc, "period": period, "top": top}
+			if hc > top - vc * tau * 0.5:
+				hi = vr
+			else:
+				lo = vr
+		if not d.is_empty() and float(d["vc"]) > 0.3 / size:
+			break
+		hold += period * 0.02
+	_db_key = key
+	_db = d
+	return d
+
+
+## Ball centre height at phase u of a bounce (0 = top, in the palm).
+static func dribble_height(u: float, d: Dictionary) -> float:
+	var t := fposmod(u, 1.0) * float(d["period"]) - float(d["h"])
+	var tau: float = d["tau"]
+	var g: float = d["g"]
+	var top: float = d["top"]
+	if t < 0.0:
+		return top
+	if t < tau:
+		return top - 0.5 * (float(d["vr"]) / tau) * t * t
+	var s := t - tau
+	if s < float(d["t1"]):
+		return float(d["hr"]) - float(d["vr"]) * s - 0.5 * g * s * s
+	s -= float(d["t1"])
+	if t < tau + float(d["tf"]):
+		return float(d["r"]) + float(d["vu"]) * s - 0.5 * g * s * s
+	var left := maxf(float(d["period"]) - float(d["h"]) * 2.0 - t, 0.0)
+	return top - 0.5 * (maxf(float(d["vc"]), 0.0) / tau) * left * left
+
+
+## Where the palm is (as the ball centre it would hold) at phase u: on the
+## ball while in contact; out of it the hand stops just after the push and
+## comes back up to meet the ball, instead of freezing in mid-air.
+static func dribble_palm_height(u: float, d: Dictionary) -> float:
+	var t := fposmod(u, 1.0) * float(d["period"]) - float(d["h"])
+	var tau: float = d["tau"]
+	var tf: float = d["tf"]
+	if t < tau or t >= tau + tf:
+		return dribble_height(u, d)
+	var s := t - tau
+	var a := tf * 0.18
+	var b := tf * 0.4
+	var vr: float = d["vr"]
+	var vc := maxf(float(d["vc"]), 0.0)
+	var low: float = float(d["hr"]) - vr * a / 3.0
+	if s < a:
+		return _hermite(float(d["hr"]), low, -vr * a, 0.0, s / a)
+	if s < tf - b:
+		return low
+	return _hermite(low, float(d["hc"]), 0.0, vc * b, (s - (tf - b)) / b)
+
+
+static func _hermite(p0: float, p1: float, m0: float, m1: float, k: float) -> float:
+	var k2 := k * k
+	var k3 := k2 * k
+	return (2.0 * k3 - 3.0 * k2 + 1.0) * p0 + (k3 - 2.0 * k2 + k) * m0 + (-2.0 * k3 + 3.0 * k2) * p1 + (k3 - k2) * m1
 
 
 func _update_ball_local(dt: float) -> void:
@@ -1091,7 +1254,7 @@ func _update_ball_local(dt: float) -> void:
 		if not crossing and move_kind == "":
 			# where the bounce should be: on the floor as the ball-side foot lands
 			var g: float = fmod(rig._gphase, 1.0)
-			var want := fposmod(g - (0.5 if dribble_side > 0.0 else 0.0) + 0.42, 1.0)
+			var want := fposmod(g - (0.5 if dribble_side > 0.0 else 0.0) + dribble_floor_u, 1.0)
 			_sync_left = wrapf(want - dribble_phase, -0.5, 0.5)
 		else:
 			_sync_left = 0.0
@@ -1111,18 +1274,21 @@ func _update_ball_local(dt: float) -> void:
 	elif hold and dribble_phase < 0.08:
 		dribble_phase = minf(dribble_phase + freq * dt * 0.15, 0.08)
 	else:
-		dribble_phase += freq * dt * (1.7 if crossing else 1.0)   # a crossover is one quick dribble
+		# a crossover is one quick dribble
+		dribble_phase += freq * dt * ((1.25 if cross_style == "BEHIND THE BACK" else 1.7) if crossing else 1.0)
 		# ease the bounce toward the footstep instead of jumping to it
 		if not crossing and absf(_sync_left) > 0.001:
 			var nudge := _sync_left * minf(1.0, dt * 4.0)
 			dribble_phase = maxf(0.0, dribble_phase + nudge)
-	if prev < 0.42 and dribble_phase >= 0.42 and game.sfx != null:
+	if prev < dribble_floor_u and dribble_phase >= dribble_floor_u and game.sfx != null:
 		game.sfx.bounce(0.35)
 	if dribble_phase >= 1.0:
 		dribble_phase -= 1.0
 		if crossing:
 			crossing = false
 			dribble_side = -dribble_side
+			_settle_from = Vector2(ball_local.x, ball_local.z)
+			_settle_t = 0.0
 	# start a queued hand switch only while the ball is on its way down
 	if _cross_queued and not crossing and dribble_phase > 0.9:
 		dribble_phase = 0.0       # ball is back in the palm: push it across now
@@ -1138,6 +1304,10 @@ func _update_ball_local(dt: float) -> void:
 		var sk := smoothstep(0.3, 0.9, move_t / float(MOVES[move_kind]["t"]))
 		lateral = lerpf(dribble_side, -dribble_side, sk) * 0.3
 	var fwd := 0.3 + spd * 0.06
+	# backpedalling: the ball is pulled back to the hip, away from the man in front
+	var back_v := clampf(-vel.dot(forward_vec()) / 2.0, 0.0, 1.0)
+	fwd = lerpf(fwd, 0.06, back_v)
+	lateral = lerpf(lateral, dribble_side * 0.4, back_v)
 	if posting:
 		# back to the defender: ball out front, on the hand away from him
 		fwd = 0.38
@@ -1145,11 +1315,24 @@ func _update_ball_local(dt: float) -> void:
 	elif protecting:
 		fwd = 0.12
 		lateral = dribble_side * 0.4
-	var y := dribble_height(dribble_phase, top)
+	# behind the back the palm wraps the ball round the hips before the push:
+	# a longer beat in the hand, and not the crossover's quick snap
+	var btb := crossing and cross_style == "BEHIND THE BACK"
+	var db := dribble_solve(top, 1.0 / (freq * (1.25 if btb else (1.7 if crossing else 1.0))), 0.18 if btb else 0.0)
+	dribble_floor_u = (float(db["h"]) + float(db["tau"]) + float(db["t1"])) / float(db["period"])
+	# the rhythm changing (speed, a move, a defender close) reshapes the
+	# bounce: carry the difference and bleed it off, so the ball never jumps
+	if not _db_last.is_empty() and _db_last != db:
+		_db_off += dribble_height(dribble_phase, _db_last) - dribble_height(dribble_phase, db)
+		_db_palm_off += dribble_palm_height(dribble_phase, _db_last) - dribble_palm_height(dribble_phase, db)
+	_db_last = db
+	_db_off *= exp(-10.0 * dt)
+	_db_palm_off *= exp(-10.0 * dt)
+	var y := maxf(dribble_height(dribble_phase, db) + _db_off, BALL_R / size)
+	var palm_y := dribble_palm_height(dribble_phase, db) + _db_palm_off
 	if crossing:
 		var prog := clampf((dribble_phase - _cross_start) / maxf(1.0 - _cross_start, 0.01), 0.0, 1.0)
 		lateral = lerpf(dribble_side, -dribble_side, smoothstep(0.1, 0.9, prog)) * 0.3
-		var bell := sin(prog * PI)
 		match cross_style:
 			"CROSSOVER", "BETWEEN THE LEGS":
 				# one bounce from hand to hand: straight down to the floor and up
@@ -1163,18 +1346,50 @@ func _update_ball_local(dt: float) -> void:
 					back_z = m.y - 0.12
 				var a := Vector2(dribble_side * 0.3, fwd)
 				var b := Vector2(-dribble_side * 0.32, back_z)
-				var q := a.lerp(m, prog / 0.42) if prog < 0.42 else m.lerp(b, (prog - 0.42) / 0.58)
-				if cross_style == "BETWEEN THE LEGS" and prog >= 0.42:
+				# the path bends where the ball meets the floor
+				var fp := clampf((dribble_floor_u - _cross_start) / maxf(1.0 - _cross_start, 0.01), 0.05, 0.95)
+				var q := a.lerp(m, prog / fp) if prog < fp else m.lerp(b, (prog - fp) / (1.0 - fp))
+				if cross_style == "BETWEEN THE LEGS" and prog >= fp:
 					# off the floor it's out the back first, behind the hips, so
 					# it never rises up between the thighs
-					var u := (prog - 0.42) / 0.58
+					var u := (prog - fp) / (1.0 - fp)
 					var hz := minf(lg[0].z, lg[4].z) - 0.14
 					q.y = lerpf(m.y, minf(back_z, hz), 1.0 - pow(1.0 - minf(u * 1.6, 1.0), 3.0))
 				lateral = q.x
 				fwd = q.y
-				y = dribble_height(prog, top)
 			"BEHIND THE BACK":
-				fwd = lerpf(fwd, -0.3, bell)       # wrapped behind the hips
+				# in the palm it's wrapped round behind the hips; let go there,
+				# it flies straight to the floor behind the far hip and comes up
+				# in front into the other hand
+				var lg := _legs_local()
+				var ur := (float(db["h"]) + float(db["tau"])) / float(db["period"])
+				var rp := clampf((ur - _cross_start) / maxf(1.0 - _cross_start, 0.01), 0.05, 0.9)
+				var fp := clampf((dribble_floor_u - _cross_start) / maxf(1.0 - _cross_start, 0.01), rp + 0.02, 0.95)
+				var a := Vector2(dribble_side * 0.3, fwd)
+				var hz := minf(lg[0].z, lg[4].z) - 0.2
+				var r := Vector2(dribble_side * 0.12, hz)
+				var m := Vector2(-dribble_side * 0.2, hz + 0.08)
+				var b := Vector2(-dribble_side * 0.32, 0.3)
+				var q: Vector2
+				if prog < rp:
+					# round the hip on an arc, not through it
+					var k := smoothstep(0.0, 1.0, prog / rp)
+					var ang := k * PI * 0.5
+					var c := Vector2(r.x, a.y)
+					q = Vector2(c.x + (a.x - c.x) * cos(ang), c.y + (r.y - c.y) * sin(ang))
+				elif prog < fp:
+					q = r.lerp(m, (prog - rp) / (fp - rp))
+				else:
+					q = m.lerp(b, (prog - fp) / (1.0 - fp))
+				lateral = q.x
+				fwd = q.y
+	if _settle_t < 1.0:
+		# out of a move the ball comes back to the usual pocket over a bounce,
+		# not in one frame
+		_settle_t = minf(1.0, _settle_t + dt / 0.3)
+		var sw := _settle_t * _settle_t * (3.0 - 2.0 * _settle_t)
+		lateral = lerpf(_settle_from.x, lateral, sw)
+		fwd = lerpf(_settle_from.y, fwd, sw)
 	var target := Vector3(lateral, y, fwd)
 	target = _keep_ball_clear(target)
 	target = _keep_ball_off_legs(target)
@@ -1184,7 +1399,9 @@ func _update_ball_local(dt: float) -> void:
 		_catch_t = minf(1.0, _catch_t + dt / 0.2)
 		var w := _catch_t * _catch_t * (3.0 - 2.0 * _catch_t)
 		ball_local = _catch_local.lerp(target, w)
+		dribble_palm_dy = 0.0
 	else:
 		ball_local = target
+		dribble_palm_dy = palm_y - y
 	# ball spin follows the bounce
 	game.ball.spin_visual(right_vec(), 9.0, dt)

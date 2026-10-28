@@ -35,7 +35,9 @@ More options after `--`: `--seed=N` replays the same game (run with
 `--home=TMMLL` / `--away=...` sets the body types (T Tim, M Malcolm,
 L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`, `dribble_moves`,
 `still_moves`, `guarded_moves`, `walk_dribble`, `solo_dunk`, `solo_jumper`, `contest_jumper`,
-`solo_moves` (every dribble move, nobody guarding), `one_on_one` (CPU against
+`solo_moves` (every dribble move, nobody guarding, then a turn-around),
+`foul_layup` (late help flies into a layup), `foul_jumper` (the beaten man
+runs into a pull-up from behind), `one_on_one` (CPU against
 CPU, one possession at a time, rotating through the lineup) or `lineup` runs a
 set play, and `--zoom=F` tightens the camera. For recordings,
 `--slowmo=0.34@A-B` plays match time A to B seconds in slow motion (the match
@@ -59,7 +61,22 @@ camera.
   the basket counts the basket.
 - The backboard is solid glass, front, back and edges, and the CPU won't shoot
   from under it.
-- Not yet: fouls and free throws, three seconds in the lane, travelling.
+- Shooting fouls come from the bodies. A defender who runs into a shooter, or
+  flies into him sideways on a contest or block, from any side, is called for
+  the foul; one who goes straight up keeps his verticality and isn't. The hit
+  moves both bodies (the lighter one more), whips the shooter's upper body
+  along it, and a hard one in the air puts him on the floor when he lands.
+  The CPU's defenders go up straight at a shooter close by; with the user's
+  defender it's up to you.
+- A driver who runs over a defender already set outside the restricted area
+  is called for an offensive foul (a charge): the other team's ball.
+- Fouled on a miss, or before the shot gets off, the shooter takes two free
+  throws (three on a three). Made through the foul, it's an and-one: the
+  basket counts and he takes one. Everyone lines up on the lane, the clocks
+  stop, and a missed last free throw is a live rebound. Free throws use the
+  shot meter (X / J).
+- Not yet: non-shooting fouls, foul limits and the bonus, three seconds in the
+  lane, travelling.
 
 ## Controls
 
@@ -291,9 +308,23 @@ The motion is tuned to measurements of real players rather than to feel alone.
   rhythm, the next step comes early instead of the leg stretching.
 - **Dribble.** On the move the ball bounces once every two steps (1.4 to 1.65
   bounces a second) and hits the floor as the ball-side foot lands. A control
-  dribble standing still is about 1.7 a second. The hand rides the top of the
-  ball. A crossover is one quick dribble of about 0.4 s that shifts the body
-  to the new hand.
+  dribble standing still is about 1.7 a second. Each bounce is real physics:
+  the palm pushes the ball down, it falls under gravity, comes off the floor
+  with 80% of its speed and rises back into the palm, which meets it still on
+  its way up. The push is solved so the bounce fits the rhythm. Out of the
+  hand, the palm stops just after the push and comes back up to meet the
+  ball. A crossover is one quick, harder dribble of about 0.35 s; it, the
+  between the legs and the behind the back all carry the body across to the
+  new hand, square to the play. Behind the back, the palm wraps the ball round
+  the hip before letting it go.
+- **Turning round with the ball.** Going back the way you came, the dribbler
+  first pulls the ball back to his hip and backpedals (no faster than 2.6 m/s)
+  for a beat, then turns with it, instead of spinning on the spot.
+- **No snapping limbs.** A hand or foot target that jumps (one animation
+  source handing over to another, a step's landing spot moving) keeps its
+  motion and eases the jump off over a few frames. Planted feet still never
+  move. Elbows and knees turn their bend direction over a few frames instead
+  of flipping through the limb.
 - **Chaining moves.** A dribble move pressed while another is still playing is
   queued for up to 0.7 s and starts as soon as the first one ends.
 - **Bodies.** Players are solid. Nobody passes through anyone, in the open

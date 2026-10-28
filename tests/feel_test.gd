@@ -206,7 +206,7 @@ func _feet() -> void:
 				was_planted[i] = planted
 				prev[i] = rig.ankle_world[i]
 			# ball hits the floor at phase 0.42
-			if prev_phase < 0.42 and p.dribble_phase >= 0.42 and _speed() > 2.0:
+			if prev_phase < p.dribble_floor_u and p.dribble_phase >= p.dribble_floor_u and _speed() > 2.0:
 				last_floor = t
 			prev_phase = p.dribble_phase
 			if last_floor == t:

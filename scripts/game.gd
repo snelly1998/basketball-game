@@ -57,6 +57,10 @@ var frontcourt := false            # the offence has brought the ball over half 
 var count8_on := true              # the 8-second count runs (new possession in the backcourt)
 var count_8 := 0.0
 
+var fouls := {}                    # personal fouls by player
+var team_fouls := [0, 0]
+var foul_shot := {}                # a shooting foul waiting on the shot: {"shooter", "by", "t"}
+var ft := {}                       # free throws: {"shooter", "left", "total", "t", "released"}
 var last_shot := {}                # feedback for the HUD
 var banner := ""
 var banner_t := 0.0
@@ -164,6 +168,7 @@ func tick(dt: float) -> void:
 		_scenario_inputs(inputs, dt)
 
 	_inbound_inputs(inputs, dt)
+	_ft_inputs(inputs)
 	_cpu_line_sense(inputs)
 	for p in players:
 		if p == ball.holder and inputs[p].screen:
@@ -194,8 +199,10 @@ func tick(dt: float) -> void:
 			if phase_is_live():
 				_check_out_of_bounds()
 
-	if phase_is_live():
+	if phase_is_live() and ft.is_empty():
 		_check_court_rules(dt)
+	_update_foul_shot(dt)
+	_update_ft(dt)
 	_update_clocks(dt)
 	_update_phase(dt)
 
@@ -291,6 +298,8 @@ func _rim_exclusion() -> void:
 ## Any contact on a shooter during the gather bothers the shot.
 func _contact(a, b, nrm: Vector3) -> void:
 	var closing: float = (a.vel - b.vel).dot(nrm)    # > 0: moving into each other
+	if _shooting_contact(a, b, nrm) or _shooting_contact(b, a, -nrm):
+		return
 	for me in [a, b]:
 		if me.state == Player.State.SHOOTING and not me.shot_released and me.has_ball():
 			# leaning on a shooter adds a little; a real collision (below) adds more
@@ -324,6 +333,245 @@ func _contact(a, b, nrm: Vector3) -> void:
 			me.stumble(0.08 + 0.12 * share)
 	if autoplay and strength > 0.45:
 		print("  contact %s vs %s %.2f" % [a.role, b.role, strength])
+
+
+## A body running or jumping into a shooter from any side. The bodies hit:
+## the shooter is knocked along the push (out of the air if it's hard) and the
+## defender who caused it is called for the foul. A defender who jumps
+## straight up keeps his verticality; one who flies in sideways or runs
+## through the shooter fouls him. A driver who runs over a defender already
+## set outside the restricted area is the one called (a charge).
+## n points from the shooter toward the other body.
+func _shooting_contact(shooter, other, n: Vector3) -> bool:
+	if not phase_is_live() or not foul_shot.is_empty() or not ft.is_empty():
+		return false
+	if shooter.team == other.team or shooter.state != Player.State.SHOOTING:
+		return false
+	if shooter.shot_type == "FREE THROW":
+		return false
+	# the act of shooting: the gather, the release, and the landing after it
+	if shooter.shot_released and shooter.on_ground() and shooter.state_t - shooter.release_t > 0.1:
+		return false
+	var def_into: float = maxf(-other.vel.dot(n), 0.0)       # the other body coming at the shooter
+	var sh_into: float = maxf(shooter.vel.dot(n), 0.0)       # the shooter going into him
+	var def_flat := Vector2(other.vel.x, other.vel.z).length()
+	var def_air: bool = other.jump_y > 0.12
+	var hit := def_into + sh_into
+	var defender_foul := false
+	if def_air and def_into > 1.1:
+		defender_foul = true          # flew in sideways instead of going straight up
+	elif def_into > 1.7 and def_into >= sh_into * 0.6:
+		defender_foul = true          # ran through him
+	var charge := false
+	if not defender_foul and not shooter.shot_released and shooter.shot_params()["close"] \
+			and sh_into > 2.6 and not def_air and def_flat < 0.7 \
+			and flat_dist(other.pos, hoop_of(shooter.team)) > 1.25:
+		charge = true
+	if not defender_foul and not charge:
+		return false
+	var strength := clampf(hit / 5.0, 0.2, 1.0)
+	# both bodies take the hit; the lighter one moves more
+	var ms: float = pow(shooter.size, 3.0)
+	var mo: float = pow(other.size, 3.0)
+	shooter.knock(-n, strength * 2.0 * mo / (ms + mo))
+	other.knock(n, strength * 2.0 * ms / (ms + mo) * 0.6)
+	shooter.contact_cd = 0.8
+	other.contact_cd = 0.8
+	sfx.bounce(0.6)
+	if charge:
+		_call_foul(shooter, "OFFENSIVE FOUL")
+		if autoplay:
+			print("  charge t%d %s into %s %.1f m/s" % [shooter.team, shooter.role, other.role, sh_into])
+		_dead_ball(other.team, _sideline_spot(shooter.pos), 1.6, "")
+		return true
+	_call_foul(other, "SHOOTING FOUL")
+	foul_shot = {"shooter": shooter, "by": other, "t": 0.0}
+	if not shooter.shot_released:
+		shooter.shot_contact = clampf(shooter.shot_contact + 0.5 * strength + 0.2, 0.0, 1.0)
+	if autoplay:
+		print("  shooting foul on t%d %s (%s) %.1f m/s into the shooter, shooter %.1f m/s" % [other.team, other.role, "in the air" if def_air else "on the floor", def_into, sh_into])
+	return true
+
+
+func _call_foul(by, kind: String) -> void:
+	fouls[by] = int(fouls.get(by, 0)) + 1
+	team_fouls[by.team] += 1
+	stats["fouls"] = stats.get("fouls", 0) + 1
+	_show_banner("%s  ·  %s %s (%d)" % [kind, TEAM_NAMES[by.team], by.role, fouls[by]], 1.8)
+
+
+func _sideline_spot(at: Vector3) -> Vector3:
+	return Vector3(clampf(at.x, -Court.HALF_L + 1.0, Court.HALF_L - 1.0), 0.0, Court.HALF_W * (signf(at.z) if at.z != 0.0 else 1.0))
+
+
+## A shooting foul waits for the shot: made, it's an and-one; missed (or
+## never got off), the shooter goes to the line for what the shot was worth.
+func _update_foul_shot(dt: float) -> void:
+	if foul_shot.is_empty() or not phase_is_live():
+		return
+	foul_shot["t"] += dt
+	var sh = foul_shot["shooter"]
+	var pts := 3 if is_three_point(sh.pos, attack_side(sh.team)) else 2
+	if not sh.shot_released:
+		if sh.state != Player.State.SHOOTING or ball.holder != sh:
+			_start_free_throws(sh, pts, 1.2)     # stripped or the shot never came
+		return
+	var shot_pts: int = int(last_shot.get("points", pts)) if last_shot.get("shooter") == sh else pts
+	var done: bool = ball.holder != null or (ball.rim_touched and ball.vel.y < 0.0 and ball.position.y < Court.RIM_H - 0.4) \
+		or ball.position.y < 0.4 or foul_shot["t"] > 3.0
+	if done and not ball.in_shot:
+		_start_free_throws(sh, shot_pts, 0.8)
+	elif done and foul_shot["t"] > 3.0:
+		_start_free_throws(sh, shot_pts, 0.8)
+
+
+func ft_shooter():
+	return ft.get("shooter") if not ft.is_empty() else null
+
+
+## Free throws: everyone lines up, the shooter takes them one at a time.
+func _start_free_throws(sh, n: int, delay: float) -> void:
+	foul_shot = {}
+	ft = {"shooter": sh, "left": n, "total": n, "t": 0.0, "released": false}
+	phase = "ft_setup"
+	phase_t = delay
+	inbounder = null
+	inbound_pass = false
+	if ball.holder != null:
+		var h = ball.holder
+		ball.holder = null
+		ball.vel = Vector3(0.0, 1.5, 0.0) + h.vel * 0.3
+	ball.in_shot = false
+	ball.shot = {}
+	if n > 1 or not last_shot.get("made", false):
+		_show_banner("%d FREE THROW%s" % [n, "S" if n > 1 else ""], delay + 0.6)
+	if autoplay:
+		print("  free throws: t%d %s x%d" % [sh.team, sh.role, n])
+
+
+func _ft_line_up() -> void:
+	var sh = ft["shooter"]
+	var team: int = sh.team
+	var s := float(attack_side(team))
+	var hoop := hoop_of(team)
+	offense = team
+	sh.pos = Vector3(hoop.x - s * 4.19, 0.0, 0.0)
+	# lane spots: defence gets the two nearest the rim, offence the next two
+	var lane := []
+	for k in 3:
+		for side in [-1.0, 1.0]:
+			lane.append(Vector3(hoop.x - s * (1.15 + k * 0.95), 0.0, side * 2.75))
+	var d_spots := [lane[0], lane[1], lane[4], Vector3(hoop.x - s * 7.6, 0.0, 3.2), Vector3(hoop.x - s * 7.6, 0.0, -3.2)]
+	var o_spots := [lane[2], lane[3], Vector3(hoop.x - s * 7.2, 0.0, 1.2), Vector3(hoop.x - s * 7.2, 0.0, -1.8)]
+	var di := 0
+	var oi := 0
+	for p in players:
+		if p != sh:
+			if p.team == team:
+				p.pos = o_spots[oi]
+				oi += 1
+			else:
+				p.pos = d_spots[di]
+				di += 1
+		p.vel = Vector3.ZERO
+		p.jump_y = 0.0
+		p.vy = 0.0
+		p.fall_t = 0.0
+		p.state = Player.State.NORMAL
+		var to := Vector3(hoop.x - p.pos.x, 0.0, hoop.z - p.pos.z)
+		p.facing = atan2(to.x, to.z)
+		p.sync_transform()
+		p.rig._feet_ready = false
+	ball.holder = sh
+	ball.in_shot = false
+	ball.is_pass = false
+	ball.rim_touched = false
+	ball.last_touch_team = team
+	sh.on_catch(sh.global_transform * Vector3(0.3, 1.0, 0.3))
+	ft["t"] = 0.0
+	ft["released"] = false
+	phase = "live"
+	if user_player != null:
+		user_player = sh if team == human_team else _closest_to_ball(human_team)
+
+
+## During a free throw nobody moves but the shooter, until the ball is up
+## (lane players may go once it's released, and box out for a miss).
+func _ft_inputs(inputs: Dictionary) -> void:
+	if ft.is_empty() or phase != "live":
+		return
+	var sh = ft["shooter"]
+	var last: bool = ft["left"] <= 1
+	for p in players:
+		var q = inputs[p]
+		if p == sh and ball.holder == sh:
+			q.move = Vector2.ZERO
+			q.sprint = false
+			q.pass_pressed = false
+			q.stick_flick = Vector2.ZERO
+			q.shot_stick = Vector2.ZERO
+			q.jump_pressed = false
+			if p != user_player or autoplay:
+				# the CPU takes a breath, then shoots with its usual timing
+				if sh.state == Player.State.SHOOTING:
+					q.shoot = sh.shot_fill < sh.ai_release_at
+				else:
+					q.shoot = ft["t"] > 1.3
+			continue
+		if last and ft["released"] and ball.rim_touched:
+			continue        # the last one's off the rim: play on
+		q.move = Vector2.ZERO
+		q.sprint = false
+		q.jump_pressed = false
+		q.steal_pressed = false
+		q.shoot = false
+		q.pass_pressed = false
+		q.stick_flick = Vector2.ZERO
+
+
+func _update_ft(dt: float) -> void:
+	if ft.is_empty() or phase != "live":
+		return
+	ft["t"] += dt
+	var sh = ft["shooter"]
+	if not ft["released"] and sh.shot_released and ball.holder == null:
+		ft["released"] = true
+		ft["rt"] = 0.0
+	if not ft["released"]:
+		return
+	ft["rt"] += dt
+	# a miss: off the rim and falling, or on the floor
+	var missed: bool = (ball.rim_touched and ball.vel.y < 0.0 and ball.position.y < Court.RIM_H - 0.3) \
+		or ball.position.y < 0.5 or ball.holder != null or ft["rt"] > 3.0
+	if not missed:
+		return
+	ft["left"] -= 1
+	if ft["left"] > 0:
+		_show_banner("MISSED  ·  %d TO GO" % ft["left"], 1.0)
+		phase = "ft_setup"
+		phase_t = 0.9
+	else:
+		ft = {}             # the last one missed: live ball
+
+
+## The free throw went in.
+func _ft_made(team: int, side: int) -> void:
+	score[team] += 1
+	stats["ftm"] = stats.get("ftm", 0) + 1
+	court.swish(side)
+	sfx.swish(not ball.rim_touched)
+	ball.vel = Vector3(ball.vel.x * 0.2, ball.vel.y * 0.4, ball.vel.z * 0.2)
+	ball.in_shot = false
+	ball.shot = {}
+	var n: int = ft["total"] - ft["left"] + 1
+	_show_banner("FREE THROW  %d OF %d  ·  +1  %s" % [n, ft["total"], TEAM_NAMES[team]], 1.4)
+	ft["left"] -= 1
+	if ft["left"] > 0:
+		phase = "ft_setup"
+		phase_t = 1.0
+	else:
+		ft = {}
+		_dead_ball(1 - team, Vector3(side * (Court.HALF_L - 0.6), 0.0, 1.2), 1.5, "")
 
 
 func nearest_opponent_dist(p) -> float:
@@ -719,7 +967,7 @@ func _reset_positions(team_with_ball: int) -> void:
 # ---------------------------------------------------------------- clocks / phases
 
 func _update_clocks(dt: float) -> void:
-	if phase != "live":
+	if phase != "live" or not ft.is_empty():
 		return
 	if inbounder != null and ball.holder == inbounder:
 		return      # the clock starts when the ball is touched in bounds
@@ -748,6 +996,10 @@ func _update_phase(dt: float) -> void:
 		"buzzer":
 			if not ball.in_shot:
 				_end_quarter()
+		"ft_setup":
+			phase_t -= dt
+			if phase_t <= 0.0:
+				_ft_line_up()
 		"break":
 			phase_t -= dt
 			if phase_t <= 0.0:
@@ -789,6 +1041,9 @@ func _on_through_hoop(side: int) -> void:
 	if not phase_is_live():
 		return
 	var team := 0 if side == attack_side(0) else 1
+	if not ft.is_empty() and ball.shot.get("type", "") == "FREE THROW":
+		_ft_made(team, side)
+		return
 	var pts := 2
 	var how := ""
 	if ball.shot.get("team", -1) == team:
@@ -813,6 +1068,11 @@ func _on_through_hoop(side: int) -> void:
 	ball.in_shot = false
 	ball.shot = {}
 	_show_banner("+%d  %s%s" % [pts, TEAM_NAMES[team], how], 1.6)
+	if not foul_shot.is_empty() and foul_shot["shooter"].team == team:
+		# counts, and he goes to the line for one more
+		_show_banner("AND ONE!  ·  +%d  %s%s" % [pts, TEAM_NAMES[team], how], 1.8)
+		_start_free_throws(foul_shot["shooter"], 1, 1.6)
+		return
 	if phase == "buzzer":
 		_end_quarter()
 		return
@@ -963,6 +1223,12 @@ func release_shot(p, fill: float) -> void:
 	else:
 		make_p = timing * range_m * (1.0 - 0.75 * pow(eff, 1.2))
 	make_p = clampf(make_p, 0.0, 1.0)
+	var free_throw := kind == "FREE THROW"
+	if free_throw:
+		# nobody contesting, from 4.2 m: timing is everything
+		three = false
+		contest = 0.0
+		make_p = {"GREEN": 0.92}.get(grade, 0.72 if grade.begins_with("SLIGHTLY") else (0.15 if grade.begins_with("VERY") else 0.45))
 
 	ball.holder = null
 	ball.position = start
@@ -970,16 +1236,17 @@ func release_shot(p, fill: float) -> void:
 	ball.in_shot = true
 	ball.rim_touched = false
 	ball.is_pass = false
-	ball.shot = {"team": p.team, "points": 3 if three else 2, "shooter": p, "type": kind, "bumped": contact > 0.3}
+	ball.shot = {"team": p.team, "points": 1 if free_throw else (3 if three else 2), "shooter": p, "type": kind, "bumped": contact > 0.3}
 	p.catch_cd = 0.6
-	stats["fga"][p.team] += 1
+	if not free_throw:
+		stats["fga"][p.team] += 1
 	if grade == "GREEN" and p == user_player:
 		stats["greens"] += 1
 
 	last_shot = {
 		"team": p.team, "grade": grade, "contest": contest, "label": contest_label(contest),
 		"chance": make_p, "fill": fill, "hw": hw, "t": 0.0, "shooter": p,
-		"user": p == user_player, "points": 3 if three else 2, "type": kind,
+		"user": p == user_player, "points": 1 if free_throw else (3 if three else 2), "type": kind,
 		"bumped": contact > 0.15,
 	}
 
@@ -1420,7 +1687,7 @@ func start_scenario(name: String) -> void:
 				p.sync_transform()
 				k0 += 1
 		_sc = {"moves": true, "walk": name == "walk_dribble", "still": not name in ["dribble_moves", "walk_dribble", "solo_moves"], "drv": pg, "t": 0.0, "i": -1,
-			"order": ["CROSSOVER", "BETWEEN THE LEGS", "BEHIND THE BACK", "HESITATION", "SPIN"] if name == "solo_moves" else ["CROSSOVER", "BETWEEN THE LEGS", "HESITATION"],
+			"order": ["CROSSOVER", "BETWEEN THE LEGS", "BEHIND THE BACK", "HESITATION", "SPIN", "TURN AROUND"] if name == "solo_moves" else ["CROSSOVER", "BETWEEN THE LEGS", "HESITATION"],
 			"spot": Vector3(Court.RIM_X * float(attack_side(0)) - float(attack_side(0)) * 8.5, 0.0, 0.0)}
 		pg.pos = _sc["spot"]
 		pg.sync_transform()
@@ -1433,7 +1700,7 @@ func start_scenario(name: String) -> void:
 	if name == "one_on_one":
 		_one_on_one_setup()
 		return
-	if not name in ["block_layup", "solo_layup", "solo_dunk", "solo_jumper", "contest_jumper"]:
+	if not name in ["block_layup", "solo_layup", "solo_dunk", "solo_jumper", "contest_jumper", "foul_layup", "foul_jumper"]:
 		return
 	var s := float(attack_side(0))
 	var hx: float = Court.RIM_X * s
@@ -1464,8 +1731,20 @@ func start_scenario(name: String) -> void:
 	grace = 99.0
 	_sc = {"drv": drv, "big": big, "t": 0.0, "shot": false, "jumped": false,
 		"lead": randf_range(0.0, 0.12), "aim_z": randf_range(-0.4, 0.4),
-		"solo": name != "block_layup" and name != "contest_jumper",
-		"dunk": name == "solo_dunk", "jumper": name.ends_with("jumper")}
+		"solo": name.begins_with("solo"),
+		"dunk": name == "solo_dunk", "jumper": name.ends_with("jumper"),
+		"foul": name.begins_with("foul"), "trail": trail}
+	if name == "foul_layup":
+		# the help comes late from the weak side and flies in at the layup
+		big.pos = Vector3(hx - s * 2.6, 0.0, -side * 3.4)
+		big.reckless = true
+		big.sync_transform()
+	elif name == "foul_jumper":
+		# the man he beat chases from behind and runs into him on the pull-up
+		big.pos = Vector3(hx - s * 0.6, 0.0, -side * 5.0)
+		trail.pos = drv.pos + Vector3(-s * 2.2, 0.0, -side * 0.3)
+		big.sync_transform()
+		trail.sync_transform()
 	if _sc["solo"]:
 		# everyone else waits at the other end, so the move can be seen on its own
 		k = 0
@@ -1594,6 +1873,9 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 				q.hands_up = false
 		return
 		ind.move = Vector2(hoop.x - drv.pos.x, hoop.z - drv.pos.z).normalized()
+	if _sc["foul"]:
+		_scenario_foul(inputs, drv, big)
+		return
 	# the rim protector holds his ground between ball and rim, then goes up
 	if not _sc["jumped"]:
 		var guard := Vector3(hoop.x, 0.0, 0.0).lerp(drv.pos, 0.3)
@@ -1610,6 +1892,61 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 				inb.jump_pressed = true
 				var to_b := Vector2(drv.pos.x - big.pos.x, drv.pos.z - big.pos.z)
 				inb.move = to_b.normalized()
+
+
+## foul_layup / foul_jumper: a late help defender flies sideways into the
+## layup, or the beaten defender chases and runs into the pull-up from
+## behind. The collision, the knock and the call all come from the bodies.
+func _scenario_foul(inputs: Dictionary, drv, big) -> void:
+	var inb = inputs[big]
+	var trail = _sc["trail"]
+	var it = inputs[trail]
+	for q in [inb, it]:
+		q.steal_pressed = false
+		q.hands_up = true
+		q.jump_pressed = false
+		q.move = Vector2.ZERO
+		q.sprint = false
+	if _sc["jumper"]:
+		var to := Vector2(drv.pos.x - trail.pos.x, drv.pos.z - trail.pos.z)
+		it.move = to.normalized()
+		it.sprint = true
+		return
+	trail.vel *= 0.9
+	if not _sc["jumped"]:
+		var to := Vector2(drv.pos.x - big.pos.x, drv.pos.z - big.pos.z)
+		inb.move = to.normalized()
+		inb.sprint = drv.state == Player.State.SHOOTING or flat_dist(drv.pos, hoop_of(0)) < 4.5
+		if drv.state == Player.State.SHOOTING and to.length() < 2.3:
+			_sc["jumped"] = true
+			inb.jump_pressed = true
+
+
+## MOVES_DEBUG=3: per-frame joint acceleration spikes (snaps) in the rig's
+## own frame, and the gap between the dribbling palm and the ball.
+func _probe_rig(pg, mv: String, tc: float) -> void:
+	var names := ["elbow_l", "elbow_r", "hand_l", "hand_r", "knee_l", "knee_r", "ankle_l", "ankle_r", "pelvis", "hip_l"]
+	var hist: Dictionary = _sc.get("hist", {})
+	for nm in names:
+		var cur: Vector3 = pg.rig._knobs[nm].position * pg.size
+		var h: Array = hist.get(nm, [])
+		h.append(cur)
+		if h.size() > 3:
+			h.pop_front()
+		hist[nm] = h
+		if h.size() == 3:
+			var acc: float = (h[2] - 2.0 * h[1] + h[0]).length()
+			if acc > 0.03:
+				if OS.get_environment("MOVES_DEBUG") == "4":
+					print("  SNAP %s %s t=%.2f acc %.3f %s %s %s u %.2f sw %.2f/%.2f dm %s %s" % [mv, nm, tc, acc, h[0], h[1], h[2], pg.rig._dm_u, pg.rig._foot_swing[0], pg.rig._foot_swing[1], pg.rig._dm_on, pg.rig._foot_mode])
+				else:
+					print("  SNAP %s %s t=%.2f acc %.3f" % [mv, nm, tc, acc])
+	_sc["hist"] = hist
+	var hi := 0 if pg.dribble_hand() < 0.0 else 1
+	var gap: float = pg.rig.hand_world[hi].distance_to(ball.global_position) - Ball.R
+	var u: float = fmod(pg.dribble_phase, 1.0)
+	if int(tc * 60.0) % 3 == 0:
+		print("  GAP %s t=%.2f u=%.2f gap %.3f bally %.2f handy %.2f" % [mv, tc, u, gap, ball.global_position.y, pg.rig.hand_world[hi].y])
 
 
 ## dribble_moves: every 2.4 s the point guard is put back at the top and taps
@@ -1638,6 +1975,8 @@ func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 					var lg: Array = pg._legs_local()
 					print("  near %.3f leg %d seg %d t=%.2f prog %.2f ball %s legs %s" % [dd, leg, k, tc, pg.dribble_phase, pg.ball_local, lg])
 				_sc["near"] = minf(_sc.get("near", 9.0), dd)
+	if OS.get_environment("MOVES_DEBUG") in ["3", "4"] and ball.holder == pg and tc > 0.25:
+		_probe_rig(pg, ORDER[n % ORDER.size()], tc)
 	if n != _sc["i"]:
 		if _sc["i"] >= 0 and _sc.has("near"):
 			print("move %s: ball centre to leg surface min %.3f m" % [ORDER[_sc["i"] % ORDER.size()], _sc["near"]])
@@ -1682,6 +2021,8 @@ func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 		var d := want - Vector2(gd.pos.x, gd.pos.z)
 		inputs[gd].move = d * 3.0 if d.length() < 0.33 else d.normalized()
 	ind.move = to * 0.35 if tc > 0.3 and not _sc["still"] else Vector2.ZERO
+	if ORDER[n % ORDER.size()] == "TURN AROUND" and tc > 0.9:
+		ind.move = -to * 0.6      # back the way he came: pull it back, then turn
 	if _sc["walk"]:
 		ind.move = to * 0.22
 		if OS.get_environment("MOVES_DEBUG") != "" and int(_sc["t"] * 2.0) != int(t0 * 2.0):

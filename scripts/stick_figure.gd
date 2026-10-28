@@ -70,6 +70,9 @@ var _foot_from: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 var _foot_swing: Array[float] = [-1.0, -1.0]   # -1 planted, -2 in the air, else 0..1 through a step
 var _foot_dur: Array[float] = [0.25, 0.25]
 var _foot_last_local: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _foot_mode: Array[int] = [-1, -1]      # which source placed the foot last frame
+var _foot_blend_from: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # world, where it was when the source changed
+var _foot_blend_t: Array[float] = [1.0, 1.0]
 var _feet_ready := false
 var _since_step := 0.0
 var step_interval := 0.35   # smoothed time between foot plants
@@ -80,6 +83,16 @@ var _rhythm := false        # feet on the running rhythm (moving) or stepping on
 var _gphase := 0.0          # running cycle: 1.0 = two steps
 var _hand_free: Array[Vector3] = [Vector3(-0.25, 0.9, 0.0), Vector3(0.25, 0.9, 0.0)]
 var _contact_w: Array[float] = [0.0, 0.0]
+var _contact_v: Array[float] = [0.0, 0.0]
+var _arm_pole: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _leg_pole: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _foot_was_planted: Array[bool] = [false, false]
+var _arm_bend: Array[Vector3] = [Vector3(-0.3, -0.3, -0.5), Vector3(0.3, -0.3, -0.5)]   # last frame's elbow direction
+var _leg_bend: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+# snap absorber on the limb targets: feet (world) 0-1, hands (body) 2-3
+var _abs_last: Array[Vector3] = [Vector3.INF, Vector3.INF, Vector3.INF, Vector3.INF]
+var _abs_vel: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+var _abs_off: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]   # how fast each hand is taking or letting go of the ball
 var _contact_last: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 var arm_k := 1.0           # arm length against the standard body (Lumbering Larry's are long)
 var gait_hz := 1.4          # running cycles (two steps) a second, for the dribble rhythm
@@ -98,6 +111,7 @@ var _mo_lift_t: Array[float] = [9.0, 9.0]
 var _mo_contact: Array[float] = [1.0, 1.0]
 var _mo_wait: Array[bool] = [false, false]
 var _w_reach_lean := 0.0
+var _w_fall := 0.0        # knocked down: sitting on the floor
 var _catch_w := 0.0      # hands out for a pass or rebound
 var _reach_side := 0.0     # the hand a block or contest jump reaches with
 var _ds_w := 0.0     # how much of the on-the-spot dribble clip is playing: its feet are wide
@@ -116,6 +130,7 @@ var _dm_s := 1.0            # the hand the ball started in (+1 right)
 var _dm_feet := false       # the move places the feet (only near standing)
 var _dm_from: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # world: foot before its step
 var _dm_to: Array[Vector3] = [Vector3.INF, Vector3.INF]       # world: where the step lands
+var _dm_rec_u: Array[float] = [0.0, 0.0]   # seconds into the trailing foot's recovery step
 var _w_hang := 0.0
 var _hang_th := 0.0         # body swing under the rim (radians, + toward the basket)
 var _hang_w := 0.0
@@ -162,7 +177,7 @@ func _ready() -> void:
 	add_child(_head)
 
 
-static func _ik(a: Vector3, t: Vector3, l1: float, l2: float, pole: Vector3) -> Array:
+static func _ik(a: Vector3, t: Vector3, l1: float, l2: float, pole: Vector3, fallback := Vector3.ZERO) -> Array:
 	var to := t - a
 	var d := to.length()
 	if d < 0.001:
@@ -172,12 +187,53 @@ static func _ik(a: Vector3, t: Vector3, l1: float, l2: float, pole: Vector3) -> 
 	var end := a + dir * dc
 	var cos_a := clampf((l1 * l1 + dc * dc - l2 * l2) / (2.0 * l1 * dc), -1.0, 1.0)
 	var sin_a := sqrt(1.0 - cos_a * cos_a)
-	var perp := pole - dir * pole.dot(dir)
+	var pn := pole.normalized() if pole.length() > 0.001 else Vector3.FORWARD
+	var perp := pn - dir * pn.dot(dir)
+	var pl := perp.length()
+	if fallback != Vector3.ZERO and pl < 0.5:
+		# the bend direction lines up with the limb: keep bending the way the
+		# joint went last frame, so it doesn't spin round the limb
+		var pp := fallback - dir * fallback.dot(dir)
+		if pp.length() > 0.001:
+			pp = pp.normalized()
+			perp = pp if pl < 0.001 else perp.normalized().slerp(pp, 1.0 - pl / 0.5)
 	if perp.length() < 0.001:
 		perp = dir.cross(Vector3.RIGHT)
 	perp = perp.normalized()
 	var mid := a + dir * (l1 * cos_a) + perp * (l1 * sin_a)
 	return [mid, end]
+
+
+## A limb target that jumps (a source handing over, a lock moving) keeps
+## its motion and bleeds the jump off over a few frames instead.
+func _absorb(c: int, target: Vector3, dt: float, thr: float) -> Vector3:
+	if not _feet_ready or _abs_last[c] == Vector3.INF or dt <= 0.0:
+		_abs_last[c] = target
+		_abs_vel[c] = Vector3.ZERO
+		_abs_off[c] = Vector3.ZERO
+		return target
+	var raw_last := _abs_last[c] - _abs_off[c]
+	var jump := target - (raw_last + _abs_vel[c] * dt)
+	if jump.length() > thr:
+		_abs_off[c] -= jump - jump.limit_length(thr)
+	else:
+		_abs_vel[c] = _abs_vel[c].lerp((target - raw_last) / dt, 0.5)
+	_abs_off[c] *= exp(-14.0 * dt)
+	var out := target + _abs_off[c]
+	_abs_last[c] = out
+	return out
+
+
+## Turns direction a toward b by share k of the angle, at most max_ang
+## radians, about a steady axis (never through zero).
+static func _turn_toward(a: Vector3, b: Vector3, k: float, max_ang: float) -> Vector3:
+	var ang := a.angle_to(b)
+	if ang < 0.0001:
+		return b
+	var axis := a.cross(b)
+	if axis.length() < 0.0001:
+		axis = a.cross(Vector3.UP if absf(a.y) < 0.9 else Vector3.RIGHT)
+	return a.rotated(axis.normalized(), minf(ang * k, max_ang)).normalized()
 
 
 static func _approach(cur: float, target: float, rate: float, dt: float) -> float:
@@ -251,7 +307,7 @@ func update_pose(dt: float) -> void:
 	# body contact: the torso gives in the direction of the hit
 	var bump_target := Vector3.ZERO
 	if p.bump_t > 0.0:
-		bump_target = inv * p.bump_dir * (p.bump_t / 0.3)
+		bump_target = inv * p.bump_dir * (p.bump_t / 0.3) * (0.7 + p.bump_k)
 	_bump = _bump.lerp(bump_target, 1.0 - exp(-14.0 * dt))
 	_w_plant = _approach(_w_plant, 1.0 if p.plant_t > 0.0 else 0.0, 16.0, dt)
 	var one_hand: bool = st == S_SHOOTING and p.is_one_hand_shot()
@@ -430,6 +486,7 @@ func update_pose(dt: float) -> void:
 		var home_l := Vector3(s * stance, 0.07, 0.04 + _w_def * 0.03 * s)
 		var f := home_l
 		var pole_leg := Vector3(s * 0.15, 0.0, 1.0)
+		var mode := 0
 		if _js_w > 0.01 and _js_on and not js.is_empty():
 			# jumper feet: planted through the dip, the clip's tuck in the air
 			if air:
@@ -441,8 +498,10 @@ func update_pose(dt: float) -> void:
 				# where it landed while the body carries on over it
 				f = _video_foot(i, s, js["ankle_l" if i == 0 else "ankle_r"], xf, to_local, hips[i], max_r)
 		elif _dm_on and _dm_feet and not air:
+			mode = 1
 			f = _dm_foot(i, s, xf, to_local)
 		elif _mo_feet and not air:
+			mode = 2
 			f = _mocap_foot(i, s, mo, xf, to_local, hips[i], max_r, dt)
 			var mk: Vector3 = mo["knee_l" if i == 0 else "knee_r"]
 			var mh: Vector3 = mo["hip_l" if i == 0 else "hip_r"]
@@ -451,6 +510,7 @@ func update_pose(dt: float) -> void:
 			if bend.length() > 0.01:
 				pole_leg = pole_leg.lerp(bend.normalized(), 0.8)
 		elif air:
+			mode = 3
 			# tuck in the air; layups and dunks drive the off knee up
 			if knee_drive and is_equal_approx(s, -shot_hand):
 				f = _foot_last_local[i].lerp(Vector3(s * 0.1, 0.62, 0.3), _w_air * 0.9)
@@ -458,6 +518,7 @@ func update_pose(dt: float) -> void:
 				f = _foot_last_local[i].lerp(Vector3(s * 0.13, 0.2, -0.06), _w_air * 0.7)
 			_foot_swing[i] = -2.0
 		else:
+			mode = 4 if _rhythm else 5
 			var home_w := xf * home_l
 			home_w.y = 0.07
 			if not _feet_ready or _foot_swing[i] == -2.0:
@@ -507,8 +568,50 @@ func update_pose(dt: float) -> void:
 						_foot_swing[i] = -1.0
 						_on_plant(s)
 			f = to_local * fw
+		# a foot handed from one source to another (clip, move, gait, air)
+		# eases over instead of jumping to where the new source has it
+		var mode_changed := mode != _foot_mode[i] and _foot_mode[i] >= 0 and _feet_ready
+		if mode != _foot_mode[i]:
+			if _foot_mode[i] >= 0 and _feet_ready:
+				_foot_blend_from[i] = xf * _foot_last_local[i]
+				_foot_blend_t[i] = 0.0
+			_foot_mode[i] = mode
+		if _foot_blend_t[i] < 1.0:
+			_foot_blend_t[i] = minf(1.0, _foot_blend_t[i] + dt / 0.16)
+			var bk := _foot_blend_t[i]
+			f = to_local * _foot_blend_from[i].lerp(xf * f, bk * bk * (3.0 - 2.0 * bk))
+		var raw_w := xf * f
+		var prev_out := _abs_last[i]
+		var fw_out := _absorb(i, raw_w, dt, 0.035)
+		var planted := _foot_swing[i] == -1.0 and mode != 3
+		if planted:
+			if mode_changed and _foot_was_planted[i] and prev_out != Vector3.INF:
+				# a planted foot handed to another source stays where it is
+				_foot_lock[i] = Vector3(prev_out.x, 0.07, prev_out.z)
+				fw_out = Vector3(prev_out.x, raw_w.y, prev_out.z)
+			elif not _foot_was_planted[i] and (_foot_blend_t[i] < 1.0 or _abs_off[i].length() > 0.002):
+				# a foot coming down while a handover or a jump is still being
+				# eased plants where it actually is
+				_foot_lock[i] = Vector3(fw_out.x, 0.07, fw_out.z)
+			else:
+				fw_out = Vector3(_foot_lock[i].x, raw_w.y, _foot_lock[i].z) if mode != 0 else raw_w
+			# planted feet hold still: nothing left to ease
+			_foot_blend_t[i] = 1.0
+			_abs_off[i] = Vector3.ZERO
+			_abs_last[i] = fw_out
+			_abs_vel[i] = Vector3.ZERO
+		_foot_was_planted[i] = planted
+		f = to_local * fw_out
 		_foot_last_local[i] = f
-		var leg := _ik(hips[i], f, THIGH, SHIN, pole_leg)
+		# knees bend forward of the hips, and turn over a few frames when the
+		# source's bend direction changes, never flipping through the leg
+		pole_leg.z = maxf(pole_leg.z, 0.35)
+		pole_leg = pole_leg.normalized()
+		if not _feet_ready or _leg_pole[i] == Vector3.ZERO:
+			_leg_pole[i] = pole_leg
+		else:
+			_leg_pole[i] = _turn_toward(_leg_pole[i], pole_leg, 1.0 - exp(-14.0 * dt), 9.0 * dt)
+		var leg := _ik(hips[i], f, THIGH, SHIN, _leg_pole[i], _leg_bend[i] if _leg_bend[i] != Vector3.ZERO else Vector3(s * 0.15, 0.0, 1.0))
 		knees[i] = leg[0]
 		ankles[i] = leg[1]
 		ankle_world[i] = xf * ankles[i]
@@ -584,8 +687,14 @@ func update_pose(dt: float) -> void:
 					_contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
 			elif st == S_NORMAL and is_equal_approx(dhand, s):
 				want = 1.0
-				_contact_last[i] = Vector3(ball_l.x, maxf(ball_l.y + BALL_R + 0.02, 0.62), ball_l.z)
-		_contact_w[i] = _approach(_contact_w[i], want, 18.0, dt)
+				_contact_last[i] = Vector3(ball_l.x, ball_l.y + p.dribble_palm_dy + BALL_R / p.size + 0.01, ball_l.z)
+		# letting go of the ball after a push or a hand switch, the arm follows
+		# through and eases off; taking it is quick
+		var om := 22.0 if want > _contact_w[i] else 10.0
+		_contact_v[i] += (om * om * (want - _contact_w[i]) - 2.0 * om * _contact_v[i]) * dt
+		_contact_w[i] = clampf(_contact_w[i] + _contact_v[i] * dt, 0.0, 1.0)
+		if (_contact_w[i] >= 1.0 and _contact_v[i] > 0.0) or (_contact_w[i] <= 0.0 and _contact_v[i] < 0.0):
+			_contact_v[i] = 0.0
 		# a swipe: the hand goes for the ball along the steal path
 		# long arms reach further for the same pose (targets on the ball stay put)
 		free_now = sh[i] + (free_now - sh[i]) * arm_k
@@ -624,9 +733,16 @@ func update_pose(dt: float) -> void:
 			var out := me - (sh[i] + hand) * 0.5
 			if out.length() > 0.01:
 				pole = pole.lerp(out.normalized(), arm_mw)
-		var arm := _ik(sh[i], hand, UPPER_ARM * arm_k, FOREARM * arm_k, pole)
+		# the elbow's bend direction turns over a few frames, never flips
+		if not _feet_ready or _arm_pole[i] == Vector3.ZERO:
+			_arm_pole[i] = pole.normalized()
+		else:
+			_arm_pole[i] = _turn_toward(_arm_pole[i], pole.normalized(), 1.0 - exp(-16.0 * dt), 9.0 * dt)
+		hand = _absorb(2 + i, hand, dt, 0.035)
+		var arm := _ik(sh[i], hand, UPPER_ARM * arm_k, FOREARM * arm_k, _arm_pole[i], _arm_bend[i])
 		elbows[i] = arm[0]
 		hands[i] = arm[1]
+		_arm_bend[i] = arm[0] - (sh[i] + arm[1]) * 0.5
 		hand_prev[i] = hand_world[i] if _feet_ready else xf * hands[i]
 		hand_world[i] = xf * hands[i]
 		hand_vel[i] = (hand_world[i] - hand_prev[i]) / dt
@@ -654,6 +770,43 @@ func update_pose(dt: float) -> void:
 			ankle_world[i] = xf * ankles[i]
 	else:
 		_hang_on = false
+
+	# ---- knocked to the floor by a hit: sat down hard, leaning back on the
+	# hands away from the push, then up again
+	_w_fall = _approach(_w_fall, 1.0 if p.fall_t > 0.3 else 0.0, 10.0 if p.fall_t > 0.3 else 3.5, dt)
+	if _w_fall > 0.005:
+		var fd: Vector3 = to_local.basis * p.fall_dir
+		fd.y = 0.0
+		fd = fd.normalized() if fd.length() > 0.01 else Vector3(0.0, 0.0, -1.0)
+		var fz := -fd                                   # the way he faces sitting there
+		var fb := Basis(Vector3.UP.cross(fz).normalized(), Vector3.UP, fz)
+		var fpel := fb * Vector3(0.0, 0.17, -0.05)
+		var fchest := fpel + fb * Vector3(0.0, 0.42, -0.2)
+		var fneck := fchest + fb * Vector3(0.0, 0.08, -0.02)
+		var fhead := fneck + fb * Vector3(0.0, HEAD_R + 0.04, 0.03)
+		var fw := _w_fall * _w_fall * (3.0 - 2.0 * _w_fall)
+		pelvis = pelvis.lerp(fpel, fw)
+		chest = chest.lerp(fchest, fw)
+		neck = neck.lerp(fneck, fw)
+		head = head.lerp(fhead, fw)
+		for i in 2:
+			var s := -1.0 if i == 0 else 1.0
+			sh[i] = sh[i].lerp(fchest + fb * Vector3(s * 0.19, 0.0, 0.0), fw)
+			hips[i] = hips[i].lerp(fpel + fb * Vector3(s * 0.11, 0.0, 0.0), fw)
+			var fhand := fb * Vector3(s * 0.34, 0.04, -0.44)
+			var arm := _ik(sh[i], hands[i].lerp(fhand, fw), UPPER_ARM * arm_k, FOREARM * arm_k, fb * Vector3(s * 0.4, 0.0, -1.0))
+			elbows[i] = arm[0]
+			hands[i] = arm[1]
+			hand_world[i] = xf * hands[i]
+			var ffoot := fb * Vector3(s * 0.17, 0.07, 0.6)
+			var leg := _ik(hips[i], ankles[i].lerp(ffoot, fw), THIGH, SHIN, Vector3.UP.lerp(fz, 0.3))
+			knees[i] = leg[0]
+			ankles[i] = leg[1]
+			ankle_world[i] = xf * ankles[i]
+			if fw > 0.5:
+				# getting up, the feet start from where they lie
+				_foot_lock[i] = Vector3(ankle_world[i].x, 0.07, ankle_world[i].z)
+				_foot_swing[i] = -1.0
 
 	# ---- place meshes
 	_seg("spine", pelvis, chest, SPINE_R)
@@ -897,7 +1050,8 @@ func _dribble_move(dt: float, st: int, air: bool) -> void:
 			_dm_s = p.dribble_side
 			_dm_u = 0.0
 			# at speed the running feet carry on; near standing the move steps
-			_dm_feet = Vector2(p.vel.x, p.vel.z).length() < 2.6 and DRIBBLE_KEYS[kind].has("step")
+			# (walking, the trailing foot catches up with a recovery step)
+			_dm_feet = Vector2(p.vel.x, p.vel.z).length() < 2.0 and DRIBBLE_KEYS[kind].has("step")
 			_dm_to = [Vector3.INF, Vector3.INF]
 			for i in 2:
 				if _foot_swing[i] != -1.0:
@@ -907,7 +1061,14 @@ func _dribble_move(dt: float, st: int, air: bool) -> void:
 					_foot_swing[i] = -1.0
 		_dm_u = maxf(_dm_u, u)
 	elif _dm_on:
-		_dm_on = false
+		# a foot still taking its step finishes it before the gait takes over
+		var stepping := false
+		if _dm_feet:
+			for i in 2:
+				if _foot_swing[i] >= 0.0 and _foot_swing[i] < 0.99 and _dm_to[i] != Vector3.INF:
+					stepping = true
+		if not stepping:
+			_dm_on = false
 	_dm_w = _approach(_dm_w, 1.0 if _dm_on else 0.0, 9.0, dt)
 
 
@@ -942,6 +1103,8 @@ func _dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vecto
 			var to: Vector3 = st["to"]
 			_dm_from[i] = _foot_lock[i]
 			_dm_to[i] = xf * Vector3(to.x * _dm_s, 0.07, to.z)
+			# the body is carried across by the move: land where it will be
+			_dm_to[i] += Vector3(player.vel.x, 0.0, player.vel.z) * 0.2
 		var k := clampf((_dm_u - float(st["u0"])) / maxf(float(st["u1"]) - float(st["u0"]), 0.01), 0.0, 1.0)
 		var e := k * k * (3.0 - 2.0 * k)
 		var w: Vector3 = _dm_from[i].lerp(_dm_to[i], e)
@@ -949,11 +1112,33 @@ func _dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vecto
 		if k >= 1.0:
 			if _foot_swing[i] != -1.0:
 				_on_plant(s)
-			_foot_lock[i] = _dm_to[i]
-			_foot_swing[i] = -1.0
-		else:
-			_foot_swing[i] = k * 0.99
+				_foot_lock[i] = _dm_to[i]
+				_foot_swing[i] = -1.0
+			return to_local * _foot_lock[i]     # down: it stays where it landed
+		_foot_swing[i] = k * 0.99
 		return to_local * w
+	# the other foot: if the move carried the body away from it, it follows
+	# with a quick recovery step once the move's own step is down
+	if not mine and _dm_u > float(st["u1"]):
+		var home := xf * Vector3(s * 0.17, 0.07, 0.02)
+		if _dm_to[i] == Vector3.INF and Vector2(_foot_lock[i].x - home.x, _foot_lock[i].z - home.z).length() > 0.28:
+			_dm_from[i] = _foot_lock[i]
+			_dm_to[i] = home + Vector3(player.vel.x, 0.0, player.vel.z) * 0.12
+			_dm_rec_u[i] = 0.0
+		if _dm_to[i] != Vector3.INF:
+			_dm_rec_u[i] += frame_dt
+			var k := clampf(_dm_rec_u[i] / 0.24, 0.0, 1.0)
+			var e := k * k * (3.0 - 2.0 * k)
+			var w: Vector3 = _dm_from[i].lerp(_dm_to[i], e)
+			w.y = 0.07 + sin(k * PI) * 0.07
+			if k >= 1.0:
+				if _foot_swing[i] != -1.0:
+					_on_plant(s)
+					_foot_lock[i] = _dm_to[i]
+					_foot_swing[i] = -1.0
+			else:
+				_foot_swing[i] = k * 0.99
+				return to_local * w
 	_foot_swing[i] = -1.0
 	return to_local * _foot_lock[i]
 
