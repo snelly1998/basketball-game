@@ -1178,7 +1178,7 @@ func start_scenario(name: String) -> void:
 		phase_t = 9999.0
 		_sc = {"lineup": true}
 		return
-	if name == "dribble_moves":
+	if name in ["dribble_moves", "walk_dribble", "still_moves", "guarded_moves"]:
 		# the point guard alone at the top, running through the dribble moves
 		_reset_positions(0)
 		var pg = teams[0][0]
@@ -1188,11 +1188,14 @@ func start_scenario(name: String) -> void:
 				p.pos = Vector3(-Court.RIM_X * float(attack_side(0)) * 0.55, 0.0, (k0 - 4.5) * 1.4)
 				p.sync_transform()
 				k0 += 1
-		_sc = {"moves": true, "drv": pg, "t": 0.0, "i": -1,
+		_sc = {"moves": true, "walk": name == "walk_dribble", "still": name != "dribble_moves" and name != "walk_dribble", "drv": pg, "t": 0.0, "i": -1,
 			"spot": Vector3(Court.RIM_X * float(attack_side(0)) - float(attack_side(0)) * 8.5, 0.0, 0.0)}
 		pg.pos = _sc["spot"]
 		pg.sync_transform()
 		_inbound(0, pg.pos)
+		if name == "guarded_moves":
+			# one defender up on him in his stance, sliding with the ball
+			_sc["guard"] = teams[1][0]
 		grace = 99.0
 		return
 	if not name in ["block_layup", "solo_layup", "solo_dunk"]:
@@ -1308,6 +1311,8 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 
 ## dribble_moves: every 2.4 s the point guard is put back at the top and taps
 ## the stick for the next move: crossover, between the legs, hesitation.
+## still_moves: the same moves without walking forward; guarded_moves adds a
+## defender in front of him. walk_dribble: he just walks the ball up slowly.
 func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 	const CYCLE := 2.4
 	const ORDER := ["CROSSOVER", "BETWEEN THE LEGS", "HESITATION"]
@@ -1315,14 +1320,21 @@ func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 	var t0: float = _sc["t"]
 	_sc["t"] += dt
 	var n := int(_sc["t"] / CYCLE)
+	if _sc["walk"]:
+		n = 0     # walk_dribble: one long walk up the floor with the ball, no moves
 	var tc: float = fmod(_sc["t"], CYCLE)
-	if OS.get_environment("MOVES_DEBUG") != "" and ball.holder == pg and pg.rig.leg_world.size() == 8:
-		# closest the ball comes to the dribbler's own legs (centre to leg surface)
+	if OS.get_environment("MOVES_DEBUG") != "" and ball.holder == pg and pg.rig.leg_world.size() == 8 and tc > 0.25:
+		# closest the ball comes to the dribbler's own legs (centre to leg surface),
+		# once he has settled after being put back on his spot
 		var bp: Vector3 = ball.global_position
 		for leg in 2:
 			for k in 3:
 				var c := Geometry3D.get_closest_point_to_segment(bp, pg.rig.leg_world[leg * 4 + k], pg.rig.leg_world[leg * 4 + k + 1])
-				_sc["near"] = minf(_sc.get("near", 9.0), bp.distance_to(c) - 0.042 * pg.size)
+				var dd: float = bp.distance_to(c) - 0.042 * pg.size
+				if dd < 0.12 and dd < _sc.get("near", 9.0) and OS.get_environment("MOVES_DEBUG") == "2":
+					var lg: Array = pg._legs_local()
+					print("  near %.3f leg %d seg %d t=%.2f prog %.2f ball %s legs %s" % [dd, leg, k, tc, pg.dribble_phase, pg.ball_local, lg])
+				_sc["near"] = minf(_sc.get("near", 9.0), dd)
 	if n != _sc["i"]:
 		if _sc["i"] >= 0 and _sc.has("near"):
 			print("move %s: ball centre to leg surface min %.3f m" % [ORDER[_sc["i"] % ORDER.size()], _sc["near"]])
@@ -1333,6 +1345,13 @@ func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 		pg.facing = atan2(float(attack_side(0)), 0.0)
 		pg.sync_transform()
 		pg.rig._feet_ready = false      # feet start under him again
+		if _sc.has("guard"):
+			var gd = _sc["guard"]
+			gd.pos = pg.pos + Vector3(float(attack_side(0)) * 1.4, 0.0, 0.0)
+			gd.vel = Vector3.ZERO
+			gd.facing = atan2(-float(attack_side(0)), 0.0)
+			gd.sync_transform()
+			gd.rig._feet_ready = false
 	for p in players:
 		var q = inputs[p]
 		q.move = Vector2.ZERO
@@ -1347,7 +1366,24 @@ func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 	var ind = inputs[pg]
 	var hoop := hoop_of(0)
 	var to := Vector2(hoop.x - pg.pos.x, hoop.z - pg.pos.z).normalized()
-	ind.move = to * 0.35 if tc > 0.3 else Vector2.ZERO
+	if _sc.has("guard"):
+		# stay between the ball and the rim, a step and a half off
+		var gd = _sc["guard"]
+		if OS.get_environment("MOVES_DEBUG") != "" and tc > 0.25:
+			var hd: float = pg.rig._head.global_position.distance_to(gd.rig._head.global_position)
+			_sc["head_gap"] = minf(_sc.get("head_gap", 9.0), hd)
+			if int(_sc["t"] * 60.0) % 144 == 140:
+				print("closest heads %.2f m, hips %.2f m" % [_sc["head_gap"], flat_dist(pg.pos, gd.pos)])
+		var bx: Vector3 = ball.global_position
+		var want := Vector2(pg.pos.x, bx.z * 0.6 + pg.pos.z * 0.4) + to * 1.4
+		var d := want - Vector2(gd.pos.x, gd.pos.z)
+		inputs[gd].move = d * 3.0 if d.length() < 0.33 else d.normalized()
+	ind.move = to * 0.35 if tc > 0.3 and not _sc["still"] else Vector2.ZERO
+	if _sc["walk"]:
+		ind.move = to * 0.22
+		if OS.get_environment("MOVES_DEBUG") != "" and int(_sc["t"] * 2.0) != int(t0 * 2.0):
+			print("walk %.1fs speed %.2f clips %s pelvis %.2f" % [_sc["t"], Vector2(pg.vel.x, pg.vel.z).length(), pg.rig._mo_wts, pg.rig._mo_w])
+		return
 	var at := 0.8
 	if fmod(t0, CYCLE) < at and tc >= at:
 		var r: Vector3 = pg.right_vec() * pg.dribble_side

@@ -97,6 +97,7 @@ var _mo_lift: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # foot offset from
 var _mo_lift_t: Array[float] = [9.0, 9.0]
 var _mo_contact: Array[float] = [1.0, 1.0]
 var _mo_wait: Array[bool] = [false, false]
+var _ds_w := 0.0     # how far into the wide on-the-spot dribble stance
 var _js_w := 0.0            # jump shot clip weight
 var _js_f := 0.0            # frame in the jump shot clip
 var _js_vy0 := 0.0          # take-off speed of this jump
@@ -318,8 +319,31 @@ func update_pose(dt: float) -> void:
 			sh[i] = pelvis + rot * (sh[i] - piv)
 			hips[i] += off
 
+	# ---- two bodies up against each other: neither leans into the other's
+	# half of the gap, so chests and heads stay apart (separation only keeps
+	# the hips 0.6 m off)
+	var inv0: Transform3D = p.global_transform.scaled_local(Vector3.ONE * p.size).affine_inverse()
+	for o in g.players:
+		if o == p or o.team == p.team:
+			continue
+		var gap: float = Vector2(o.pos.x - p.pos.x, o.pos.z - p.pos.z).length()
+		if gap > 1.4:
+			continue
+		var ol: Vector3 = inv0 * Vector3(o.pos.x, p.global_position.y, o.pos.z)
+		var dir := Vector3(ol.x, 0.0, ol.z).normalized()
+		var lim: float = (gap * 0.5 - 0.15) / p.size
+		var over := 0.0
+		for q in [chest, neck, head, sh[0], sh[1]]:
+			over = maxf(over, (q - pelvis).dot(dir) - lim)
+		if over > 0.0:
+			var back := -dir * over
+			chest += back
+			neck += back
+			head += back
+			sh[0] += back
+			sh[1] += back
 	# ---- legs
-	var stance := 0.12 + maxf(_w_def, _w_screen) * 0.16
+	var stance := 0.12 + maxf(maxf(_w_def, _w_screen) * 0.16, _ds_w * 0.2)
 	var knees: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	var ankles: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	var xf: Transform3D = p.global_transform.scaled_local(Vector3.ONE * p.size)
@@ -451,7 +475,8 @@ func update_pose(dt: float) -> void:
 				if _foot_swing[i] < 0.0:
 					var err := Vector2(_foot_lock[i].x - target_w.x, _foot_lock[i].z - target_w.z).length()
 					var other_down: bool = _foot_swing[1 - i] < 0.0
-					if (err > 0.2 and other_down) or err > 0.36:
+					# settling into the wide dribble stance takes a smaller step
+					if (err > (0.2 if _ds_w < 0.5 else 0.1) and other_down) or err > 0.36:
 						_foot_from[i] = _foot_lock[i]
 						_foot_swing[i] = 0.0
 						_foot_dur[i] = 0.3
@@ -885,6 +910,7 @@ func _dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vecto
 ## shared gait phase. Sets _mo_w, how much of the body should use it.
 func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, defending: bool,
 		air: bool, holder) -> Dictionary:
+	_ds_w = 0.0
 	var lib = MotionLib.get_lib() if use_mocap else null
 	if lib == null or not lib.ok:
 		_mo_w = 0.0
@@ -946,6 +972,10 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 				var b: float = speeds[k + 1]
 				if speed >= a and speed < b:
 					var u := (speed - a) / maxf(b - a, 0.01)
+					if cands[k]["stand"]:
+						# a standing clip and a stepping one don't average: a
+						# mix is neither, so hand over to the steps by a slow walk
+						u = clampf((speed - 0.2) / 0.35, 0.0, 1.0)
 					target[cands[k]["name"]] = 1.0 - u
 					target[cands[k + 1]["name"]] = u
 	var wts := {}
@@ -1014,7 +1044,30 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 			out[j] = piv + rot * (out[j] - piv)
 		for j in ["hip_l", "hip_r"]:
 			out[j] = piv + half_rot * (out[j] - piv)
+	if with_ball and not def_mode:
+		for n in _mo_wts:
+			if lib.entries[n]["stand"]:
+				_ds_w += _mo_wts[n] / tot
+		if _ds_w > 0.001:
+			_dribble_stance(out, _ds_w)
+		_ds_w *= _mo_w
 	return out
+
+
+const UPPER_JOINTS := ["chest", "neck", "head", "shoulder_l", "elbow_l", "hand_l", "shoulder_r", "elbow_r", "hand_r"]
+
+## Dribbling on the spot, real players sit in a wide, low base with the chest
+## over the knees (feet near twice shoulder width in the round 3 gym clips).
+## The standing clip is taller, so sink it and tip it forward; the feet
+## (placed by the game when standing) go wider with _ds_w.
+func _dribble_stance(out: Dictionary, w: float) -> void:
+	var sink := 0.16 * w
+	var piv: Vector3 = out["pelvis"]
+	var rot := Basis(Vector3.RIGHT, 0.26 * w)
+	for j in UPPER_JOINTS:
+		out[j] = piv + rot * (out[j] - piv) + Vector3(0.0, -sink, 0.0)
+	for j in ["pelvis", "hip_l", "hip_r"]:
+		out[j] += Vector3(0.0, -sink, -0.03 * w)
 
 
 ## Where a foot goes when the clips drive the feet: locked to the floor while
@@ -1125,3 +1178,4 @@ func _seg(n: String, a: Vector3, b: Vector3, r: float) -> void:
 func _knob(n: String, p: Vector3, r: float) -> void:
 	var mi: MeshInstance3D = _knobs[n]
 	mi.transform = Transform3D(Basis.from_scale(Vector3.ONE * r), p)
+

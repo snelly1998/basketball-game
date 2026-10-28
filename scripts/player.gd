@@ -1114,6 +1114,12 @@ func _update_ball_local(dt: float) -> void:
 				var a := Vector2(dribble_side * 0.3, fwd)
 				var b := Vector2(-dribble_side * 0.32, back_z)
 				var q := a.lerp(m, prog / 0.42) if prog < 0.42 else m.lerp(b, (prog - 0.42) / 0.58)
+				if cross_style == "BETWEEN THE LEGS" and prog >= 0.42:
+					# off the floor it's out the back first, behind the hips, so
+					# it never rises up between the thighs
+					var u := (prog - 0.42) / 0.58
+					var hz := minf(lg[0].z, lg[4].z) - 0.14
+					q.y = lerpf(m.y, minf(back_z, hz), 1.0 - pow(1.0 - minf(u * 1.6, 1.0), 3.0))
 				lateral = q.x
 				fwd = q.y
 				y = dribble_height(prog, top)

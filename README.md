@@ -34,7 +34,7 @@ More options after `--`: `--seed=N` replays the same game (run with
 `--camera=drive` picks the camera, `--clean` hides the help text, and
 `--home=TMMLL` / `--away=...` sets the body types (T Tim, M Malcolm,
 L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`, `dribble_moves`,
-`solo_dunk` or `lineup` runs a set play, and
+`still_moves`, `guarded_moves`, `walk_dribble`, `solo_dunk` or `lineup` runs a set play, and
 `--zoom=F` tightens the camera.
 
 ## Controls
@@ -197,8 +197,14 @@ for the clips and the credit CMU asks for).
   shift, sink, lean and one step, timed from real players) layered on the
   dribbling motion capture. The ball takes one bounce from hand to hand
   through a spot clear of the legs, and is pushed out of any leg it would
-  touch. `--scenario=dribble_moves` runs through them on loop
-  (`MOVES_DEBUG=1` prints how close the ball came to the legs).
+  touch. `--scenario=dribble_moves` runs through them on loop while walking,
+  `still_moves` on the spot and `guarded_moves` with a defender up on him
+  (`MOVES_DEBUG=1` prints how close the ball came to the legs, and how close
+  the two heads came).
+- Dribbling on the spot sinks into a wide, low base (feet about twice
+  shoulder width, as in the round 3 gym footage). Opponents up against each
+  other never lean into the other's half of the gap, so chests and heads
+  stay apart.
 - The clips are baked into `assets/mocap/motion_lib.bin` so the game starts
   quickly. After changing clips or `SPECS`, re-bake with
   `godot --headless --path . -s tests/bake_motion_lib.gd`. When you export

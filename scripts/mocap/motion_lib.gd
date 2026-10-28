@@ -54,7 +54,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 7
+const VERSION := 8
 
 
 ## The shared library: read from the baked file when it matches these specs,
@@ -205,7 +205,9 @@ func _make_entry(nm: String, c, set_name: String, t0: float, t1: float, min_len:
 			face += Vector3.UP.cross(Vector3(across.x, 0.0, across.z)).normalized()
 		face = face.normalized()
 		var hd := face
-		if vel.length() > 0.6 and not opts.get("face", false):
+		# a standing clip still shuffles about: keep it on the way the hips
+		# face, or a sidestep turns its forward lean into a sideways one
+		if vel.length() > 0.6 and not opts.get("face", false) and not nm.ends_with("stand"):
 			hd = vel.normalized()
 		heading.append(hd)
 	# body-frame poses
