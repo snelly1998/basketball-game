@@ -14,6 +14,14 @@ are no art assets to import.
 2. Open Godot, click **Import**, and pick `project.godot` in this folder.
 3. Press **F5** (or the Play button).
 
+Before tip-off you pick your five from three body types, any mix:
+**Lumbering Larry** (tall, long arms, slow), **Middling Malcolm** (all-round)
+and **Tiny Tim** (small and fast). Up/down picks a spot, left/right changes
+who plays it, Enter or A starts. The body really changes: height, arm
+length (so contests, blocks, steals and rebounds reach further), speed,
+acceleration, and how much room a player takes in a crowd. The CPU picks a
+mix too, smallest at the point and biggest inside.
+
 To watch the CPU play both sides (your player's meter still shows), run from a
 terminal:
 
@@ -24,7 +32,9 @@ godot --path . -- --autoplay
 More options after `--`: `--seed=N` replays the same game (run with
 `--fixed-fps 60`), `--skip=S` jumps S seconds into it, `--camera=close` or
 `--camera=drive` picks the camera, `--clean` hides the help text, and
-`--scenario=block_layup`, `solo_layup` or `solo_dunk` runs a set play, and
+`--home=TMMLL` / `--away=...` sets the body types (T Tim, M Malcolm,
+L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`,
+`solo_dunk` or `lineup` runs a set play, and
 `--zoom=F` tightens the camera.
 
 ## Controls

@@ -5,6 +5,8 @@ extends Node3D
 const Game = preload("res://scripts/game.gd")
 const Hud = preload("res://scripts/hud.gd")
 const Court = preload("res://scripts/court.gd")
+const TeamMenu = preload("res://scripts/team_menu.gd")
+const Player = preload("res://scripts/player.gd")
 
 const SIM_HZ := 60.0
 
@@ -44,9 +46,49 @@ func _ready() -> void:
 	add_child(cam)
 	cam.current = true
 
+	# body types: --home=LMMTL / --away=... (L Larry, M Malcolm, T Tim); a
+	# human game without them starts on the team picker
+	var home := _parse_team(args, "--home=")
+	var away := _parse_team(args, "--away=")
+	if home.is_empty() and not args.has("--autoplay"):
+		var layer := CanvasLayer.new()
+		add_child(layer)
+		var menu := TeamMenu.new()
+		layer.add_child(menu)
+		menu.done.connect(func(picks): _start(args, picks, away))
+		return
+	_start(args, home, away)
+
+
+static func _parse_team(args: PackedStringArray, key: String) -> Array:
+	var names := {"L": "larry", "M": "malcolm", "T": "tim"}
+	for a in args:
+		if a.begins_with(key):
+			var out := []
+			for c in a.substr(key.length()).to_upper():
+				if names.has(c):
+					out.append(names[c])
+			if out.size() == 5:
+				return out
+	return []
+
+
+## The CPU's five: a random mix, the small ones bringing it up, the big ones inside.
+static func _cpu_team() -> Array:
+	var out := []
+	for i in 5:
+		out.append(["tim", "malcolm", "malcolm", "larry"][randi() % 4])
+	var rank := {"tim": 0, "malcolm": 1, "larry": 2}
+	out.sort_custom(func(a, b): return rank[a] < rank[b])
+	return out
+
+
+func _start(args: PackedStringArray, home: Array, away: Array) -> void:
+	if not home.is_empty() and away.is_empty():
+		away = _cpu_team()
 	game = Game.new()
 	add_child(game)
-	game.setup(cam, args.has("--autoplay"))
+	game.setup(cam, args.has("--autoplay"), [home, away])
 
 	# floor ring under the player you control
 	var torus := TorusMesh.new()
@@ -142,6 +184,8 @@ func _skip_ahead() -> void:
 
 
 func _process(delta: float) -> void:
+	if game == null:
+		return          # still picking teams
 	if _skip > 0.0:
 		_skip_ahead()
 	var pause_down := Input.is_physical_key_pressed(KEY_P) or Input.is_physical_key_pressed(KEY_ESCAPE)

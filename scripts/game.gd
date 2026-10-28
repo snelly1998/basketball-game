@@ -63,7 +63,8 @@ var coaching := [
 ]
 
 
-func setup(cam: Camera3D, p_autoplay := false) -> void:
+## bodies: [home, away], each five body type names (empty = all Malcolms).
+func setup(cam: Camera3D, p_autoplay := false, bodies := [[], []]) -> void:
 	camera = cam
 	autoplay = p_autoplay
 	court = Court.new()
@@ -83,6 +84,8 @@ func setup(cam: Camera3D, p_autoplay := false) -> void:
 			p.number = NUMBERS[t][i]
 			p.skill_sigma = SIGMA[i]
 			p.is_shooter = SHOOTERS[i]
+			if bodies[t].size() == 5:
+				p.set_body(bodies[t][i])
 			players.append(p)
 			teams[t].append(p)
 	user_player = teams[human_team][0]
@@ -206,12 +209,16 @@ func _separate_pass(first: bool) -> void:
 			var dx: float = b.pos.x - a.pos.x
 			var dz: float = b.pos.z - a.pos.z
 			var l := sqrt(dx * dx + dz * dz)
-			if l < 0.62 and l > 0.0001:
+			var md: float = 0.31 * (a.size + b.size)      # bigger bodies take up more floor
+			if l < md and l > 0.0001:
 				var nrm := Vector3(dx / l, 0.0, dz / l)     # from a to b
 				var opp: bool = a.team != b.team
+				# the heavier body gives less ground
+				var ma: float = pow(a.size, 3.0)
+				var mb: float = pow(b.size, 3.0)
+				var wa := mb / (ma + mb)
+				var wb := ma / (ma + mb)
 				# a set screen doesn't give ground, and defenders who run into it get hung up
-				var wa := 0.5
-				var wb := 0.5
 				if a.screen_set and opp:
 					wa = 0.0
 					wb = 1.0
@@ -232,7 +239,7 @@ func _separate_pass(first: bool) -> void:
 						wb = 1.0 - wa
 				if opp and first:
 					_contact(a, b, nrm)
-				var push := 0.62 - l
+				var push := md - l
 				a.pos.x -= dx / l * push * wa
 				a.pos.z -= dz / l * push * wa
 				b.pos.x += dx / l * push * wb
@@ -431,7 +438,7 @@ func _check_catches() -> void:
 		if p.catch_cd > 0.0 or p.state == Player.State.SHOOTING:
 			continue
 		var dxz := flat_dist(ball.position, p.pos)
-		var reach: float = 2.3 + p.jump_y + (0.25 if p.state == Player.State.CONTEST else 0.0)
+		var reach: float = 2.3 * p.size * lerpf(1.0, p.rig.arm_k, 0.4) + p.jump_y + (0.25 if p.state == Player.State.CONTEST else 0.0)
 		var grab_r: float = 0.9 if p.alley_t > 0.0 else 0.65
 		if dxz > grab_r or ball.position.y > reach:
 			continue
@@ -1155,6 +1162,22 @@ func try_steal(p) -> void:
 ## into a rim protector waiting at the restricted area.
 func start_scenario(name: String) -> void:
 	scenario = name
+	if name == "lineup":
+		# the home five side by side at centre court, for comparing body types
+		_reset_positions(0)
+		for p in teams[1]:
+			p.pos = Vector3(-11.0, 0.0, (p.idx - 2) * 1.5)
+			p.sync_transform()
+		for p in teams[0]:
+			p.pos = Vector3((p.idx - 2) * 1.1, 0.0, 0.0)
+		_inbound(0, teams[0][2].pos)
+		for p in teams[0]:
+			p.facing = 0.0
+			p.sync_transform()
+		phase = "dead"
+		phase_t = 9999.0
+		_sc = {"lineup": true}
+		return
 	if not name in ["block_layup", "solo_layup", "solo_dunk"]:
 		return
 	var s := float(attack_side(0))
@@ -1199,6 +1222,14 @@ func start_scenario(name: String) -> void:
 
 func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 	if _sc.is_empty():
+		return
+	if _sc.has("lineup"):
+		for p in players:
+			inputs[p].move = Vector2.ZERO
+			inputs[p].sprint = false
+			inputs[p].jump_pressed = false
+			inputs[p].steal_pressed = false
+			inputs[p].hands_up = p.team == 0
 		return
 	_sc["t"] += dt
 	var drv = _sc["drv"]

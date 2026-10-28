@@ -147,6 +147,16 @@ var _catch_local := Vector3.ZERO
 var _catch_t := 1.0
 
 var steal_cd := 0.0
+## Body types you pick from before the game. size scales the whole body
+## (height, legs, reach), arm on top of that, speed and burst the legs.
+const BODIES := {
+	"larry": {"name": "Lumbering Larry", "size": 1.12, "arm": 1.16, "speed": 0.86, "burst": 0.78,
+		"blurb": "Tall, long arms, slow"},
+	"malcolm": {"name": "Middling Malcolm", "size": 1.0, "arm": 1.0, "speed": 1.0, "burst": 1.0,
+		"blurb": "All-round"},
+	"tim": {"name": "Tiny Tim", "size": 0.86, "arm": 0.97, "speed": 1.12, "burst": 1.25,
+		"blurb": "Small and fast"},
+}
 const STEAL_AIM_ERR := 0.13       # metres: how far off a swipe's aim typically is
 var catch_cd := 0.0
 var stumble_t := 0.0
@@ -157,6 +167,10 @@ var steal_hit := false            # the swipe has touched the ball
 var _prev_shoot := false
 
 var rig
+var body := "malcolm"
+var size := 1.0             # body scale against the standard figure
+var speed_k := 1.0
+var burst_k := 1.0
 
 
 func setup(p_team: int, p_idx: int, p_game, color: Color) -> void:
@@ -206,7 +220,7 @@ func steal_reach_point() -> Vector3:
 ## Drive straight into someone and there's nowhere left to put it.
 func _keep_ball_clear(target: Vector3) -> Vector3:
 	const REACH := 0.62          # furthest the dribble can be from the hips
-	var inv := global_transform.affine_inverse()
+	var inv := global_transform.scaled_local(Vector3.ONE * size).affine_inverse()
 	var t := target
 	for d in game.teams[1 - team]:
 		var dl: Vector3 = inv * d.global_position
@@ -238,7 +252,7 @@ func on_ground() -> bool:
 
 
 func held_ball_world() -> Vector3:
-	return global_transform * ball_local
+	return global_transform * (ball_local * size)
 
 
 func shot_params() -> Dictionary:
@@ -250,7 +264,21 @@ func is_one_hand_shot() -> bool:
 
 
 func is_big() -> bool:
-	return idx >= 3
+	return body == "larry" or (body == "malcolm" and idx >= 3)
+
+
+## Pick the body type: Lumbering Larry, Middling Malcolm or Tiny Tim.
+func set_body(b: String) -> void:
+	if not BODIES.has(b):
+		b = "malcolm"
+	body = b
+	var d: Dictionary = BODIES[b]
+	size = d["size"]
+	speed_k = d["speed"]
+	burst_k = d["burst"]
+	if rig != null:
+		rig.arm_k = d["arm"]
+		rig.scale = Vector3.ONE * size
 
 
 func hoop_dir() -> Vector3:
@@ -272,7 +300,7 @@ func dribble_hand() -> float:
 
 
 func on_catch(world_pos: Vector3) -> void:
-	_catch_local = to_local(world_pos)
+	_catch_local = to_local(world_pos) / size
 	_catch_t = 0.0
 	dribble_phase = 0.0
 	crossing = false
@@ -406,7 +434,7 @@ func sim(dt: float, inp) -> void:
 			_read_dribble_moves(inp, move3)
 
 	# movement
-	var speed := SPRINT_SPEED if inp.sprint else RUN_SPEED
+	var speed := (SPRINT_SPEED if inp.sprint else RUN_SPEED) * speed_k
 	if has_ball():
 		speed *= 0.92
 	if protecting:
@@ -438,11 +466,11 @@ func sim(dt: float, inp) -> void:
 			target *= 0.25       # freeze: sell it
 			accel = 16.0
 		else:
-			target = (move3 if move3.length() > 0.2 else forward_vec()) * SPRINT_SPEED * 1.12
+			target = (move3 if move3.length() > 0.2 else forward_vec()) * SPRINT_SPEED * 1.12 * speed_k
 			accel = 30.0         # then explode
 		free_run = false
 	elif move_kind == "SPIN":
-		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9
+		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9 * speed_k
 		accel = 14.0
 		free_run = false
 	elif move_kind == "POST SPIN":
@@ -539,7 +567,7 @@ func _locomote(target: Vector3, dt: float, defending: bool) -> void:
 	var want_spd := want * lerpf(1.0, 0.6, clampf(absf(ang) / (PI * 0.6), 0.0, 1.0))
 	var a := brake
 	if want_spd > spd:
-		a = ACCEL_JOG if spd < RUN_SPEED * 0.9 else ACCEL_SPRINT
+		a = (ACCEL_JOG if spd < RUN_SPEED * speed_k * 0.9 else ACCEL_SPRINT) * burst_k
 		if defending:
 			a *= 1.2
 	spd = move_toward(spd, want_spd, a * dt)
@@ -954,7 +982,7 @@ func _update_ball_local(dt: float) -> void:
 			# in the air the hand takes the ball to the front of the rim
 			var hoop: Vector3 = game.hoop_of(team)
 			var lip: Vector3 = hoop - hoop_dir() * 0.1 + Vector3(0.0, 0.16, 0.0)
-			var lip_l: Vector3 = global_transform.affine_inverse() * lip
+			var lip_l: Vector3 = global_transform.scaled_local(Vector3.ONE * size).affine_inverse() * lip
 			if lip_l.distance_to(target_pt) < 1.1:
 				target_pt = target_pt.lerp(lip_l, clampf(jump_y / 0.6, 0.0, 1.0))
 		if shot_type == "ALLEY-OOP":

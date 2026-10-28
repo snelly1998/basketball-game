@@ -81,6 +81,7 @@ var _gphase := 0.0          # running cycle: 1.0 = two steps
 var _hand_free: Array[Vector3] = [Vector3(-0.25, 0.9, 0.0), Vector3(0.25, 0.9, 0.0)]
 var _contact_w: Array[float] = [0.0, 0.0]
 var _contact_last: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var arm_k := 1.0           # arm length against the standard body (Lumbering Larry's are long)
 var gait_hz := 1.4          # running cycles (two steps) a second, for the dribble rhythm
 
 ## Motion capture layer
@@ -175,7 +176,8 @@ func update_pose(dt: float) -> void:
 		return
 	var p = player
 	var g = p.game
-	var inv: Basis = p.global_transform.basis.inverse()
+	# the rig works in a standard-size body; the node is scaled to the player's size
+	var inv: Basis = p.global_transform.basis.scaled(Vector3.ONE * p.size).inverse()
 	var v_local: Vector3 = inv * p.vel
 	var speed := Vector2(v_local.x, v_local.z).length()
 	var air: bool = p.jump_y > 0.02
@@ -297,7 +299,7 @@ func update_pose(dt: float) -> void:
 	var stance := 0.12 + maxf(_w_def, _w_screen) * 0.16
 	var knees: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	var ankles: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
-	var xf: Transform3D = p.global_transform
+	var xf: Transform3D = p.global_transform.scaled_local(Vector3.ONE * p.size)
 	var to_local := xf.affine_inverse()
 	var vel_w := Vector3(p.vel.x, 0.0, p.vel.z)
 	var spd_w := vel_w.length()
@@ -524,6 +526,8 @@ func update_pose(dt: float) -> void:
 				_contact_last[i] = Vector3(ball_l.x, maxf(ball_l.y + BALL_R + 0.02, 0.62), ball_l.z)
 		_contact_w[i] = _approach(_contact_w[i], want, 18.0, dt)
 		# a swipe: the hand goes for the ball along the steal path
+		# long arms reach further for the same pose (targets on the ball stay put)
+		free_now = sh[i] + (free_now - sh[i]) * arm_k
 		if st == S_STEAL and is_equal_approx(s, p.steal_hand):
 			free_now = free_now.lerp(to_local * p.steal_reach_point(), _w_reach)
 		# a block or contest in the air: the hand goes at the ball
@@ -538,11 +542,11 @@ func update_pose(dt: float) -> void:
 			var out := me - (sh[i] + hand) * 0.5
 			if out.length() > 0.01:
 				pole = pole.lerp(out.normalized(), arm_mw)
-		var arm := _ik(sh[i], hand, UPPER_ARM, FOREARM, pole)
+		var arm := _ik(sh[i], hand, UPPER_ARM * arm_k, FOREARM * arm_k, pole)
 		elbows[i] = arm[0]
 		hands[i] = arm[1]
-		hand_prev[i] = hand_world[i] if _feet_ready else p.global_transform * hands[i]
-		hand_world[i] = p.global_transform * hands[i]
+		hand_prev[i] = hand_world[i] if _feet_ready else xf * hands[i]
+		hand_world[i] = xf * hands[i]
 		hand_vel[i] = (hand_world[i] - hand_prev[i]) / dt
 	_feet_ready = true
 
@@ -558,7 +562,7 @@ func update_pose(dt: float) -> void:
 		for i in 2:
 			sh[i] = sh[i].lerp(hp["sh"][i], hw)
 			hips[i] = hips[i].lerp(hp["hips"][i], hw)
-			var arm := _ik(sh[i], hands[i].lerp(hp["hands"][i], hw), UPPER_ARM, FOREARM, Vector3(0.0, 0.0, -1.0))
+			var arm := _ik(sh[i], hands[i].lerp(hp["hands"][i], hw), UPPER_ARM * arm_k, FOREARM * arm_k, Vector3(0.0, 0.0, -1.0))
 			elbows[i] = arm[0]
 			hands[i] = arm[1]
 			hand_world[i] = xf * hands[i]
@@ -666,12 +670,12 @@ func _ball_track(s: float, shoulder: Vector3, to_local: Transform3D) -> Dictiona
 		return none
 	var at: Vector3 = to_local * (b.position + b.vel * 0.06)
 	var d := at.distance_to(shoulder)
-	if d > ARM_REACH + 0.45:
+	if d > ARM_REACH * arm_k + 0.45:
 		return none
 	# the nearer hand goes; the other stays up
 	if (at.x >= 0.0) != (s > 0.0) and absf(at.x) > 0.08:
 		return none
-	return {"w": clampf(1.4 - d / (ARM_REACH + 0.45), 0.0, 1.0), "pos": at}
+	return {"w": clampf(1.4 - d / (ARM_REACH * arm_k + 0.45), 0.0, 1.0), "pos": at}
 const LEG_JOINTS := ["knee_l", "ankle_l", "toe_l", "knee_r", "ankle_r", "toe_r"]
 const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER",
 	"POST FADE", "POST HOP"]
