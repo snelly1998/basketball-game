@@ -21,8 +21,10 @@ var _shot_path := ""
 var _shot_frame := -1
 var _shot_meter := false
 
-enum CamMode { BROADCAST, DRIVE, CLOSE, FOLLOW }
-const CAM_NAMES := ["BROADCAST", "DRIVE", "CLOSE", "FOLLOW"]
+enum CamMode { BROADCAST, DRIVE, CLOSE, FOLLOW, FIXED }
+const CAM_NAMES := ["BROADCAST", "DRIVE", "CLOSE", "FOLLOW", "FIXED"]
+var fixed_at := Vector3.ZERO
+var fixed_look := Vector3.ZERO
 var follow_off := Vector3(0.0, 1.4, 6.5)   # --camera=follow: fixed offset from the player being shown
 var cam_mode: int = CamMode.BROADCAST
 var _prev_cam_key := false
@@ -32,6 +34,15 @@ var showcase := false       # demo recording: CPU vs CPU, the camera alternates
 var _showcase_t := 0.0
 var _skip := 0.0
 const SHOWCASE_CUT := 15.0
+# --slowmo=F@A-B: slow motion by F between match times A and B (s). The match
+# still steps at 60 Hz exactly as at full speed, so a replay is the same play;
+# the frames in between are drawn by blending every body part between steps.
+var slow_f := 1.0
+var slow_a := INF
+var slow_b := INF
+var _slow_c := 0
+var _snap_prev := {}
+var _snap_next := {}
 
 
 func _ready() -> void:
@@ -118,6 +129,13 @@ func _start(args: PackedStringArray, home: Array, away: Array) -> void:
 			cam_mode = CamMode.DRIVE
 		if a == "--camera=close":
 			cam_mode = CamMode.CLOSE
+		if a.begins_with("--camera=fixed:"):
+			# recordings: a still camera, --camera=fixed:x,y,z,lookx,looky,lookz
+			var fv: PackedFloat64Array = a.get_slice(":", 1).split_floats(",")
+			if fv.size() == 6:
+				cam_mode = CamMode.FIXED
+				fixed_at = Vector3(fv[0], fv[1], fv[2])
+				fixed_look = Vector3(fv[3], fv[4], fv[5])
 		if a.begins_with("--camera=follow"):
 			cam_mode = CamMode.FOLLOW      # recordings: one player, up close
 			if a.contains(":"):
@@ -137,6 +155,16 @@ func _start(args: PackedStringArray, home: Array, away: Array) -> void:
 			game.start_scenario(a.substr(11))
 		if a.begins_with("--skip="):
 			_skip = float(a.substr(7))
+		if a.begins_with("--slowmo="):
+			var sm := a.substr(9)
+			slow_f = float(sm.get_slice("@", 0))
+			if sm.contains("@"):
+				var r := sm.get_slice("@", 1).split_floats("-")
+				slow_a = r[0]
+				slow_b = r[1]
+			else:
+				slow_a = 0.0
+				slow_b = INF
 		if a.begins_with("--screenshot="):
 			var parts: PackedStringArray = a.substr(13).split(":")
 			_shot_path = parts[0]
@@ -216,13 +244,18 @@ func _process(delta: float) -> void:
 		var want: int = (int(_showcase_t / SHOWCASE_CUT) + CamMode.CLOSE) % 3
 		if want != cam_mode:
 			cam_mode = want
-	if not paused:
+	var slow: bool = slow_f < 0.999 and game.sim_time >= slow_a and game.sim_time < slow_b
+	if not paused and (slow or _slow_c != 0):
+		_slow_step(delta)
+		delta *= slow_f
+	elif not paused:
 		var dt := minf(delta, 0.05)
 		var steps := maxi(1, int(ceil(dt * SIM_HZ)))
 		for i in steps:
 			game.tick(dt / steps)
 		for p in game.players:
 			p.rig.update_pose(dt)
+	game.court.time_mult = slow_f if slow else 1.0
 	_update_camera(delta)
 
 	var up = game.user_player
@@ -241,6 +274,50 @@ func _process(delta: float) -> void:
 			get_tree().quit()
 
 
+## One frame of slow motion: every n-th frame the match takes its normal
+## 1/60 s step (from the true positions); the frames between show every body
+## part blended from the last step to the next.
+func _slow_step(delta: float) -> void:
+	var n := maxi(1, int(round(1.0 / slow_f)))
+	if _slow_c == 0:
+		_apply_snap(_snap_next)     # back to the true state before stepping
+		_snap_prev = _take_snap()
+		game.tick(1.0 / SIM_HZ)
+		for p in game.players:
+			p.rig.update_pose(1.0 / SIM_HZ)
+		_snap_next = _take_snap()
+	_slow_c = (_slow_c + 1) % n
+	var k := 1.0 if _slow_c == 0 else float(_slow_c) / n
+	for node in _snap_next:
+		if _snap_prev.has(node) and is_instance_valid(node):
+			var a: Transform3D = _snap_prev[node]
+			var b: Transform3D = _snap_next[node]
+			# a 60th of a second turns a limb only a little, so blending the axes
+			# is close to a true rotation and keeps each bone's stretch
+			var bb := Basis(a.basis.x.lerp(b.basis.x, k), a.basis.y.lerp(b.basis.y, k), a.basis.z.lerp(b.basis.z, k))
+			node.transform = Transform3D(bb, a.origin.lerp(b.origin, k))
+
+
+func _take_snap() -> Dictionary:
+	var d := {}
+	var stack: Array = [game.ball]
+	for p in game.players:
+		stack.append(p)
+	while not stack.is_empty():
+		var n = stack.pop_back()
+		if n is Node3D:
+			d[n] = n.transform
+		for c in n.get_children():
+			stack.append(c)
+	return d
+
+
+func _apply_snap(d: Dictionary) -> void:
+	for node in d:
+		if is_instance_valid(node):
+			node.transform = d[node]
+
+
 func _update_camera(delta: float) -> void:
 	var target: Vector3 = game.ball.position
 	_focus = _focus.lerp(target, 1.0 - exp(-3.0 * delta))
@@ -257,6 +334,9 @@ func _update_camera(delta: float) -> void:
 		# when the drive camera swings ends, go wide so it arcs around instead of
 		# passing through the players
 		desired.z += (1.0 - absf(_drive_dir)) * 14.0
+	elif cam_mode == CamMode.FIXED:
+		desired = fixed_at
+		look = fixed_look
 	elif cam_mode == CamMode.FOLLOW:
 		var who = game.user_player if game.user_player != null else game.ball.holder
 		var at: Vector3 = who.pos if who != null else _focus

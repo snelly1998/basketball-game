@@ -610,7 +610,12 @@ func update_pose(dt: float) -> void:
 			var rr := ARM_REACH * arm_k
 			if dd > rr:
 				tgt = sh[i] + (tgt - sh[i]) * (rr * 1.01 / dd)
-			free_now = free_now.lerp(tgt, _catch_w)
+			# a ball coming from behind: the hands wait at the side, not flung
+			# back while running, and only go back for it in the last moment
+			var behind := clampf((sh[i].z - ct.z) / 0.6, 0.0, 1.0)
+			var far := smoothstep(0.5, 1.4, ct.distance_to(sh[i]))
+			tgt.z = maxf(tgt.z, sh[i].z - 0.25 - 0.6 * (1.0 - far))
+			free_now = free_now.lerp(tgt, _catch_w * (1.0 - behind * far * 0.8))
 		var hand := free_now.lerp(_contact_last[i], _contact_w[i])
 		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.2, -0.3, -1.0), _w_gait * (1.0 - _w_def))
 		pole = pole.lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(_w_up, maxf(_w_shoot, _w_follow)))
@@ -854,7 +859,7 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 		pose = MotionLib.mirror_pose(pose)
 		clip_ball.x = -clip_ball.x
 	video_ball = Vector3.INF
-	if _js_name != "jumper" and _js_on and clip_ball != Vector3.INF:
+	if _js_name != "jumper" and _js_on and clip_ball.is_finite():
 		# the real ball from the motion capture, where the player's hands had it
 		video_ball = clip_ball
 	elif _js_name != "jumper" and _js_on:

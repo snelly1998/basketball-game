@@ -1062,7 +1062,7 @@ func _update_ball_local(dt: float) -> void:
 			pocket = Vector3(0.35 * shot_hand, 1.3, 0.1)
 		var a := _gather_from.lerp(pocket, clampf(k * 2.0, 0.0, 1.0))
 		var target_pt := a.lerp(_set_point(), clampf(k * 2.0 - 1.0, 0.0, 1.0))
-		if rig != null and rig.video_ball != Vector3.INF:
+		if rig != null and rig.video_ball.is_finite():
 			target_pt = target_pt.lerp(rig.video_ball, rig._js_w)    # the real player's hands
 		if shot_type in DUNKS and jump_y > 0.05:
 			# in the air the hand takes the ball to the front of the rim
@@ -1079,6 +1079,10 @@ func _update_ball_local(dt: float) -> void:
 	if state == State.PASSING:
 		return
 
+	if game.inbounder == self:
+		# throwing it in: no dribble, the ball held in both hands at the chest
+		ball_local = ball_local.lerp(Vector3(0.0, 1.2, 0.32), 1.0 - exp(-14.0 * dt))
+		return
 	var spd := Vector2(vel.x, vel.z).length()
 	var freq := 1.7 + spd * 0.05    # a control dribble standing: under two bounces a second
 	# on the move, one bounce every two steps, landing with the ball-side foot
@@ -1112,6 +1116,8 @@ func _update_ball_local(dt: float) -> void:
 		if not crossing and absf(_sync_left) > 0.001:
 			var nudge := _sync_left * minf(1.0, dt * 4.0)
 			dribble_phase = maxf(0.0, dribble_phase + nudge)
+	if prev < 0.42 and dribble_phase >= 0.42 and game.sfx != null:
+		game.sfx.bounce(0.35)
 	if dribble_phase >= 1.0:
 		dribble_phase -= 1.0
 		if crossing:

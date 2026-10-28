@@ -34,7 +34,7 @@ const SPECS := [
 	["free_walk", "08_01", "free", 0.1, -1.0, 0.8, {}],
 	["free_jog", "35_17|35_22|16_35", "free", 0.1, -1.0, 0.6, {}],
 	["free_run", "09_01|09_02|09_03", "free", 0.05, -1.0, 0.55, {}],
-	["free_sprint", "102_06|102_05|102_07", "free", 0.05, -1.0, 0.45, {}],
+	["free_sprint", "102_05", "free", 0.05, -1.0, 0.45, {}],
 	# defence (CMU 102_22-28 are a basketball player's defensive moves)
 	["def_stand", "102_24@1.85-2.75|102_25@2.0-2.6", "def", 0.0, -1.0, 0.3, {"face": true}],
 	["def_slide", "102_28@2.7-3.8|102_28@1.4-2.3|102_27@0.3-1.35", "def", 0.0, -1.0, 0.35, {"face": true}],
@@ -60,7 +60,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 9
+const VERSION := 10
 
 
 ## The shared library: read from the baked file when it matches these specs,
@@ -135,6 +135,8 @@ func _build() -> void:
 				e = cand
 		if e.is_empty():
 			continue
+		if sp[2] == "free" and not e["stand"] and e["cycles"] > 0:
+			_sym_arms(e)
 		var m := _mirror(e)
 		entries[e["name"]] = e
 		entries[m["name"]] = m
@@ -397,6 +399,36 @@ func _load_video_move(nm: String) -> Dictionary:
 
 
 ## A pose with left and right swapped (a left-handed shot from a right-handed clip).
+## Running arms swing in turn, each the mirror of the other half a stride
+## later. Some captures hold one arm still or carry it behind the back, so
+## the arm that swings more drives both.
+func _sym_arms(e: Dictionary) -> void:
+	var poses: Array = e["poses"]
+	var n := poses.size()
+	var half := int(round(float(n) / (2.0 * e["cycles"])))
+	var rng := [0.0, 0.0]
+	for h in 2:
+		var sd := "l" if h == 0 else "r"
+		var lo := 9.0
+		var hi := -9.0
+		for d in poses:
+			var b: float = (d["hand_" + sd] - d["shoulder_" + sd]).z
+			lo = minf(lo, b)
+			hi = maxf(hi, b)
+		rng[h] = hi - lo
+	var src := "l" if rng[0] >= rng[1] else "r"
+	var dst := "r" if src == "l" else "l"
+	var out: Array = []
+	for i in n:
+		var d: Dictionary = poses[i].duplicate()
+		var j: Dictionary = poses[(i + half) % n]
+		for part in ["elbow_", "hand_"]:
+			var off: Vector3 = j[part + src] - j["shoulder_" + src]
+			d[part + dst] = d["shoulder_" + dst] + Vector3(-off.x, off.y, off.z)
+		out.append(d)
+	e["poses"] = out
+
+
 static func mirror_pose(d: Dictionary) -> Dictionary:
 	var o := {}
 	for j in JOINTS:

@@ -41,6 +41,11 @@ static func flat_dist(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.z - b.z).length()
 
 
+## Under or behind the backboard, where a shot would go up into the glass.
+static func behind_board(pos: Vector3, side: float) -> bool:
+	return pos.x * side > Court.BOARD_X - 0.25 and absf(pos.z) < Court.BOARD_HALF_W + 0.25
+
+
 static func flat(v: Vector3) -> Vector3:
 	return Vector3(v.x, 0.0, v.z)
 
@@ -97,6 +102,18 @@ func think(p, g, dt: float):
 			_seek(p, zone_spot(team_ball, p.idx, g), inp, 0.6, 6.0)
 		return inp
 	var holder = g.ball.holder
+	if g.inbounder != null and holder == g.inbounder and holder.team == p.team and holder != p:
+		var k := _inbound_role(p, g)
+		if k >= 0:
+			# the guards come back to the ball to take the inbound pass
+			var spot: Vector3 = g.inbound_spot
+			var into := Vector3(-signf(spot.x), 0.0, 0.0) if absf(spot.x) > Court.HALF_L else Vector3(0.0, 0.0, -signf(spot.z))
+			var lat := Vector3(into.z, 0.0, -into.x)
+			var tgt := spot + into * (3.2 + k * 1.5) + lat * (2.2 if k == 0 else -2.6)
+			tgt.x = clampf(tgt.x, -Court.HALF_L + 0.8, Court.HALF_L - 0.8)
+			tgt.z = clampf(tgt.z, -Court.HALF_W + 0.8, Court.HALF_W - 0.8)
+			_seek(p, tgt, inp, 0.4, 3.0)
+			return inp
 	if holder == null and p.alley_t > 0.0:
 		_alley_run(p, inp)
 	elif holder == null:
@@ -111,6 +128,19 @@ func think(p, g, dt: float):
 	else:
 		_defend(p, g, inp, m, dt)
 	return inp
+
+
+## 0 or 1 for the two lowest-numbered teammates of the inbounder (the guards
+## who come back for the pass), else -1.
+func _inbound_role(p, g) -> int:
+	var k := 0
+	for t in g.teams[p.team]:
+		if t == g.inbounder:
+			continue
+		if t == p:
+			return k if k < 2 else -1
+		k += 1
+	return -1
 
 
 func _seek(p, target: Vector3, inp, arrive := 0.35, sprint_dist := 5.0) -> void:
@@ -231,6 +261,10 @@ func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
 		m["target"] = past
 		m["drive"] = true
 
+	if m["wants_shot"] and p.state == S_NORMAL and behind_board(p.pos, s):
+		# no shot from under the glass: step back out in front of the rim first
+		_seek(p, Vector3(hoop.x - s * 1.3, 0.0, clampf(p.pos.z, -1.0, 1.0)), inp, 0.3, 3.0)
+		return
 	if m["wants_shot"] and p.state == S_NORMAL:
 		m["wants_shot"] = false
 		m["drive"] = false
@@ -354,6 +388,8 @@ func _post_up(p, g, inp, m: Dictionary, dt: float, hoop: Vector3) -> void:
 		return
 	m["post"] = 0.0
 	m["decide"] = randf_range(0.3, 0.6)
+	if behind_board(p.pos, signf(hoop.x)) and m["post_move"] in ["shoot", "drop"]:
+		m["post_move"] = "spin"
 	match m["post_move"]:
 		"shoot":
 			m["spread"] = 1.2
@@ -455,7 +491,7 @@ func _defend(p, g, inp, m: Dictionary, dt: float) -> void:
 	var holder = g.ball.holder
 	var hoop: Vector3 = g.hoop_of(holder.team)
 	# 2-3 zone: hold my spot; whoever's area the ball is in steps out to it
-	var on_ball: bool = zone_ball_idx(p.team, g) == p.idx
+	var on_ball: bool = zone_ball_idx(p.team, g) == p.idx or g.scenario == "one_on_one"
 	var spot := zone_spot(holder.team, p.idx, g)
 	var man = holder
 	if not on_ball:

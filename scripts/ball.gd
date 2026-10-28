@@ -10,6 +10,7 @@ const G := 9.8
 const RIM_TUBE := 0.012
 
 signal hit_rim(side: int)
+signal hit_board(speed: float)
 signal through_hoop(side: int)
 signal hit_floor
 
@@ -18,6 +19,8 @@ var holder = null              # player node or null
 var last_touch_team := -1
 var in_shot := false           # a shot is in the air and nobody may catch it yet
 var shot := {}                 # {team, points, shooter}
+const BOARD_T := 0.04           # glass thickness
+var last_impact := 0.0          # speed into the rim on the last hit
 var rim_touched := false       # rim or board touched since the last shot
 var is_pass := false
 var pass_team := -1
@@ -115,19 +118,34 @@ func _collide_hoop(side: int, prev: Vector3) -> void:
 				vel -= nrm * vn * 1.55
 				vel *= 0.9
 				if not rim_touched or vn < -1.0:
+					last_impact = -vn
 					hit_rim.emit(side)
 				rim_touched = true
 
-	# backboard: the face pointing at the court
-	if absf(position.z) < Court.BOARD_HALF_W + R and position.y > Court.BOARD_BOTTOM - R and position.y < Court.BOARD_TOP + R:
-		var depth := position.x * side + R - Court.BOARD_X
-		if depth > 0.0 and prev.x * side < Court.BOARD_X:
-			position.x = (Court.BOARD_X - R) * side
-			if vel.x * side > 0.0:
-				vel.x = -vel.x * 0.55
-				vel.y *= 0.9
-				vel.z *= 0.9
-			rim_touched = true
+	# backboard: a glass slab, solid from the front, the back and the edges
+	var x0 := Court.BOARD_X * side
+	var x1 := (Court.BOARD_X + BOARD_T) * side
+	var q := Vector3(clampf(position.x, minf(x0, x1), maxf(x0, x1)),
+		clampf(position.y, Court.BOARD_BOTTOM, Court.BOARD_TOP),
+		clampf(position.z, -Court.BOARD_HALF_W, Court.BOARD_HALF_W))
+	var bd := position - q
+	var bl := bd.length()
+	if bl < R:
+		var bn: Vector3
+		if bl > 0.0001:
+			bn = bd / bl
+		else:
+			# centre inside the glass: back out the way it came
+			bn = Vector3(-side if prev.x * side < Court.BOARD_X + BOARD_T * 0.5 else side, 0.0, 0.0)
+		position = q + bn * R
+		var bvn := vel.dot(bn)
+		if bvn < -0.8:
+			hit_board.emit(-bvn)
+		if bvn < 0.0:
+			vel -= bn * bvn * 1.55
+			var tang := vel - bn * vel.dot(bn)
+			vel = bn * vel.dot(bn) + tang * 0.9
+		rim_touched = true
 
 	# made basket: crossing the rim plane downward inside the ring
 	if prev.y >= Court.RIM_H and position.y < Court.RIM_H and vel.y < 0.0:

@@ -34,8 +34,32 @@ More options after `--`: `--seed=N` replays the same game (run with
 `--camera=drive` picks the camera, `--clean` hides the help text, and
 `--home=TMMLL` / `--away=...` sets the body types (T Tim, M Malcolm,
 L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`, `dribble_moves`,
-`still_moves`, `guarded_moves`, `walk_dribble`, `solo_dunk`, `solo_jumper`, `contest_jumper` or `lineup` runs a set play, and
-`--zoom=F` tightens the camera.
+`still_moves`, `guarded_moves`, `walk_dribble`, `solo_dunk`, `solo_jumper`, `contest_jumper`,
+`solo_moves` (every dribble move, nobody guarding), `one_on_one` (CPU against
+CPU, one possession at a time, rotating through the lineup) or `lineup` runs a
+set play, and `--zoom=F` tightens the camera. For recordings,
+`--slowmo=0.34@A-B` plays match time A to B seconds in slow motion (the match
+still steps exactly as at full speed, so it is the same play, with every body
+part blended between steps), and `--camera=fixed:x,y,z,lx,ly,lz` holds a still
+camera.
+
+## Rules
+
+- Out of bounds is the ball touching the floor outside the lines, or a player
+  with the ball stepping on or over a line. The other team throws it in.
+- Throw-ins are real: the inbounder stands outside the line, can't move,
+  dribble or shoot, and has 5 seconds to pass it in (the CPU's guards come
+  back to the ball for it). After a basket it comes in from behind the
+  baseline. The game and shot clocks start when the ball is in.
+- 24-second shot clock (back to 14 on an offensive rebound off the rim),
+  8 seconds to get the ball over half court, and no going back over it once
+  the offence has brought it into the frontcourt (a defensive touch or a shot
+  ends that).
+- Goaltending: a defender touching a shot on its way down above the rim near
+  the basket counts the basket.
+- The backboard is solid glass, front, back and edges, and the CPU won't shoot
+  from under it.
+- Not yet: fouls and free throws, three seconds in the lane, travelling.
 
 ## Controls
 
@@ -235,6 +259,15 @@ Steals, deflections and blocks are decided by real contact, not dice:
   part's speed and direction ("OFF THE LEG!", "OFF THE FOOT!").
 - Blocks: in the air the defender's nearer hand reaches for where the ball
   will be, and a block only happens if the hand meets the ball in flight.
+- The net is a small cloth: knots on springs, cords that only stretch so far.
+  The ball shoves the cords aside and drags them down on the way through, and
+  as it drops out of the bottom they whip back up, so a swish snaps the net.
+- Sounds are made in code (`scripts/sfx.gd`, no audio files): the swish, rim
+  and glass hits, the ball on the floor and every dribble.
+- Running without the ball, both arms swing in turn: each is the mirror of
+  the other half a stride later, driven by the capture's better-swinging arm
+  (`tests/arm_swing_report.gd` prints the swing per clip). Hands only go back
+  for a pass coming from behind in the last moment.
 - Rates (how often each happens) are not tuned yet.
 
 `--scenario=block_layup` runs a set play: a wing drives past his man into a
@@ -310,7 +343,8 @@ make chance that was rolled.
 | `scripts/stick_figure.gd` | Procedural rig: two-bone IK arms and legs, blended poses |
 | `scripts/ai.gd` | CPU offence (a 1-3-1 set: point, two wings, a baseline runner on the ball side, high post; cuts, drives, kick-outs), a 2-3 zone on defence, rebounding |
 | `scripts/ball.gd` | Ball physics: rim torus, backboard, floor, made-basket detection |
-| `scripts/court.gd` | NBA-sized court texture, hoops, nets, arena |
+| `scripts/court.gd` | NBA-sized court texture, hoops, the cloth nets, arena |
+| `scripts/sfx.gd` | Swish, rim, glass and bounce sounds generated in code |
 | `scripts/human_input.gd` | Keyboard and gamepad mapping |
 | `scripts/player_input.gd` | The input struct shared by humans, CPU and (later) network peers |
 | `scripts/hud.gd` | Scoreboard, shot meter, contest readout, banners |

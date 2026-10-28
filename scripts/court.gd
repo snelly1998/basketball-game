@@ -24,6 +24,19 @@ const APRON := 2.5      # floor margin outside the lines
 var _nets := {}         # side -> MeshInstance3D
 var _swish_t := {-1: 9.0, 1: 9.0}
 
+# the net is a little cloth: knots on springs back to where they hang, kept
+# from stretching along each cord, pushed aside and dragged down by the ball
+const NET_RINGS := 5
+const NET_SEGS := 14
+const NET_DEPTH := 0.44
+var ball = null                          # set by the game; the net reacts to it
+var time_mult := 1.0                     # slow motion
+var _net_rest := {}                      # side -> Array of PackedVector3Array (hoop-local)
+var _net_pos := {}
+var _net_vel := {}
+var _net_live := {-1: 0.0, 1: 0.0}       # seconds of motion left to simulate
+var _net_in := {-1: false, 1: false}     # the ball is inside the net
+
 
 static func hoop_pos(side: int) -> Vector3:
 	return Vector3(RIM_X * side, RIM_H, 0.0)
@@ -38,15 +51,104 @@ func _ready() -> void:
 
 func swish(side: int) -> void:
 	_swish_t[side] = 0.0
+	_net_live[side] = 2.5
 
 
 func _process(delta: float) -> void:
+	delta *= time_mult
+	var dt := minf(delta, 1.0 / 30.0)
 	for side in _nets:
 		_swish_t[side] += delta
-		var t: float = _swish_t[side]
-		var net: MeshInstance3D = _nets[side]
-		var k := exp(-t * 4.0)
-		net.scale = Vector3(1.0 - 0.12 * k * absf(sin(t * 14.0)), 1.0 + 0.3 * k * sin(t * 11.0), 1.0 - 0.12 * k * absf(sin(t * 14.0)))
+		var near := false
+		if ball != null:
+			var bl: Vector3 = ball.position - hoop_pos(side)
+			near = Vector2(bl.x, bl.z).length() < RIM_R + 0.25 and bl.y < 0.3 and bl.y > -NET_DEPTH - 0.3
+		if near:
+			_net_live[side] = 2.5
+		if _net_live[side] <= 0.0:
+			continue
+		_net_live[side] -= delta
+		var n := 3
+		for i in n:
+			_net_step(side, dt / n)
+		_net_mesh(side)
+
+
+func _net_step(side: int, h: float) -> void:
+	var rest: Array = _net_rest[side]
+	var pos: Array = _net_pos[side]
+	var vel: Array = _net_vel[side]
+	var bl := Vector3(INF, INF, INF)
+	var bv := Vector3.ZERO
+	if ball != null:
+		bl = ball.position - hoop_pos(side)
+		bv = ball.vel
+	var br := 0.121
+	# the ball dropping out of the bottom lets the stretched cords go: they
+	# whip back up and the net snaps
+	var inside := Vector2(bl.x, bl.z).length() < RIM_R and bl.y < 0.05 and bl.y > -NET_DEPTH
+	if _net_in[side] and not inside and bl.y <= -NET_DEPTH:
+		var kick := clampf(-bv.y, 2.0, 9.0) * 0.55
+		for r in range(1, NET_RINGS + 1):
+			var rv0: PackedVector3Array = vel[r]
+			var rp0: PackedVector3Array = pos[r]
+			for i in NET_SEGS:
+				var t := float(r) / NET_RINGS
+				var radial := Vector3(rp0[i].x, 0.0, rp0[i].z).normalized()
+				rv0[i] += Vector3(0.0, kick * t, 0.0) - radial * kick * 0.25 * t
+			vel[r] = rv0
+	_net_in[side] = inside
+	for r in range(1, NET_RINGS + 1):
+		var rp: PackedVector3Array = pos[r]
+		var rv: PackedVector3Array = vel[r]
+		var rr: PackedVector3Array = rest[r]
+		for i in NET_SEGS:
+			# springy nylon: stiff pull home, light damping, so it snaps back
+			var acc: Vector3 = (rr[i] - rp[i]) * 260.0 - rv[i] * 5.0
+			rv[i] += acc * h
+			rp[i] += rv[i] * h
+			# the ball shoves the cord out of its way and drags it along
+			var d: Vector3 = rp[i] - bl
+			var dl := d.length()
+			if dl < br + 0.012 and dl > 0.0001:
+				rp[i] = bl + d / dl * (br + 0.012)
+				var nrm := d / dl
+				var rel: Vector3 = rv[i] - bv
+				rv[i] -= nrm * minf(rel.dot(nrm), 0.0)
+				rv[i] = rv[i].lerp(bv - nrm * bv.dot(nrm), 0.6)
+		pos[r] = rp
+		vel[r] = rv
+	# cords don't stretch: each knot stays within its cord length of the ring above
+	for r in range(1, NET_RINGS + 1):
+		var up: PackedVector3Array = pos[r - 1]
+		var rp: PackedVector3Array = pos[r]
+		var ru: PackedVector3Array = rest[r - 1]
+		var rr: PackedVector3Array = rest[r]
+		for i in NET_SEGS:
+			var j := i      # the knot above (half a mesh round)
+			var l0: float = rr[i].distance_to(ru[j]) * 1.3
+			var d: Vector3 = rp[i] - up[j]
+			if d.length() > l0:
+				rp[i] = up[j] + d.normalized() * l0
+		pos[r] = rp
+
+
+func _net_mesh(side: int) -> void:
+	var pts: Array = _net_pos[side]
+	var verts := PackedVector3Array()
+	for r in NET_RINGS:
+		var cur: PackedVector3Array = pts[r]
+		var nxt: PackedVector3Array = pts[r + 1]
+		for i in NET_SEGS:
+			var j := i if r % 2 == 0 else (i + NET_SEGS - 1) % NET_SEGS
+			verts.append(cur[i]); verts.append(nxt[j])
+			verts.append(cur[i]); verts.append(nxt[(j + 1) % NET_SEGS])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	var mesh: ArrayMesh = _nets[side].mesh
+	mesh.clear_surfaces()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
 
 
 # ---------------------------------------------------------------- floor
@@ -219,7 +321,16 @@ func _build_hoop(side: int) -> void:
 
 	# net: a lattice of lines that bounces on a make
 	var net := MeshInstance3D.new()
-	net.mesh = _make_net()
+	net.mesh = ArrayMesh.new()
+	var rest := _net_points()
+	_net_rest[side] = rest
+	_net_pos[side] = rest.duplicate(true)
+	var vels := []
+	for r in rest.size():
+		var z := PackedVector3Array()
+		z.resize(NET_SEGS)
+		vels.append(z)
+	_net_vel[side] = vels
 	var nm := StandardMaterial3D.new()
 	nm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	nm.albedo_color = Color(0.95, 0.95, 0.95)
@@ -227,35 +338,22 @@ func _build_hoop(side: int) -> void:
 	net.position = hoop_pos(side)
 	add_child(net)
 	_nets[side] = net
+	_net_mesh(side)
 
 
-func _make_net() -> ArrayMesh:
-	var rings := 5
-	var segs := 14
-	var depth := 0.44
+## Where the net's knots hang at rest: rings from the rim down, narrowing,
+## each ring offset half a mesh from the one above (hoop-local).
+func _net_points() -> Array:
 	var pts: Array = []
-	for r in rings + 1:
-		var t := float(r) / rings
+	for r in NET_RINGS + 1:
+		var t := float(r) / NET_RINGS
 		var rad := lerpf(RIM_R, 0.13, t)
 		var row := PackedVector3Array()
-		for i in segs:
-			var a := TAU * (float(i) + 0.5 * (r % 2)) / segs
-			row.append(Vector3(cos(a) * rad, -depth * t, sin(a) * rad))
+		for i in NET_SEGS:
+			var a := TAU * (float(i) + 0.5 * (r % 2)) / NET_SEGS
+			row.append(Vector3(cos(a) * rad, -NET_DEPTH * t, sin(a) * rad))
 		pts.append(row)
-	var verts := PackedVector3Array()
-	for r in rings:
-		var cur: PackedVector3Array = pts[r]
-		var nxt: PackedVector3Array = pts[r + 1]
-		for i in segs:
-			var j := i if r % 2 == 0 else (i + segs - 1) % segs
-			verts.append(cur[i]); verts.append(nxt[j])
-			verts.append(cur[i]); verts.append(nxt[(j + 1) % segs])
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
-	return mesh
+	return pts
 
 
 # ---------------------------------------------------------------- arena

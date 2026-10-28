@@ -8,6 +8,7 @@ extends Node3D
 ## host runs tick() and broadcasts state. See docs/NETWORKING.md.
 
 const Court = preload("res://scripts/court.gd")
+const Sfx = preload("res://scripts/sfx.gd")
 const Player = preload("res://scripts/player.gd")
 const Ball = preload("res://scripts/ball.gd")
 const AIBrain = preload("res://scripts/ai.gd")
@@ -25,6 +26,7 @@ const SIGMA := [0.06, 0.055, 0.07, 0.09, 0.1]     # CPU release spread by role
 const SHOOTERS := [true, true, true, false, false]
 
 var court
+var sfx
 var ball
 var ai
 var human
@@ -47,6 +49,13 @@ var sim_time := 0.0                # seconds of match simulated (for finding mom
 var scenario := ""                 # a set play for testing and recording (--scenario=NAME)
 var _sc := {}
 var grace := 0.0                   # seconds after an inbound with no steal attempts
+var inbounder = null               # player passing the ball in from out of bounds
+var inbound_spot := Vector3.ZERO
+var inbound_t := 0.0
+var inbound_pass := false          # the throw-in is in the air
+var frontcourt := false            # the offence has brought the ball over half court
+var count8_on := true              # the 8-second count runs (new possession in the backcourt)
+var count_8 := 0.0
 
 var last_shot := {}                # feedback for the HUD
 var banner := ""
@@ -71,8 +80,13 @@ func setup(cam: Camera3D, p_autoplay := false, bodies := [[], []]) -> void:
 	add_child(court)
 	ball = Ball.new()
 	add_child(ball)
+	court.ball = ball
+	sfx = Sfx.new()
+	add_child(sfx)
 	ball.through_hoop.connect(_on_through_hoop)
 	ball.hit_floor.connect(_on_ball_floor)
+	ball.hit_rim.connect(func(_s): sfx.rim(ball.last_impact / 5.0))
+	ball.hit_board.connect(func(sp): sfx.board(sp / 6.0))
 	ai = AIBrain.new()
 	human = HumanInput.new()
 	for t in 2:
@@ -149,6 +163,8 @@ func tick(dt: float) -> void:
 	if scenario != "":
 		_scenario_inputs(inputs, dt)
 
+	_inbound_inputs(inputs, dt)
+	_cpu_line_sense(inputs)
 	for p in players:
 		if p == ball.holder and inputs[p].screen:
 			call_screen(p)
@@ -156,6 +172,11 @@ func tick(dt: float) -> void:
 			_coach(p.team, inputs[p].coach)
 	for p in players:
 		p.sim(dt, inputs[p])
+	if inbounder != null:
+		# the inbounder stays put out of bounds until the ball is in
+		inbounder.pos = inbound_spot
+		inbounder.vel = Vector3.ZERO
+		inbounder.sync_transform()
 	_separate()
 
 	if ball.holder != null:
@@ -173,6 +194,8 @@ func tick(dt: float) -> void:
 			if phase_is_live():
 				_check_out_of_bounds()
 
+	if phase_is_live():
+		_check_court_rules(dt)
 	_update_clocks(dt)
 	_update_phase(dt)
 
@@ -397,6 +420,9 @@ func _closest_to_ball(team: int):
 func _change_possession(team: int) -> void:
 	offense = team
 	shot_clock = SHOT_CLOCK
+	frontcourt = false
+	count8_on = true
+	count_8 = 0.0
 	for p in players:
 		p.clear_screen()
 	if user_player != null and team != human_team:
@@ -409,6 +435,7 @@ func _grab(p) -> void:
 	if was_pass:
 		stats["passes_caught"] = stats.get("passes_caught", 0) + 1
 	var from_team: int = ball.last_touch_team
+	inbound_pass = false
 	ball.holder = p
 	ball.in_shot = false
 	ball.is_pass = false
@@ -487,17 +514,21 @@ func _check_catches() -> void:
 
 func _check_out_of_bounds() -> void:
 	var bp: Vector3 = ball.position
-	if bp.y > 0.5:
-		return
+	if bp.y > Ball.R + 0.03:
+		return      # out of bounds is the ball touching the floor out there
 	if absf(bp.x) > Court.HALF_L + 0.1 or absf(bp.z) > Court.HALF_W + 0.1:
 		var lt: int = ball.last_touch_team
 		var team := 1 - (lt if lt >= 0 else offense)
 		var spot := Vector3(clampf(bp.x, -Court.HALF_L + 0.5, Court.HALF_L - 0.5), 0.0, clampf(bp.z, -Court.HALF_W + 0.5, Court.HALF_W - 0.5))
+		if autoplay:
+			print("  ball out at %.1f,%.1f vel %s pass %s inbound %s off rim %s last t%d" % [bp.x, bp.z, ball.vel, ball.is_pass, inbound_pass, ball.rim_touched, ball.last_touch_team])
 		_dead_ball(team, spot, 1.0, "OUT OF BOUNDS")
 
 
 func _dead_ball(team: int, spot: Vector3, delay: float, text: String) -> void:
 	phase = "dead"
+	inbound_pass = false
+	inbounder = null
 	phase_t = delay
 	next_inbound = {"team": team, "spot": spot}
 	if text != "":
@@ -509,12 +540,18 @@ func _dead_ball(team: int, spot: Vector3, delay: float, text: String) -> void:
 	ball.in_shot = false
 
 
-func _inbound(team: int, spot: Vector3) -> void:
+func _inbound(team: int, spot: Vector3, from_oob := false) -> void:
 	phase = "live"
 	offense = team
 	for p in players:
 		p.clear_screen()
 	shot_clock = SHOT_CLOCK
+	frontcourt = false
+	count_8 = 0.0
+	inbounder = null
+	if from_oob:
+		spot = _oob_spot(spot)
+	count8_on = spot.x * attack_side(team) < 0.0
 	var best = null
 	var best_d := 999.0
 	for p in teams[team]:
@@ -527,6 +564,15 @@ func _inbound(team: int, spot: Vector3) -> void:
 	best.jump_y = 0.0
 	best.vy = 0.0
 	best.facing = atan2(float(attack_side(team)), 0.0)
+	if from_oob:
+		# face into the court to throw it in
+		var into := Vector3(-spot.x * 0.4, 0.0, -spot.z)
+		if absf(spot.z) <= Court.HALF_W:
+			into = Vector3(-signf(spot.x), 0.0, -spot.z * 0.1)
+		best.facing = atan2(into.x, into.z)
+		inbounder = best
+		inbound_spot = spot
+		inbound_t = 0.0
 	best.state = Player.State.NORMAL
 	best.sync_transform()
 	ball.holder = best
@@ -535,9 +581,123 @@ func _inbound(team: int, spot: Vector3) -> void:
 	ball.rim_touched = false
 	ball.last_touch_team = team
 	best.on_catch(best.global_transform * Vector3(0.3, 1.0, 0.3))
-	grace = 1.5
+	grace = 99.0 if from_oob else 1.5
 	if user_player != null:
 		user_player = best if team == human_team else _closest_to_ball(human_team)
+
+
+## Where the ball is thrown in from: just outside the nearest line to where
+## it went dead (behind the baseline, clear of the stanchion, or the sideline).
+func _oob_spot(spot: Vector3) -> Vector3:
+	if absf(spot.x) > Court.HALF_L - 1.2:
+		var z := clampf(spot.z, -Court.HALF_W + 0.6, Court.HALF_W - 0.6)
+		if absf(z) < 1.6:
+			z = 1.6 * (signf(z) if z != 0.0 else 1.0)
+		return Vector3(signf(spot.x) * (Court.HALF_L + 0.45), 0.0, z)
+	var sz := signf(spot.z) if spot.z != 0.0 else 1.0
+	return Vector3(clampf(spot.x, -Court.HALF_L + 1.0, Court.HALF_L - 1.0), 0.0, sz * (Court.HALF_W + 0.45))
+
+
+## The inbounder can only pass: no stepping, dribbling or shooting. The CPU
+## throws it in once a teammate gets open (or before the 5 seconds run out).
+func _inbound_inputs(inputs: Dictionary, dt: float) -> void:
+	if inbounder == null:
+		return
+	if ball.holder != inbounder:
+		inbounder = null
+		inbound_pass = ball.holder == null
+		grace = 0.6
+		return
+	inbound_t += dt
+	var inp = inputs[inbounder]
+	inp.move = Vector2.ZERO
+	inp.sprint = false
+	inp.shoot = false
+	inp.shot_stick = Vector2.ZERO
+	inp.stick_flick = Vector2.ZERO
+	inp.stick_spin = false
+	inp.lt = false
+	inp.cross_pressed = false
+	inp.screen = false
+	if inp.pass_pressed:
+		inp.pass_kind = "chest"
+	var cpu: bool = autoplay or inbounder != user_player
+	if cpu and inbound_t > 0.9:
+		# a short throw to the most open teammate close by; never a long bomb
+		var best = null
+		var best_open := -1.0
+		for t in teams[inbounder.team]:
+			if t == inbounder or flat_dist(t.pos, inbounder.pos) > 8.0 or ai._inbound_role(t, self) < 0:
+				continue
+			if Vector2(t.vel.x, t.vel.z).length() > 2.0 and inbound_t < 3.5:
+				continue    # wait for him to come back and show his hands
+			var open: float = ai._nearest_opp_dist(t, self)
+			if open > best_open:
+				best_open = open
+				best = t
+		inp.pass_pressed = false
+		if best != null and (best_open > 1.3 or inbound_t > 2.6):
+			inp.pass_pressed = true
+			inp.pass_target = best.idx
+			inp.pass_kind = "chest"
+	if inbound_t >= 5.0:
+		var team: int = 1 - inbounder.team
+		var spot := inbound_spot
+		inbounder = null
+		_dead_ball(team, spot, 1.0, "5 SECOND VIOLATION")
+
+
+## The CPU ball handler knows the lines: it never dribbles out of bounds or
+## back over half court once the ball is in the frontcourt.
+func _cpu_line_sense(inputs: Dictionary) -> void:
+	var h = ball.holder
+	if h == null or h == inbounder or (h == user_player and not autoplay):
+		return
+	var inp = inputs[h]
+	var m := Vector2(inp.move.x, inp.move.y)
+	var lim_x := Court.HALF_L - 0.9
+	var lim_z := Court.HALF_W - 0.9
+	if absf(h.pos.x) > lim_x and m.x * signf(h.pos.x) > 0.0:
+		m.x = -signf(h.pos.x) * 0.3
+	if absf(h.pos.z) > lim_z and m.y * signf(h.pos.z) > 0.0:
+		m.y = -signf(h.pos.z) * 0.3
+	var side := float(attack_side(h.team))
+	if frontcourt and h.team == offense and h.pos.x * side < 1.2 and m.x * side < 0.0:
+		m.x = side * 0.3
+	inp.move = m
+
+
+## Stepping out with the ball, the 8-second count and over-and-back.
+func _check_court_rules(dt: float) -> void:
+	var h = ball.holder
+	if h != null and h != inbounder and h.jump_y < 0.02:
+		if absf(h.pos.x) > Court.HALF_L - 0.05 or absf(h.pos.z) > Court.HALF_W - 0.05:
+			if autoplay:
+				print("  stepped out t%d %s at %.2f,%.2f state %s move %s" % [h.team, h.role, h.pos.x, h.pos.z, h.state, h.move_kind])
+			_dead_ball(1 - h.team, h.pos, 1.0, "OUT OF BOUNDS")
+			return
+	if inbounder != null:
+		return
+	var side := float(attack_side(offense))
+	if h == null and ball.last_touch_team != offense:
+		# the defence got a hand on it: no backcourt rules until it's settled
+		frontcourt = false
+		count8_on = false
+	if h != null and h.team == offense:
+		var x: float = h.pos.x * side
+		if not frontcourt and x > 0.15 and ball.position.x * side > 0.0:
+			frontcourt = true
+			count8_on = false
+		elif frontcourt and x < -0.1:
+			if autoplay:
+				print("  backcourt t%d %s at %.2f,%.2f vel %s state %s" % [h.team, h.role, h.pos.x, h.pos.z, h.vel, h.state])
+			_dead_ball(1 - offense, Vector3(h.pos.x, 0.0, h.pos.z), 1.0, "BACKCOURT VIOLATION")
+			return
+	if count8_on and not frontcourt and not ball.in_shot:
+		count_8 += dt
+		if count_8 > 8.0:
+			count8_on = false
+			_dead_ball(1 - offense, Vector3(-side * 2.0, 0.0, Court.HALF_W), 1.0, "8 SECOND VIOLATION")
 
 
 func _reset_positions(team_with_ball: int) -> void:
@@ -561,6 +721,8 @@ func _reset_positions(team_with_ball: int) -> void:
 func _update_clocks(dt: float) -> void:
 	if phase != "live":
 		return
+	if inbounder != null and ball.holder == inbounder:
+		return      # the clock starts when the ball is touched in bounds
 	game_clock -= dt
 	if not ball.in_shot and not ball.rim_touched:
 		shot_clock -= dt
@@ -582,7 +744,7 @@ func _update_phase(dt: float) -> void:
 		"dead":
 			phase_t -= dt
 			if phase_t <= 0.0:
-				_inbound(next_inbound["team"], next_inbound["spot"])
+				_inbound(next_inbound["team"], next_inbound["spot"], true)
 		"buzzer":
 			if not ball.in_shot:
 				_end_quarter()
@@ -641,8 +803,12 @@ func _on_through_hoop(side: int) -> void:
 			how = "  ·  " + kind
 		if ball.shot.get("bumped", false):
 			how += "  ·  THROUGH CONTACT"
+	var clean: bool = not ball.rim_touched
+	if clean and how == "":
+		how = "  ·  SWISH"
 	score[team] += pts
 	court.swish(side)
+	sfx.swish(clean)
 	ball.vel = Vector3(ball.vel.x * 0.2, ball.vel.y * 0.4, ball.vel.z * 0.2)
 	ball.in_shot = false
 	ball.shot = {}
@@ -654,14 +820,34 @@ func _on_through_hoop(side: int) -> void:
 	_dead_ball(other, Vector3(side * (Court.HALF_L - 0.6), 0.0, 1.2), 1.5, "")
 
 
+## Goaltending: the basket counts and the other team takes it out.
+func _goaltend(team: int, by) -> void:
+	var pts: int = ball.shot.get("points", 2)
+	score[team] += pts
+	stats["fgm"][team] += 1
+	last_shot["grade"] = "GOALTENDING"
+	last_shot["made"] = true
+	ball.shot = {}
+	_show_banner("GOALTENDING  ·  +%d  %s" % [pts, TEAM_NAMES[team]], 1.6)
+	if autoplay:
+		print("  goaltending by t%d %s" % [by.team, by.role])
+	var side := attack_side(team)
+	_dead_ball(1 - team, Vector3(side * (Court.HALF_L - 0.6), 0.0, 1.2), 1.5, "")
+
+
 func _on_ball_floor() -> void:
 	ball.in_shot = false
+	sfx.bounce(ball.vel.y / 5.0)
 
 
 # ---------------------------------------------------------------- shooting
 
 func on_shot_start(_p) -> void:
 	live_contest = 0.0
+	# a shot ends the backcourt rules for this trip: an offensive rebound
+	# can be taken anywhere
+	frontcourt = false
+	count8_on = false
 
 
 ## Returns [contest 0..1, closest defender]. Contest comes from the nearest
@@ -1147,10 +1333,16 @@ func _block_contacts() -> void:
 				var nrm := _normal(bp, at, hv)
 				if (ball.vel - hv).dot(nrm) >= 0.0:
 					continue
+				# on its way down above the rim with a chance to go in: goaltending
+				var hoop := hoop_of(st)
+				var goaltend: bool = ball.vel.y < 0.0 and bp.y > Court.RIM_H + 0.05 and flat_dist(bp, hoop) < 1.6
 				ball.vel = _bounce(ball.vel, hv, nrm, 0.4, 0.3)
 				ball.position = at + nrm * (Ball.R + HAND_R + 0.005)
 				ball.in_shot = false
 				ball.last_touch_team = p.team
+				if goaltend:
+					_goaltend(st, p)
+					return
 				last_shot["grade"] = "BLOCKED"
 				last_shot["chance"] = 0.0
 				last_shot["made"] = false
@@ -1217,7 +1409,7 @@ func start_scenario(name: String) -> void:
 		phase_t = 9999.0
 		_sc = {"lineup": true}
 		return
-	if name in ["dribble_moves", "walk_dribble", "still_moves", "guarded_moves"]:
+	if name in ["dribble_moves", "walk_dribble", "still_moves", "guarded_moves", "solo_moves"]:
 		# the point guard alone at the top, running through the dribble moves
 		_reset_positions(0)
 		var pg = teams[0][0]
@@ -1227,7 +1419,8 @@ func start_scenario(name: String) -> void:
 				p.pos = Vector3(-Court.RIM_X * float(attack_side(0)) * 0.55, 0.0, (k0 - 4.5) * 1.4)
 				p.sync_transform()
 				k0 += 1
-		_sc = {"moves": true, "walk": name == "walk_dribble", "still": name != "dribble_moves" and name != "walk_dribble", "drv": pg, "t": 0.0, "i": -1,
+		_sc = {"moves": true, "walk": name == "walk_dribble", "still": not name in ["dribble_moves", "walk_dribble", "solo_moves"], "drv": pg, "t": 0.0, "i": -1,
+			"order": ["CROSSOVER", "BETWEEN THE LEGS", "BEHIND THE BACK", "HESITATION", "SPIN"] if name == "solo_moves" else ["CROSSOVER", "BETWEEN THE LEGS", "HESITATION"],
 			"spot": Vector3(Court.RIM_X * float(attack_side(0)) - float(attack_side(0)) * 8.5, 0.0, 0.0)}
 		pg.pos = _sc["spot"]
 		pg.sync_transform()
@@ -1236,6 +1429,9 @@ func start_scenario(name: String) -> void:
 			# one defender up on him in his stance, sliding with the ball
 			_sc["guard"] = teams[1][0]
 		grace = 99.0
+		return
+	if name == "one_on_one":
+		_one_on_one_setup()
 		return
 	if not name in ["block_layup", "solo_layup", "solo_dunk", "solo_jumper", "contest_jumper"]:
 		return
@@ -1280,8 +1476,68 @@ func start_scenario(name: String) -> void:
 				k += 1
 
 
+## one_on_one: a guard with the ball at the top against one defender, both
+## played by the CPU as in a game; everyone else waits at the other end. When
+## the possession ends (a basket, a stop, a turnover) they go again.
+func _one_on_one_setup() -> void:
+	var s := float(attack_side(0))
+	var hx: float = Court.RIM_X * s
+	_reset_positions(0)
+	var att = teams[0][_sc.get("next_att", 0)]
+	var dfn = teams[1][_sc.get("next_att", 0)]
+	var k := 0
+	for p in players:
+		if p != att and p != dfn:
+			p.pos = Vector3(-hx * 0.6, 0.0, (k - 3.5) * 1.6)
+			p.vel = Vector3.ZERO
+			p.sync_transform()
+			k += 1
+	var z := randf_range(-2.0, 2.0)
+	att.pos = Vector3(hx - s * 8.2, 0.0, z)
+	dfn.pos = Vector3(hx - s * 6.7, 0.0, z * 0.8)
+	att.facing = atan2(s, 0.0)
+	dfn.facing = atan2(-s, 0.0)
+	for p in [att, dfn]:
+		p.vel = Vector3.ZERO
+		p.sync_transform()
+		p.rig._feet_ready = false
+	var reps: int = _sc.get("reps", 0)
+	_inbound(0, att.pos)
+	grace = 0.8
+	_sc = {"one": true, "att": att, "dfn": dfn, "t": 0.0, "end_t": -1.0, "reps": reps + 1,
+		"next_att": (reps + 1) % 5}
+	if autoplay:
+		print("  1v1 #%d @%.2f %s (%s) vs %s (%s)" % [reps + 1, sim_time, att.role, att.body, dfn.role, dfn.body])
+
+
+func _scenario_one(inputs: Dictionary, dt: float) -> void:
+	_sc["t"] += dt
+	var att = _sc["att"]
+	var dfn = _sc["dfn"]
+	for p in players:
+		if p != att and p != dfn:
+			var q = inputs[p]
+			q.move = Vector2.ZERO
+			q.sprint = false
+			q.jump_pressed = false
+			q.steal_pressed = false
+			q.hands_up = false
+	inputs[att].pass_pressed = false      # nobody to pass to
+	inputs[att].screen = false
+	var over: bool = phase != "live" or (ball.holder != null and ball.holder.team != att.team) \
+		or (ball.holder == null and not ball.in_shot and _sc["t"] > 1.0 and ball.position.y < 0.3) or _sc["t"] > 12.0
+	if over and _sc["end_t"] < 0.0:
+		_sc["end_t"] = _sc["t"]
+	if _sc["end_t"] >= 0.0 and _sc["t"] - _sc["end_t"] > 1.2:
+		phase = "live"
+		_one_on_one_setup()
+
+
 func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 	if _sc.is_empty():
+		return
+	if _sc.has("one"):
+		_scenario_one(inputs, dt)
 		return
 	if _sc.has("lineup"):
 		for p in players:
@@ -1362,7 +1618,7 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 ## defender in front of him. walk_dribble: he just walks the ball up slowly.
 func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 	const CYCLE := 2.4
-	const ORDER := ["CROSSOVER", "BETWEEN THE LEGS", "HESITATION"]
+	var ORDER: Array = _sc["order"]
 	var pg = _sc["drv"]
 	var t0: float = _sc["t"]
 	_sc["t"] += dt
@@ -1443,4 +1699,8 @@ func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 				flick = (r - f).normalized()
 			"HESITATION":
 				flick = r
+			"BEHIND THE BACK":
+				flick = (-r - f).normalized()
+			"SPIN":
+				flick = f
 		ind.stick_flick = Vector2(flick.x, flick.z)
