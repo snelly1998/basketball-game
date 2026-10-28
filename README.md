@@ -21,6 +21,11 @@ terminal:
 godot --path . -- --autoplay
 ```
 
+More options after `--`: `--seed=N` replays the same game (run with
+`--fixed-fps 60`), `--skip=S` jumps S seconds into it, `--camera=close` or
+`--camera=drive` picks the camera, `--clean` hides the help text, and
+`--scenario=block_layup` runs a set play.
+
 ## Controls
 
 The layout follows 2K. On the keyboard, IJKL are the four face buttons
@@ -168,9 +173,13 @@ for the clips and the credit CMU asks for).
 - Jumpers, stepbacks, fades and hop shots use a real jump shot: the knee dip
   over the gather, the lift and tuck in the air timed to the game's jump, then
   the landing.
-- The clips only run forward. Backpedalling, side shuffles, guarding the
-  ball, posting up, screens, layups and dunks still use the hand-built poses,
-  and shots, passes, contests and bumps are layered on top of the clips.
+- Guarding the ball uses the CMU basketball player's defensive stance and
+  slides (102_24, 102_27, 102_28), mirrored for sliding the other way.
+- Backpedalling, posting up and screens still use hand-built poses, and
+  shots, passes, contests and bumps are layered on top of the clips. CMU has
+  no real layup or dunk takeoff, so those use the run-up steps from the clips,
+  a built takeoff, the hand reaching for the rim, and a physics hang on the
+  rim (a damped pendulum) before the drop.
 - The clips are baked into `assets/mocap/motion_lib.bin` so the game starts
   quickly. After changing clips or `SPECS`, re-bake with
   `godot --headless --path . -s tests/bake_motion_lib.gd`. When you export
@@ -178,6 +187,26 @@ for the clips and the credit CMU asks for).
   files".
 - `godot --path . res://mocap_demo.tscn -- --clips=06_13,102_28` plays raw
   clips side by side on the court.
+
+### Contact physics
+
+Steals, deflections and blocks are decided by real contact, not dice:
+
+- A steal swipes the defender's hand down and across through where the ball
+  will be. Only if the hand segment actually meets the ball does anything
+  happen: the ball bounces off the hand (restitution and friction against the
+  hand's velocity). A ball in the dribbler's palm needs a hard enough hit to
+  come loose ("STRIPPED!"); a ball on its way to the floor just gets poked.
+- Dribbling into a defender: the ball is tested against each defender's
+  thigh, shin and foot every tick and bounces off the part it hits, with that
+  part's speed and direction ("OFF THE LEG!", "OFF THE FOOT!").
+- Blocks: in the air the defender's nearer hand reaches for where the ball
+  will be, and a block only happens if the hand meets the ball in flight.
+- Rates (how often each happens) are not tuned yet.
+
+`--scenario=block_layup` runs a set play: a wing drives past his man into a
+rim protector who goes up with the layup. The players only press buttons; the
+contact decides whether it's blocked.
 
 ### Numbers
 

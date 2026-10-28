@@ -40,6 +40,7 @@ func _process(_delta: float) -> bool:
 	_shots()
 	_feet()
 	_gait()
+	_defence()
 	return true
 
 
@@ -242,3 +243,33 @@ func _gait() -> void:
 			print("gait %s %.1f m/s (at %.1f): %.1f steps/s, early %d, clip body %.2f, clip feet %d%%" % [
 				"ball" if with_ball else "free", spd, v / 180.0, (rig.plants - plants0) / 3.0,
 				rig.mo_forced - forced0, mw / 180.0, feet * 100 / 180])
+
+
+## A defender sliding in front of the ball: how much of the body the defensive
+## clips drive, and the steps they take.
+func _defence() -> void:
+	var o = game.teams[1][0]
+	for dir in [1.0, -1.0, 0.0]:
+		_reset(false)
+		o.pos = p.pos + Vector3(0.0, 0.0, 1.6)
+		o.vel = Vector3.ZERO
+		game.ball.holder = o
+		p.facing = 0.0
+		var rig = p.rig
+		var plants0: int = rig.plants
+		var forced0: int = rig.mo_forced
+		var mw := 0.0
+		var feet := 0
+		var ang := 0.0
+		for i in 120:
+			o.pos = p.pos + Vector3(0.0, 0.0, 1.6)
+			o.position = o.pos
+			o.rotation = Vector3(0.0, PI, 0.0)
+			game.ball.position = o.held_ball_world()
+			_step(Vector2(dir, 0.0) * (2.6 / p.RUN_SPEED), false)
+			mw += rig._mo_w
+			feet += 1 if rig._mo_feet else 0
+			ang += absf(rig._mo_angle)
+		print("defence slide %+.0f: %.1f m/s, facing %.0f deg, %.1f steps/s, early %d, clip body %.2f, clip feet %d%%, angle off clip %.0f deg" % [
+			dir, _speed(), rad_to_deg(p.facing), (rig.plants - plants0) / 2.0, rig.mo_forced - forced0, mw / 120.0, feet * 100 / 120, rad_to_deg(ang / 120.0)])
+	game.ball.holder = null

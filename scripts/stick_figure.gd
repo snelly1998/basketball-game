@@ -28,6 +28,15 @@ var color := Color.WHITE
 
 ## World-space hand positions [left, right], read by the contest system.
 var hand_world: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+## Where the hands were the frame before, and how fast they move (world), so
+## a swipe or a block can be tested along the hand's whole path.
+var hand_prev: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var hand_vel: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+## Leg joints in the world, for the ball to collide with: hip, knee, ankle,
+## toe for the left leg, then the right. leg_prev is the frame before.
+var leg_world: Array[Vector3] = []
+var leg_prev: Array[Vector3] = []
+var frame_dt := 1.0 / 60.0
 
 var _segs := {}
 var _knobs := {}
@@ -91,6 +100,11 @@ var _js_w := 0.0            # jump shot clip weight
 var _js_f := 0.0            # frame in the jump shot clip
 var _js_vy0 := 0.0          # take-off speed of this jump
 var _js_on := false
+var _w_hang := 0.0
+var _hang_th := 0.0         # body swing under the rim (radians, + toward the basket)
+var _hang_w := 0.0
+var _hang_leg := 0.0        # the legs trail the swing
+var _hang_on := false
 var mo_forced := 0          # early steps forced by a stretched leg (for the tests)
 
 
@@ -461,8 +475,6 @@ func update_pose(dt: float) -> void:
 					follow = Vector3(s * 0.25, 0.58, 0.0)
 		free = free.lerp(sh[i] + follow, _w_follow)
 		free = free.lerp(sh[i] + Vector3(-s * 0.06, -0.08, 0.56), _w_pass)
-		if s > 0.0:
-			free = free.lerp(sh[i] + Vector3(-0.12, -0.38, 0.56), _w_reach)
 		_hand_free[i] = _hand_free[i].lerp(free, 1.0 - exp(-11.0 * dt))
 		var free_now: Vector3 = _hand_free[i]
 		var arm_mw := 0.0
@@ -488,6 +500,13 @@ func update_pose(dt: float) -> void:
 				want = 1.0
 				_contact_last[i] = Vector3(ball_l.x, maxf(ball_l.y + BALL_R + 0.02, 0.62), ball_l.z)
 		_contact_w[i] = _approach(_contact_w[i], want, 18.0, dt)
+		# a swipe: the hand goes for the ball along the steal path
+		if st == S_STEAL and is_equal_approx(s, p.steal_hand):
+			free_now = free_now.lerp(to_local * p.steal_reach_point(), _w_reach)
+		# a block or contest in the air: the hand goes at the ball
+		var bt := _ball_track(s, sh[i], to_local)
+		if bt.w > 0.001:
+			free_now = free_now.lerp(bt.pos, bt.w)
 		var hand := free_now.lerp(_contact_last[i], _contact_w[i])
 		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.2, -0.3, -1.0), _w_gait * (1.0 - _w_def))
 		pole = pole.lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(_w_up, maxf(_w_shoot, _w_follow)))
@@ -499,8 +518,33 @@ func update_pose(dt: float) -> void:
 		var arm := _ik(sh[i], hand, UPPER_ARM, FOREARM, pole)
 		elbows[i] = arm[0]
 		hands[i] = arm[1]
+		hand_prev[i] = hand_world[i] if _feet_ready else p.global_transform * hands[i]
 		hand_world[i] = p.global_transform * hands[i]
+		hand_vel[i] = (hand_world[i] - hand_prev[i]) / dt
 	_feet_ready = true
+
+	# ---- hanging on the rim: a pendulum from the hands
+	_w_hang = _approach(_w_hang, 1.0 if p.hang_t > 0.0 else 0.0, 22.0 if p.hang_t > 0.0 else 7.0, dt)
+	if _w_hang > 0.005:
+		var hp := _hang_pose(dt, xf, to_local)
+		var hw := _w_hang
+		pelvis = pelvis.lerp(hp["pelvis"], hw)
+		chest = chest.lerp(hp["chest"], hw)
+		neck = neck.lerp(hp["neck"], hw)
+		head = head.lerp(hp["head"], hw)
+		for i in 2:
+			sh[i] = sh[i].lerp(hp["sh"][i], hw)
+			hips[i] = hips[i].lerp(hp["hips"][i], hw)
+			var arm := _ik(sh[i], hands[i].lerp(hp["hands"][i], hw), UPPER_ARM, FOREARM, Vector3(0.0, 0.0, -1.0))
+			elbows[i] = arm[0]
+			hands[i] = arm[1]
+			hand_world[i] = xf * hands[i]
+			var leg := _ik(hips[i], ankles[i].lerp(hp["feet"][i], hw), THIGH, SHIN, Vector3(0.0, 0.0, 1.0))
+			knees[i] = leg[0]
+			ankles[i] = leg[1]
+			ankle_world[i] = xf * ankles[i]
+	else:
+		_hang_on = false
 
 	# ---- place meshes
 	_seg("spine", pelvis, chest, SPINE_R)
@@ -522,6 +566,11 @@ func update_pose(dt: float) -> void:
 		toe_r = toe_r.lerp(mo["toe_r"] - mo["ankle_r"], mw)
 	_seg("foot_l", ankles[0], ankles[0] + toe_l, LIMB_R * 0.9)
 	_seg("foot_r", ankles[1], ankles[1] + toe_r, LIMB_R * 0.9)
+	var lw: Array[Vector3] = [xf * hips[0], xf * knees[0], xf * ankles[0], xf * (ankles[0] + toe_l),
+		xf * hips[1], xf * knees[1], xf * ankles[1], xf * (ankles[1] + toe_r)]
+	leg_prev = lw if leg_world.is_empty() else leg_world
+	leg_world = lw
+	frame_dt = dt
 	_knob("shoulder_l", sh[0], LIMB_R)
 	_knob("shoulder_r", sh[1], LIMB_R)
 	_knob("elbow_l", elbows[0], LIMB_R)
@@ -540,6 +589,66 @@ func update_pose(dt: float) -> void:
 
 
 const JUMP_DIP := 0.18
+
+
+## Hanging from the rim after a dunk: the body is a damped pendulum below the
+## hands, started by the speed the player arrived with; the legs swing a
+## beat behind the hips.
+func _hang_pose(dt: float, xf: Transform3D, to_local: Transform3D) -> Dictionary:
+	const L := 1.25          # hands to the body's centre of mass
+	var p = player
+	if not _hang_on:
+		_hang_on = true
+		var fwd_v: float = (xf.basis.inverse() * p.vel).z
+		_hang_th = -0.35                      # arrives with the body still behind the rim
+		_hang_w = maxf(fwd_v, 2.2) / L
+		_hang_leg = -0.6
+	if p.hang_t > 0.0:
+		_hang_w += (-(9.8 / L) * sin(_hang_th) - 2.2 * _hang_w) * dt
+		_hang_th += _hang_w * dt
+	_hang_leg = lerp_angle(_hang_leg, _hang_th * 1.3, 1.0 - exp(-5.0 * dt))
+	var grip: Vector3 = to_local * p.hang_grip
+	var hand_r: float = p.shot_hand
+	var hands: Array[Vector3] = [grip + Vector3(-0.09 - (0.12 if hand_r > 0.0 else 0.0), 0.0, 0.0),
+		grip + Vector3(0.09 + (0.12 if hand_r < 0.0 else 0.0), 0.0, 0.0)]
+	var down := Vector3(0.0, -cos(_hang_th), sin(_hang_th))
+	var top := (hands[0] + hands[1]) * 0.5
+	var sh_c := top + down * 0.56
+	var sh: Array[Vector3] = [sh_c + Vector3(-0.19, 0.0, 0.0), sh_c + Vector3(0.19, 0.0, 0.0)]
+	var chest := sh_c + down * 0.03
+	var neck := chest - down * 0.08 + Vector3(0.0, 0.0, 0.03)
+	var head := neck - down * (HEAD_R + 0.02) + Vector3(0.0, 0.0, 0.05)
+	var pelvis := chest + down * 0.52
+	var hips: Array[Vector3] = [pelvis + Vector3(-0.11, 0.0, 0.0), pelvis + Vector3(0.11, 0.0, 0.0)]
+	var leg_dir := Vector3(0.0, -cos(_hang_leg), sin(_hang_leg))
+	var feet: Array[Vector3] = []
+	for i in 2:
+		var s := -1.0 if i == 0 else 1.0
+		feet.append(hips[i] + leg_dir * 0.86 + Vector3(s * 0.04, 0.0, 0.06 * s))
+	return {"pelvis": pelvis, "chest": chest, "neck": neck, "head": head, "sh": sh, "hips": hips,
+		"hands": hands, "feet": feet}
+const ARM_REACH := UPPER_ARM + FOREARM
+
+
+## A defender in the air (block or contest) reaches for the ball with the
+## nearer hand when it's in reach: aimed at where the ball is going.
+func _ball_track(s: float, shoulder: Vector3, to_local: Transform3D) -> Dictionary:
+	var p = player
+	var g = p.game
+	var none := {"w": 0.0, "pos": Vector3.ZERO}
+	if p.state != S_CONTEST or p.jump_y < 0.05:
+		return none
+	var b = g.ball
+	if b.holder != null and b.holder.team == p.team:
+		return none
+	var at: Vector3 = to_local * (b.position + b.vel * 0.06)
+	var d := at.distance_to(shoulder)
+	if d > ARM_REACH + 0.45:
+		return none
+	# the nearer hand goes; the other stays up
+	if (at.x >= 0.0) != (s > 0.0) and absf(at.x) > 0.08:
+		return none
+	return {"w": clampf(1.4 - d / (ARM_REACH + 0.45), 0.0, 1.0), "pos": at}
 const LEG_JOINTS := ["knee_l", "ankle_l", "toe_l", "knee_r", "ankle_r", "toe_r"]
 const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER",
 	"POST FADE", "POST HOP"]
@@ -602,30 +711,46 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 		return {}
 	var p = player
 	var want := 1.0
-	if air or not (st == S_NORMAL or st == S_PASSING or st == S_STEAL):
+	var gather: bool = st == S_SHOOTING and not p.shot_jumped and not air \
+		and p.shot_type in ["LAYUP", "HOP LAYUP", "DUNK", "FLOATER"]
+	if air or not (st == S_NORMAL or st == S_PASSING or st == S_STEAL or gather):
 		want = 0.0
 	if p.posting or p.screen_set or p.protecting:
 		want = 0.0
-	if defending and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5:
-		want = 0.0              # guarding: the defensive stance and slides are built by hand
-	if not with_ball:
+	# guarding the ball: a real defender's stance and slides
+	var def_mode: bool = defending and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5 \
+		and not lib.sets["def"].is_empty()
+	if not with_ball and not def_mode:
 		want *= smoothstep(0.5, 1.3, speed)    # there's no standing clip without the ball
-	# the clips run forward: sideways or backwards falls back to the built steps
-	var ang := atan2(v_local.x, v_local.z) if speed > 0.3 else 0.0
+	# the clips run one way (forward, or sideways for slides): other
+	# directions fall back to the built steps
+	var cands := []
+	var travel_dir := Vector3(0, 0, 1)
+	if def_mode:
+		for e in lib.sets["def"]:
+			if e["stand"]:
+				if not e["mirror"]:
+					cands.append(e)
+			elif (e["dir"].x > 0.0) == (v_local.x >= 0.0):
+				cands.append(e)
+				travel_dir = e["dir"]
+	var ang := 0.0
+	if speed > 0.3:
+		ang = wrapf(atan2(v_local.x, v_local.z) - atan2(travel_dir.x, travel_dir.z), -PI, PI)
 	_mo_angle = lerp_angle(_mo_angle, ang, 1.0 - exp(-10.0 * dt))
 	if speed > 0.6:
 		want *= 1.0 - smoothstep(0.8, 1.25, absf(_mo_angle))
 	_mo_w = _approach(_mo_w, want, 6.0, dt)
 
 	# target weights: the two entries either side of the speed
-	var cands := []
 	var hand: float = p.dribble_hand() if with_ball else 0.0
-	for e in lib.sets["ball" if with_ball else "free"]:
-		if with_ball and not is_equal_approx(e["ball_hand"], hand):
-			continue
-		if not with_ball and e["mirror"]:
-			continue
-		cands.append(e)
+	if not def_mode:
+		for e in lib.sets["ball" if with_ball else "free"]:
+			if with_ball and not is_equal_approx(e["ball_hand"], hand):
+				continue
+			if not with_ball and e["mirror"]:
+				continue
+			cands.append(e)
 	var target := {}
 	if not cands.is_empty():
 		var speeds := []

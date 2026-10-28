@@ -20,6 +20,7 @@ const PLANT_BRAKE := 20.0   # planting a foot to reverse direction
 const TURN_SLOW := 16.0     # rad/s heading change when nearly still
 const TURN_FAST := 2.6      # rad/s heading change at full sprint
 const GRAVITY := 9.8
+const HANG_TIME := 0.55
 const DRIBBLE_TOP := 0.86   # ball centre height where the hand meets it
 const GREEN_TIME_K := 1.15  # release lands just after the top of the jump
 const FAKE_TIME := 0.15     # let go of the shot before this and it's a pump fake
@@ -86,6 +87,9 @@ var shot_type := "JUMPER"
 var shot_fill := 0.0
 var shot_released := false
 var shot_jumped := false
+var hang_t := 0.0                 # hanging on the rim after a dunk
+var hang_grip := Vector3.ZERO     # where the dunking hand holds the rim (world)
+const DUNKS := ["DUNK", "POST DUNK", "ALLEY-OOP"]
 var shot_by_stick := false  # started on the shot stick: letting the stick go releases it
 var tap_release := false    # alley-oop finish: tap shoot to release
 var meter_time := 0.77
@@ -143,9 +147,13 @@ var _catch_local := Vector3.ZERO
 var _catch_t := 1.0
 
 var steal_cd := 0.0
+const STEAL_AIM_ERR := 0.13       # metres: how far off a swipe's aim typically is
 var catch_cd := 0.0
 var stumble_t := 0.0
 var _steal_done := false
+var steal_aim := Vector3.ZERO     # where this swipe goes for the ball (world)
+var steal_hand := 1.0             # swiping hand: +1 right, -1 left
+var steal_hit := false            # the swipe has touched the ball
 var _prev_shoot := false
 
 var rig
@@ -167,6 +175,58 @@ func forward_vec() -> Vector3:
 
 func right_vec() -> Vector3:
 	return Vector3(cos(facing), 0.0, -sin(facing))
+
+
+## A swipe goes where the ball will be when the hand gets there, judged by
+## eye: a few centimetres off, less with intense defence. Whether it touches
+## the ball is up to the hand's actual path (game._hand_contacts).
+func _aim_steal() -> void:
+	var b = game.ball
+	var err := Vector3(randfn(0.0, 1.0), randfn(0.0, 0.7), randfn(0.0, 1.0)) * (STEAL_AIM_ERR * (0.8 if intense else 1.0))
+	steal_aim = b.position + b.vel * 0.12 + err
+	steal_aim.y = clampf(steal_aim.y, 0.25, 1.6)
+	var rel := steal_aim - pos
+	steal_hand = 1.0 if rel.dot(right_vec()) >= 0.0 else -1.0
+	steal_hit = false
+
+
+## The swiping hand's path (world): from up and outside, down and across
+## through the aim point, so a swipe sweeps through the space the ball is in.
+func steal_reach_point() -> Vector3:
+	var u := clampf((state_t - 0.02) / 0.24, 0.0, 1.0)
+	var e := u * u * (3.0 - 2.0 * u)
+	var side := right_vec() * steal_hand
+	var a := steal_aim + Vector3.UP * 0.3 + side * 0.22 - forward_vec() * 0.12
+	var b := steal_aim - Vector3.UP * 0.14 - side * 0.2 + forward_vec() * 0.12
+	return a.lerp(b, e)
+
+
+## A dribbler keeps the ball out of a close defender's body: the bounce is
+## pulled in and round to the side away from them, as far as the arm allows.
+## Drive straight into someone and there's nowhere left to put it.
+func _keep_ball_clear(target: Vector3) -> Vector3:
+	const REACH := 0.62          # furthest the dribble can be from the hips
+	var inv := global_transform.affine_inverse()
+	var t := target
+	for d in game.teams[1 - team]:
+		var dl: Vector3 = inv * d.global_position
+		if Vector2(dl.x, dl.z).length() > 1.6:
+			continue
+		# clear of their feet too: a wide stance takes up more floor
+		var spread := 0.0
+		for a in d.rig.ankle_world:
+			spread = maxf(spread, Vector2(a.x - d.pos.x, a.z - d.pos.z).length())
+		var clear := clampf(spread + 0.2, 0.45, 0.68)
+		var off := Vector2(t.x - dl.x, t.z - dl.z)
+		if off.length() >= clear:
+			continue
+		var away := off.normalized() if off.length() > 0.01 else Vector2(dribble_side, 0.0)
+		var want := Vector2(dl.x, dl.z) + away * clear
+		if want.length() > REACH:
+			want = want.normalized() * REACH
+		t.x = want.x
+		t.z = want.y
+	return t
 
 
 func has_ball() -> bool:
@@ -323,6 +383,7 @@ func sim(dt: float, inp) -> void:
 				_set_state(State.STEAL)
 				_steal_done = false
 				steal_cd = 0.9
+				_aim_steal()
 			elif not with_ball and inp.jump_pressed and on_ground():
 				_set_state(State.CONTEST)
 				vy = 3.6
@@ -332,9 +393,6 @@ func sim(dt: float, inp) -> void:
 			if on_ground() and state_t > 0.2:
 				_set_state(State.NORMAL)
 		State.STEAL:
-			if not _steal_done and state_t >= 0.14:
-				_steal_done = true
-				game.try_steal(self)
 			if state_t >= 0.38:
 				_set_state(State.NORMAL)
 		State.PASSING:
@@ -420,8 +478,13 @@ func sim(dt: float, inp) -> void:
 	pos.x = clampf(pos.x, -Court.HALF_L - 0.8, Court.HALF_L + 0.8)
 	pos.z = clampf(pos.z, -Court.HALF_W - 0.8, Court.HALF_W + 0.8)
 
+	# hanging on the rim: held up by the arms until letting go
+	if hang_t > 0.0:
+		hang_t -= dt
+		vel = Vector3.ZERO
+		vy = 0.0
 	# jumping
-	if jump_y > 0.0 or vy > 0.0:
+	elif jump_y > 0.0 or vy > 0.0:
 		vy -= GRAVITY * dt
 		jump_y += vy * dt
 		_air_peak = maxf(_air_peak, jump_y)
@@ -821,7 +884,13 @@ func _update_shot(inp, shoot_edge: bool, stick_on: bool) -> void:
 		shot_released = true
 		release_t = state_t
 		spin_angle = 0.0
+		var at: Vector3 = held_ball_world()
 		game.release_shot(self, shot_fill)
+		# a dunk thrown down at the rim: grab it and hang
+		var rim: Vector3 = game.hoop_of(team)
+		if shot_type in DUNKS and jump_y > 0.35 and Vector2(at.x - rim.x, at.z - rim.z).length() < 0.75:
+			hang_t = HANG_TIME
+			hang_grip = rim - hoop_dir() * Court.RIM_R + Vector3(0.0, 0.02, 0.0)
 	if shot_released and on_ground() and state_t - release_t > 0.25:
 		_set_state(State.NORMAL)
 
@@ -881,6 +950,13 @@ func _update_ball_local(dt: float) -> void:
 			pocket = Vector3(0.35 * shot_hand, 1.3, 0.1)
 		var a := _gather_from.lerp(pocket, clampf(k * 2.0, 0.0, 1.0))
 		var target_pt := a.lerp(_set_point(), clampf(k * 2.0 - 1.0, 0.0, 1.0))
+		if shot_type in DUNKS and jump_y > 0.05:
+			# in the air the hand takes the ball to the front of the rim
+			var hoop: Vector3 = game.hoop_of(team)
+			var lip: Vector3 = hoop - hoop_dir() * 0.1 + Vector3(0.0, 0.16, 0.0)
+			var lip_l: Vector3 = global_transform.affine_inverse() * lip
+			if lip_l.distance_to(target_pt) < 1.1:
+				target_pt = target_pt.lerp(lip_l, clampf(jump_y / 0.6, 0.0, 1.0))
 		if shot_type == "ALLEY-OOP":
 			ball_local = ball_local.lerp(_set_point(), 1.0 - exp(-18.0 * dt))
 		else:
@@ -961,6 +1037,7 @@ func _update_ball_local(dt: float) -> void:
 			"BEHIND THE BACK":
 				fwd = lerpf(fwd, -0.3, bell)       # wrapped behind the hips
 	var target := Vector3(lateral, y, fwd)
+	target = _keep_ball_clear(target)
 
 	# blend in from wherever the ball was caught
 	if _catch_t < 1.0:

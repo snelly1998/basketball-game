@@ -27,12 +27,16 @@ var _look := Vector3.ZERO
 var _drive_dir := 1.0       # which basket the drive camera faces (+1 / -1 along X)
 var showcase := false       # demo recording: CPU vs CPU, the camera alternates
 var _showcase_t := 0.0
+var _skip := 0.0
 const SHOWCASE_CUT := 15.0
 
 
 func _ready() -> void:
 	randomize()
 	var args := OS.get_cmdline_user_args()
+	for a in args:
+		if a.begins_with("--seed="):
+			seed(int(a.substr(7)))        # same seed, same game (with --fixed-fps 60)
 	_build_environment()
 	cam = Camera3D.new()
 	cam.fov = 46.0
@@ -74,6 +78,12 @@ func _ready() -> void:
 		if a == "--showcase":
 			showcase = true
 			hud.show_help = false
+		if a == "--clean":
+			hud.show_help = false
+		if a.begins_with("--scenario="):
+			game.start_scenario(a.substr(11))
+		if a.begins_with("--skip="):
+			_skip = float(a.substr(7))
 		if a.begins_with("--screenshot="):
 			var parts: PackedStringArray = a.substr(13).split(":")
 			_shot_path = parts[0]
@@ -113,7 +123,25 @@ func _build_environment() -> void:
 		add_child(o)
 
 
+## --skip=S plays the first S seconds of the match before the first frame is
+## drawn, frame by frame at 60 Hz exactly as a --fixed-fps 60 run would, so a
+## seeded game can be recorded from the middle.
+func _skip_ahead() -> void:
+	var frames := int(_skip * 60.0)
+	_skip = 0.0
+	for f in frames:
+		game.tick(1.0 / 60.0)
+		for p in game.players:
+			p.rig.update_pose(1.0 / 60.0)
+		if game.phase == "final":
+			break
+	for i in 30:
+		_update_camera(0.2)
+
+
 func _process(delta: float) -> void:
+	if _skip > 0.0:
+		_skip_ahead()
 	var pause_down := Input.is_physical_key_pressed(KEY_P) or Input.is_physical_key_pressed(KEY_ESCAPE)
 	if pause_down and not _prev_pause:
 		paused = not paused

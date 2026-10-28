@@ -18,17 +18,24 @@ const FPS := 60.0           # library frames are resampled to this rate
 const FADE := 0.12          # seconds crossfaded where a loop wraps
 const STAND_TRAVEL := 3.0   # loop cost per metre the root wanders in a standing loop
 
-## name, candidate clips (the cleanest loop wins), set ("ball" or "free"),
-## search window start, end (s, -1 = clip end), shortest loop (s)
+## name, candidate clips (the cleanest loop wins; "clip@start-end" narrows
+## the search window for that clip), set ("ball", "free" or "def"), search
+## window start, end (s, -1 = clip end), shortest loop (s), and options:
+## "face" keeps the frame on the way the hips face (defensive slides move
+## sideways) instead of the way they travel. Names ending in "stand" are
+## played by time, the feet placed by the game.
 const SPECS := [
-	["ball_stand", "06_13", "ball", 0.2, -1.0, 2.5],
-	["ball_walk", "102_26|102_23|102_24|102_25|102_28|102_33", "ball", 0.15, -1.0, 0.9],
-	["ball_jog", "102_17|102_16|102_18|102_19|102_30|102_31", "ball", 0.1, -1.0, 0.65],
-	["ball_run", "102_13|102_02|102_14", "ball", 0.1, -1.0, 0.55],
-	["free_walk", "08_01", "free", 0.1, -1.0, 0.8],
-	["free_jog", "35_17|35_22|16_35", "free", 0.1, -1.0, 0.6],
-	["free_run", "09_01|09_02|09_03", "free", 0.05, -1.0, 0.55],
-	["free_sprint", "102_06|102_05|102_07", "free", 0.05, -1.0, 0.45],
+	["ball_stand", "06_13", "ball", 0.2, -1.0, 2.5, {}],
+	["ball_walk", "06_04|06_05|06_03|06_02", "ball", 0.3, -1.0, 0.9, {}],
+	["ball_jog", "102_17|102_16|102_18|102_19|102_30|102_31", "ball", 0.1, -1.0, 0.65, {}],
+	["ball_run", "102_13|102_14", "ball", 0.1, -1.0, 0.55, {}],
+	["free_walk", "08_01", "free", 0.1, -1.0, 0.8, {}],
+	["free_jog", "35_17|35_22|16_35", "free", 0.1, -1.0, 0.6, {}],
+	["free_run", "09_01|09_02|09_03", "free", 0.05, -1.0, 0.55, {}],
+	["free_sprint", "102_06|102_05|102_07", "free", 0.05, -1.0, 0.45, {}],
+	# defence (CMU 102_22-28 are a basketball player's defensive moves)
+	["def_stand", "102_24@1.85-2.75|102_25@2.0-2.6", "def", 0.0, -1.0, 0.3, {"face": true}],
+	["def_slide", "102_28@2.7-3.8|102_28@1.4-2.3|102_27@0.3-1.35", "def", 0.0, -1.0, 0.35, {"face": true}],
 ]
 
 ## The jump shot: clip, then clip times (s) for the start of the dip, take-off,
@@ -38,12 +45,12 @@ const JUMPER := ["06_15", 2.15, 2.68, 3.18, 3.45]
 static var _lib = null
 
 var entries := {}            # name -> entry Dictionary (and name + "_m" for the mirror image)
-var sets := {"ball": [], "free": []}   # entries per set, sorted by speed (both hands for "ball")
+var sets := {"ball": [], "free": [], "def": []}   # entries per set, sorted by speed (both hands for "ball")
 var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 1
+const VERSION := 2
 
 
 ## The shared library: read from the baked file when it matches these specs,
@@ -95,14 +102,24 @@ func _load_baked() -> bool:
 func _build() -> void:
 	for sp in SPECS:
 		var e := {}
-		for clip_name in sp[1].split("|"):
+		for cand_spec in sp[1].split("|"):
+			var clip_name: String = cand_spec.get_slice("@", 0)
+			var t0: float = sp[3]
+			var t1: float = sp[4]
+			if cand_spec.contains("@"):
+				var r: PackedFloat64Array = cand_spec.get_slice("@", 1).split_floats("-")
+				t0 = r[0]
+				t1 = r[1]
 			var b = Bvh.load_file("res://assets/mocap/cmu/%s.bvh" % clip_name)
 			if b == null:
 				continue
 			var c = Clip.from_bvh(b, clip_name)
 			if c.missing.has("ankle_l"):
 				continue
-			var cand := _make_entry(sp[0], c, sp[2], sp[3], sp[4], sp[5])
+			var t_start := Time.get_ticks_msec()
+			var cand := _make_entry(sp[0], c, sp[2], t0, t1, sp[5], sp[6])
+			if OS.get_environment("LIB_DEBUG") != "":
+				print("  %s from %s: %d ms, %s" % [sp[0], cand_spec, Time.get_ticks_msec() - t_start, "ok" if not cand.is_empty() else "none"])
 			if cand.is_empty() or (not cand["stand"] and cand["cycles"] == 0):
 				continue
 			if e.is_empty() or cand["loop_err"] < e["loop_err"]:
@@ -139,7 +156,7 @@ static func _resample(c) -> Array:
 	return out
 
 
-func _make_entry(nm: String, c, set_name: String, t0: float, t1: float, min_len: float) -> Dictionary:
+func _make_entry(nm: String, c, set_name: String, t0: float, t1: float, min_len: float, opts: Dictionary) -> Dictionary:
 	var w := _resample(c)
 	var n := w.size()
 	if n < 20:
@@ -180,7 +197,7 @@ func _make_entry(nm: String, c, set_name: String, t0: float, t1: float, min_len:
 			face += Vector3.UP.cross(Vector3(across.x, 0.0, across.z)).normalized()
 		face = face.normalized()
 		var hd := face
-		if vel.length() > 0.6:
+		if vel.length() > 0.6 and not opts.get("face", false):
 			hd = vel.normalized()
 		heading.append(hd)
 	# body-frame poses
@@ -256,8 +273,15 @@ func _make_entry(nm: String, c, set_name: String, t0: float, t1: float, min_len:
 			arr.append(down)
 		contact[side] = _clean(arr)
 	var speed := _root_travel(root, la, lb) / (L / FPS)
+	# the way the loop travels, in its own frame (+Z forward, +X right)
+	var mid := (la + lb) / 2
+	var trav: Vector3 = root[lb] - root[la]
+	var hf: Vector3 = heading[mid]
+	var dir := Vector3(trav.dot(Vector3(-hf.z, 0.0, hf.x)) * sign_fix, 0.0, trav.dot(hf))
+	dir = dir.normalized() if dir.length() > 0.05 else Vector3(0, 0, 1)
 	var e := {"name": nm, "set": set_name, "poses": loop, "contact": contact, "speed": speed,
-		"len": L, "stand": stand, "mirror": false, "loop_err": best, "src": c.name, "from": la / FPS}
+		"len": L, "stand": stand, "mirror": false, "loop_err": best, "src": c.name, "from": la / FPS,
+		"dir": dir}
 	# which hand bounces the ball
 	var lows := [0, 0]
 	for d in loop:
@@ -453,6 +477,7 @@ func _mirror(e: Dictionary) -> Dictionary:
 	m["poses"] = poses
 	m["contact"] = [e["contact"][1], e["contact"][0]]
 	m["ball_hand"] = -e["ball_hand"]
+	m["dir"] = Vector3(-e["dir"].x, 0.0, e["dir"].z)
 	if e["cycles"] > 0:
 		# the mirror lands right first: shift by half a cycle so it starts on the left
 		var L: int = e["len"]

@@ -43,6 +43,9 @@ var shot_clock := SHOT_CLOCK
 var phase := "live"                # live, dead, buzzer, break, final
 var phase_t := 0.0
 var next_inbound := {}
+var sim_time := 0.0                # seconds of match simulated (for finding moments to record)
+var scenario := ""                 # a set play for testing and recording (--scenario=NAME)
+var _sc := {}
 var grace := 0.0                   # seconds after an inbound with no steal attempts
 
 var last_shot := {}                # feedback for the HUD
@@ -113,6 +116,8 @@ static func flat_dist(a: Vector3, b: Vector3) -> float:
 
 
 func _show_banner(text: String, t: float) -> void:
+	if autoplay:
+		print("@%.2f %s" % [sim_time, text])
 	banner = text
 	banner_t = t
 	if autoplay:
@@ -124,6 +129,7 @@ func _show_banner(text: String, t: float) -> void:
 func tick(dt: float) -> void:
 	if phase == "final":
 		return
+	sim_time += dt
 	banner_t = maxf(0.0, banner_t - dt)
 	grace = maxf(0.0, grace - dt)
 	if not last_shot.is_empty():
@@ -137,6 +143,8 @@ func tick(dt: float) -> void:
 			inputs[p] = ai.think(p, self, dt)
 	if user_player != null and human.switch_pressed and not autoplay:
 		_switch_user()
+	if scenario != "":
+		_scenario_inputs(inputs, dt)
 
 	for p in players:
 		if p == ball.holder and inputs[p].screen:
@@ -148,10 +156,15 @@ func tick(dt: float) -> void:
 	_separate()
 
 	if ball.holder != null:
+		var was: Vector3 = ball.position
 		ball.position = ball.holder.held_ball_world()
-		ball.vel = ball.holder.vel
+		ball.vel = (ball.position - was) / dt if (ball.position - was).length() < 0.5 else ball.holder.vel
+		if phase_is_live():
+			_hand_contacts()
 	else:
 		ball.step(dt)
+		if phase_is_live() and ball.in_shot and not ball.rim_touched:
+			_block_contacts()
 		if phase_is_live():
 			_check_catches()
 			if phase_is_live():
@@ -747,18 +760,7 @@ func release_shot(p, fill: float) -> void:
 	}
 
 	if autoplay:
-		print("  shot t%d %s %s d=%.1f fill=%.2f/%.2f %s c=%.2f hit=%.2f p=%.2f" % [p.team, p.role, kind, dist, fill, p.ai_release_at, grade, contest, contact, make_p])
-
-	# blocks: a high, close hand from a defender in the air
-	if blocker != null and contest > 0.88 and blocker.jump_y > 0.15 and randf() < 0.18 * sp["contest"]:
-		var away := Vector3(start.x - hoop.x, 0.0, start.z - hoop.z).normalized()
-		ball.vel = away * randf_range(3.0, 5.0) + Vector3(randf_range(-1.5, 1.5), -0.5, randf_range(-1.5, 1.5))
-		ball.in_shot = false
-		ball.last_touch_team = blocker.team
-		last_shot["grade"] = "BLOCKED"
-		last_shot["chance"] = 0.0
-		_show_banner("BLOCKED!", 1.2)
-		return
+		print("  @%.2f shot t%d %s %s d=%.1f fill=%.2f/%.2f %s c=%.2f hit=%.2f p=%.2f" % [sim_time, p.team, p.role, kind, dist, fill, p.ai_release_at, grade, contest, contact, make_p])
 
 	var made := randf() < make_p
 	last_shot["made"] = made
@@ -963,6 +965,156 @@ func call_screen(handler) -> void:
 		print("  screen by t%d %s for %s" % [best.team, best.role, handler.role])
 
 
+## Distance from a point to the segment a hand moved along this frame.
+static func _seg_dist(pt: Vector3, a: Vector3, b: Vector3) -> float:
+	var ab := b - a
+	var l2 := ab.length_squared()
+	if l2 < 0.000001:
+		return pt.distance_to(a)
+	var u := clampf((pt - a).dot(ab) / l2, 0.0, 1.0)
+	return pt.distance_to(a + ab * u)
+
+
+const HAND_R := 0.06          # a hand's reach around its centre for touching the ball
+const LIMB_MAX_V := 9.0       # m/s: fastest a leg segment really moves (filters pose snaps)
+const GRIP := 2.2             # m/s: a hit on a ball in the palm has to change its speed this much
+
+
+## The ball is only lost to what touches it, and goes where the touch sends
+## it. A swipe that meets the ball knocks it along the hand's motion; one that
+## meets it in the dribbler's palm has to hit hard enough to beat their grip.
+## A dribble that meets a defender's shin, knee or foot bounces off that leg.
+func _hand_contacts() -> void:
+	var h = ball.holder
+	if h.state == Player.State.SHOOTING or grace > 0.0:
+		return
+	var bp: Vector3 = ball.position
+	var in_palm: bool = h.dribble_phase < 0.1 or h.dribble_phase > 0.9 or h.protecting or h.posting
+	for p in teams[1 - h.team]:
+		if p.state == Player.State.STEAL and not p.steal_hit and p.state_t > 0.04 and p.state_t < 0.34:
+			var k: int = 1 if p.steal_hand > 0.0 else 0
+			var a: Vector3 = p.rig.hand_prev[k]
+			var b: Vector3 = p.rig.hand_world[k]
+			var hit := _seg_closest(bp, a, b)
+			if bp.distance_to(hit) < Ball.R + HAND_R:
+				p.steal_hit = true
+				var nv := _bounce(ball.vel, p.rig.hand_vel[k].limit_length(14.0), _normal(bp, hit, p.rig.hand_vel[k]), 0.45, 0.35)
+				# held in the palm, the dribbler's hand moves with the ball: the
+				# hit has to change its speed by more than the grip can hold
+				var grip := GRIP if in_palm else 0.0
+				if (nv - ball.vel).length() > grip:
+					_knock_loose(h, p, nv, "STRIPPED!" if in_palm else "POKED LOOSE!")
+					return
+		if not in_palm:
+			var leg := _leg_contact(p, bp)
+			if not leg.is_empty():
+				var nv2 := _bounce(ball.vel, leg["v"], leg["n"], 0.55, 0.25)
+				if OS.get_environment("LEG_DEBUG") != "":
+					print("    leg %s: ball %.2f,%.2f,%.2f  def-hold %.2f  ball-def %.2f  ball-hold %.2f  phase %.2f  legv %.1f" % [leg["part"], bp.x, bp.y, bp.z, flat_dist(p.pos, h.pos), flat_dist(bp, p.pos), flat_dist(bp, h.pos), h.dribble_phase, leg["v"].length()])
+				_knock_loose(h, p, nv2, "OFF THE LEG!" if leg["part"] != "foot" else "OFF THE FOOT!")
+				ball.position = leg["at"] + leg["n"] * (Ball.R + leg["r"] + 0.005)
+				return
+
+
+static func _seg_closest(pt: Vector3, a: Vector3, b: Vector3) -> Vector3:
+	var ab := b - a
+	var l2 := ab.length_squared()
+	if l2 < 0.000001:
+		return a
+	return a + ab * clampf((pt - a).dot(ab) / l2, 0.0, 1.0)
+
+
+## Contact normal from the body part to the ball centre (falls back to the
+## part's motion if the centres coincide).
+static func _normal(ball_p: Vector3, at: Vector3, part_v: Vector3) -> Vector3:
+	var n := ball_p - at
+	if n.length() > 0.001:
+		return n.normalized()
+	return part_v.normalized() if part_v.length() > 0.01 else Vector3.UP
+
+
+## Ball off a body part much heavier than it: the speed into the surface
+## comes back scaled by restitution e, the speed along it keeps (1 - mu),
+## all measured against the part's own motion.
+static func _bounce(ball_v: Vector3, part_v: Vector3, n: Vector3, e: float, mu: float) -> Vector3:
+	var rel := ball_v - part_v
+	var vn := rel.dot(n)
+	if vn >= 0.0:
+		# touching but already separating: the part still drags it along
+		return ball_v + n * maxf(0.0, part_v.dot(n) - ball_v.dot(n))
+	var rel_t := rel - n * vn
+	return part_v + n * (-vn * e) + rel_t * (1.0 - mu)
+
+
+## The first leg segment (thigh, shin, foot) of player p the ball overlaps,
+## with the contact point, normal, the segment's velocity there and radius.
+func _leg_contact(p, bp: Vector3) -> Dictionary:
+	var lw: Array = p.rig.leg_world
+	var lp: Array = p.rig.leg_prev
+	if lw.size() < 8 or bp.y > 1.1:
+		return {}
+	for side in 2:
+		var o := side * 4
+		for sg in [[0, 1, 0.075, "thigh"], [1, 2, 0.055, "shin"], [2, 3, 0.05, "foot"]]:
+			var a: Vector3 = lw[o + sg[0]]
+			var b: Vector3 = lw[o + sg[1]]
+			var at := _seg_closest(bp, a, b)
+			if bp.distance_to(at) < Ball.R + sg[2]:
+				var ab := b - a
+				var u := 0.0 if ab.length_squared() < 0.000001 else clampf((at - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
+				var was: Vector3 = (lp[o + sg[0]] as Vector3).lerp(lp[o + sg[1]], u)
+				var v: Vector3 = ((at - was) / maxf(p.rig.frame_dt, 0.001)).limit_length(LIMB_MAX_V)
+				return {"at": at, "n": _normal(bp, at, v), "v": v, "r": sg[2], "part": sg[3]}
+	return {}
+
+
+func _knock_loose(h, by, v: Vector3, text: String) -> void:
+	ball.holder = null
+	ball.vel = v
+	ball.is_pass = false
+	ball.in_shot = false
+	ball.last_touch_team = by.team
+	h.catch_cd = 0.5
+	by.catch_cd = 0.12
+	stats["steals"] = stats.get("steals", 0) + 1
+	_show_banner(text, 1.0)
+	if autoplay:
+		print("  loose t%d %s by %s: %s" % [h.team, h.role, by.role, text])
+
+
+## A shot on its way up meets a defender's hand: it bounces off the hand,
+## taking some of the hand's speed. Nothing is decided by dice.
+func _block_contacts() -> void:
+	var bp: Vector3 = ball.position
+	var st: int = ball.shot.get("team", -1)
+	if st < 0:
+		return
+	for p in teams[1 - st]:
+		if p.jump_y < 0.05 and bp.y > 2.2:
+			continue
+		for k in 2:
+			var a: Vector3 = p.rig.hand_prev[k]
+			var b: Vector3 = p.rig.hand_world[k]
+			if _seg_dist(bp, a, b) < Ball.R + HAND_R:
+				var at := _seg_closest(bp, a, b)
+				var hv: Vector3 = p.rig.hand_vel[k]
+				var nrm := _normal(bp, at, hv)
+				if (ball.vel - hv).dot(nrm) >= 0.0:
+					continue
+				ball.vel = _bounce(ball.vel, hv, nrm, 0.4, 0.3)
+				ball.position = at + nrm * (Ball.R + HAND_R + 0.005)
+				ball.in_shot = false
+				ball.last_touch_team = p.team
+				last_shot["grade"] = "BLOCKED"
+				last_shot["chance"] = 0.0
+				last_shot["made"] = false
+				stats["blocks"] = stats.get("blocks", 0) + 1
+				_show_banner("BLOCKED!", 1.2)
+				if autoplay:
+					print("  blocked t%d by %s" % [st, p.role])
+				return
+
+
 func try_steal(p) -> void:
 	var h = ball.holder
 	if h == null or h.team == p.team or grace > 0.0:
@@ -992,3 +1144,93 @@ func try_steal(p) -> void:
 		ball.last_touch_team = p.team
 		h.catch_cd = 0.5
 		_show_banner("STEAL!", 1.0)
+
+
+# ---------------------------------------------------------------- set plays
+
+## A set play the CPU runs from a fixed start, for testing one situation and
+## recording it. The scripted players only press buttons; the outcome is
+## still decided by the simulation (a block only happens if a hand meets the
+## ball). block_layup: a wing drives baseline-side past his man and lays it up
+## into a rim protector waiting at the restricted area.
+func start_scenario(name: String) -> void:
+	scenario = name
+	if name != "block_layup":
+		return
+	var s := float(attack_side(0))
+	var hx: float = Court.RIM_X * s
+	_reset_positions(0)
+	var side := 1.0 if randf() < 0.5 else -1.0
+	var drv = teams[0][1]
+	var big = teams[1][4]
+	var trail = teams[1][1]
+	var spots := [Vector3(hx - s * 7.5, 0.0, -side * 1.5), Vector3(hx - s * 6.5, 0.0, -side * 6.2),
+		Vector3(hx - s * 1.0, 0.0, -side * 6.8), Vector3(hx - s * 4.5, 0.0, -side * 4.0)]
+	var k := 0
+	for p in teams[0]:
+		if p != drv:
+			p.pos = spots[k]
+			k += 1
+	k = 0
+	for p in teams[1]:
+		if p != big and p != trail:
+			p.pos = spots[[0, 1, 3][k]].lerp(Vector3(hx, 0.0, 0.0), 0.2)
+			k += 1
+	drv.pos = Vector3(hx - s * randf_range(6.2, 7.0), 0.0, side * randf_range(2.6, 3.6))
+	trail.pos = drv.pos + Vector3(-s * 0.9, 0.0, -side * 0.5)
+	big.pos = Vector3(hx - s * randf_range(1.2, 1.7), 0.0, side * randf_range(0.0, 0.7))
+	for p in players:
+		p.facing = atan2(s if p.team == 0 else -s, 0.0)
+		p.sync_transform()
+	_inbound(0, drv.pos)
+	grace = 99.0
+	_sc = {"drv": drv, "big": big, "t": 0.0, "shot": false, "jumped": false,
+		"lead": randf_range(0.0, 0.12), "aim_z": randf_range(-0.4, 0.4)}
+
+
+func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
+	if _sc.is_empty():
+		return
+	_sc["t"] += dt
+	var drv = _sc["drv"]
+	var big = _sc["big"]
+	var hoop := hoop_of(0)
+	var ind = inputs[drv]
+	var inb = inputs[big]
+	if ball.holder == drv and drv.state == Player.State.NORMAL and not _sc["shot"]:
+		# attack the rim, aiming a little off the defender
+		var aim := Vector3(hoop.x, 0.0, _sc["aim_z"])
+		var to := Vector2(aim.x - drv.pos.x, aim.z - drv.pos.z)
+		ind.move = to.normalized()
+		ind.sprint = true
+		ind.shoot = false
+		ind.pass_pressed = false
+		ind.stick_flick = Vector2.ZERO
+		ind.shot_stick = Vector2.ZERO
+		ind.screen = false
+		ind.lt = false
+		if flat_dist(drv.pos, hoop) < 2.45:
+			_sc["shot"] = true
+			ind.shoot = true
+			ind.sprint = false
+	elif _sc["shot"] and drv.state == Player.State.SHOOTING and not drv.shot_released:
+		# hold through the gather, let it go at the top of the jump
+		ind.shoot = drv.state_t < float(drv.shot_params()["jump_at"]) + 0.16
+		ind.sprint = false
+		ind.move = Vector2(hoop.x - drv.pos.x, hoop.z - drv.pos.z).normalized()
+	# the rim protector holds his ground between ball and rim, then goes up
+	if not _sc["jumped"]:
+		var guard := Vector3(hoop.x, 0.0, 0.0).lerp(drv.pos, 0.3)
+		var to_g := Vector2(guard.x - big.pos.x, guard.z - big.pos.z)
+		inb.move = to_g.normalized() * clampf(to_g.length() * 2.0, 0.0, 1.0) if to_g.length() > 0.15 else Vector2.ZERO
+		inb.sprint = false
+		inb.steal_pressed = false
+		inb.hands_up = true
+		inb.jump_pressed = false
+		if drv.state == Player.State.SHOOTING:
+			var jt: float = float(drv.shot_params()["jump_at"])
+			if drv.state_t >= jt - 0.12 + _sc["lead"]:
+				_sc["jumped"] = true
+				inb.jump_pressed = true
+				var to_b := Vector2(drv.pos.x - big.pos.x, drv.pos.z - big.pos.z)
+				inb.move = to_b.normalized()

@@ -18,8 +18,8 @@ func _initialize() -> void:
 			var hips := 0.0
 			for d in e["poses"]:
 				hips += d["pelvis"].y
-			print("%-14s %-6s from %.2fs len %.2fs speed %.2f cycles %d (%.2f Hz) hand %+.0f err %.3f hips %.2f" % [e["name"], e["src"], e["from"],
-				e["len"] / MotionLib.FPS, e["speed"], e["cycles"], MotionLib.cycle_hz(e) if e["cycles"] > 0 else 0.0,
+			print("%-14s %-6s from %.2fs len %.2fs speed %.2f dir %s cycles %d (%.2f Hz) hand %+.0f err %.3f hips %.2f" % [e["name"], e["src"], e["from"],
+				e["len"] / MotionLib.FPS, e["speed"], e.get("dir", Vector3.ZERO), e["cycles"], MotionLib.cycle_hz(e) if e["cycles"] > 0 else 0.0,
 				e["ball_hand"], e["loop_err"], hips / e["len"]])
 			print("    " + pat)
 	quit()
