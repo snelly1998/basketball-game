@@ -119,6 +119,8 @@ var step_window := 0.0      # a shot inside this window after a stepback is a st
 var fake_window := 0.0      # after a pump fake, a shot near the rim is an up-and-under
 var spin_angle := 0.0
 var _spin_wait := -1.0      # spin called: waiting for the ball to come up into the palm (-1 = in hand)
+var spin_loose := false     # mid-spin: the ball is bouncing on its own, no hand on it
+var _spin_rel := Vector3.INF   # world: where the ball was pushed down to start the spin
 var last_move := ""
 var last_move_t := 9.0
 var _down_tap_t := 9.0      # time since a right-stick tap down (rhythm shot = down, then up)
@@ -867,6 +869,62 @@ func _read_post_moves(inp, move3: Vector3) -> void:
 			_begin_move("STEP-AWAY")
 
 
+## A spin, as it's really done: the hand pounds the ball down beside him as
+## he plants and turns, it bounces once on its own (no hand on it, so it
+## doesn't turn with him), and the same hand picks it up as he comes round
+## facing up the floor again. Worked out in the world, where the ball
+## really is, then put back in the body's frame.
+func _spin_ball(pocket: Vector3, top: float) -> Vector3:
+	const K_REL := 0.12      # push: just as the turn gets going
+	const K_CATCH := 0.92    # back in the hand just before the turn ends
+	var dur: float = MOVES[move_kind]["t"]
+	var k := clampf(move_t / dur, 0.0, 1.0)
+	var xf := Transform3D(Basis(Vector3.UP, facing + spin_angle), pos + Vector3(0.0, jump_y, 0.0))
+	if k < K_REL or _spin_rel == Vector3.INF and k < K_CATCH:
+		_spin_rel = xf * (pocket * size)
+		return pocket
+	# where the hand will be when the turn ends: same hand, same pocket,
+	# facing up the floor again, carried on by the run
+	var end_xf := Transform3D(Basis(Vector3.UP, facing), pos + vel * maxf(dur * K_CATCH - move_t, 0.0) + Vector3(0.0, jump_y, 0.0))
+	var catch_w: Vector3 = end_xf * (Vector3(pocket.x, top, pocket.z) * size)
+	if k >= K_CATCH:
+		return Vector3(pocket.x, top, pocket.z)
+	var t := move_t - dur * K_REL
+	var T := dur * (K_CATCH - K_REL)
+	var w := _spin_rel.lerp(catch_w, t / T)
+	w.y = _bounce_y(_spin_rel.y, catch_w.y, T, t)
+	spin_loose = k < 0.84      # the hand comes back to meet it
+	return xf.affine_inverse() * w / size
+
+
+## Height of a ball pushed down from h0 that bounces once and rises to h1 at
+## time T, at time t (metres, seconds): gravity, floor, rebound DRIBBLE_E.
+static func _bounce_y(h0: float, h1: float, T: float, t: float) -> float:
+	const G := 9.81
+	var r := BALL_R
+	var lo := 0.0
+	var hi := 20.0
+	var v0 := 0.0
+	var tf := 0.0
+	var vu := 0.0
+	for _i in 40:
+		v0 = (lo + hi) * 0.5
+		var vi := sqrt(v0 * v0 + 2.0 * G * maxf(h0 - r, 0.0))
+		tf = (vi - v0) / G
+		vu = vi * DRIBBLE_E
+		# rising from the floor to h1
+		var disc := vu * vu - 2.0 * G * maxf(h1 - r, 0.0)
+		var tr := (vu - sqrt(maxf(disc, 0.0))) / G if disc >= 0.0 else 9.0
+		if tf + tr > T:
+			lo = v0
+		else:
+			hi = v0
+	if t < tf:
+		return h0 - v0 * t - 0.5 * G * t * t
+	var u := t - tf
+	return r + vu * u - 0.5 * G * u * u
+
+
 ## The ball is up in the hand (the top of the bounce), not on its way down or up.
 func _ball_in_palm() -> bool:
 	return dribble_phase > 0.9 or dribble_phase < 0.06
@@ -1319,12 +1377,6 @@ func _update_ball_local(dt: float) -> void:
 
 	var lateral := dribble_side * 0.3
 	var fwd := 0.3 + spd * 0.06
-	if (move_kind == "SPIN" or move_kind == "POST SPIN") and _spin_wait < 0.0:
-		# palmed and pulled in to the hip on the outside of the turn, so it
-		# comes round with the body and goes back down on the far side
-		var sk := sin(PI * clampf(move_t / float(MOVES[move_kind]["t"]), 0.0, 1.0))
-		lateral = dribble_side * lerpf(0.3, 0.4, sk)
-		fwd = lerpf(fwd, 0.04, sk)
 	# backpedalling: the ball is pulled back to the hip, away from the man in front
 	var back_v := clampf(-vel.dot(forward_vec()) / 2.0, 0.0, 1.0)
 	fwd = lerpf(fwd, 0.06, back_v)
@@ -1412,6 +1464,11 @@ func _update_ball_local(dt: float) -> void:
 		lateral = lerpf(_settle_from.x, lateral, sw)
 		fwd = lerpf(_settle_from.y, fwd, sw)
 	var target := Vector3(lateral, y, fwd)
+	spin_loose = false
+	if (move_kind == "SPIN" or move_kind == "POST SPIN") and _spin_wait < 0.0:
+		target = _spin_ball(target, top)
+	else:
+		_spin_rel = Vector3.INF
 	target = _keep_ball_clear(target)
 	target = _keep_ball_off_legs(target)
 

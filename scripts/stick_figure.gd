@@ -685,7 +685,7 @@ func update_pose(dt: float) -> void:
 				else:
 					want = 1.0
 					_contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
-			elif st == S_NORMAL and is_equal_approx(dhand, s):
+			elif st == S_NORMAL and is_equal_approx(dhand, s) and not p.spin_loose:
 				want = 1.0
 				_contact_last[i] = Vector3(ball_l.x, ball_l.y + p.dribble_palm_dy + BALL_R / p.size + 0.01, ball_l.z)
 		# letting go of the ball after a push or a hand switch, the arm follows
