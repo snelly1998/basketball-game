@@ -80,6 +80,8 @@ func _ready() -> void:
 			hud.show_help = false
 		if a == "--clean":
 			hud.show_help = false
+		if a.begins_with("--zoom="):
+			cam.fov = 46.0 / maxf(float(a.substr(7)), 0.2)     # tighter shot for recordings
 		if a.begins_with("--scenario="):
 			game.start_scenario(a.substr(11))
 		if a.begins_with("--skip="):
@@ -204,7 +206,7 @@ func _update_camera(delta: float) -> void:
 		desired.z += (1.0 - absf(_drive_dir)) * 14.0
 	elif cam_mode == CamMode.CLOSE:
 		# low on the sideline and tight on the ball, to see the bodies move
-		var fx := clampf(_focus.x, -12.0, 12.0)
+		var fx := clampf(_focus.x, -13.5, 13.5)
 		desired = Vector3(fx, 4.0, 9.0 + _focus.z * 0.6)
 		look = Vector3(fx, 1.0, _focus.z * 0.85)
 	else:

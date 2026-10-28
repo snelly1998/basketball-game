@@ -1155,7 +1155,7 @@ func try_steal(p) -> void:
 ## into a rim protector waiting at the restricted area.
 func start_scenario(name: String) -> void:
 	scenario = name
-	if name != "block_layup":
+	if not name in ["block_layup", "solo_layup", "solo_dunk"]:
 		return
 	var s := float(attack_side(0))
 	var hx: float = Court.RIM_X * s
@@ -1185,7 +1185,16 @@ func start_scenario(name: String) -> void:
 	_inbound(0, drv.pos)
 	grace = 99.0
 	_sc = {"drv": drv, "big": big, "t": 0.0, "shot": false, "jumped": false,
-		"lead": randf_range(0.0, 0.12), "aim_z": randf_range(-0.4, 0.4)}
+		"lead": randf_range(0.0, 0.12), "aim_z": randf_range(-0.4, 0.4), "solo": name != "block_layup",
+		"dunk": name == "solo_dunk"}
+	if _sc["solo"]:
+		# everyone else waits at the other end, so the move can be seen on its own
+		k = 0
+		for p in players:
+			if p != drv:
+				p.pos = Vector3(-hx * 0.55, 0.0, (k - 4.5) * 1.4)
+				p.sync_transform()
+				k += 1
 
 
 func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
@@ -1212,11 +1221,21 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 		if flat_dist(drv.pos, hoop) < 2.45:
 			_sc["shot"] = true
 			ind.shoot = true
-			ind.sprint = false
+			ind.sprint = _sc["dunk"]
 	elif _sc["shot"] and drv.state == Player.State.SHOOTING and not drv.shot_released:
 		# hold through the gather, let it go at the top of the jump
 		ind.shoot = drv.state_t < float(drv.shot_params()["jump_at"]) + 0.16
-		ind.sprint = false
+		ind.sprint = _sc["dunk"]
+	if _sc["solo"]:
+		for p in players:
+			if p != drv:
+				var q = inputs[p]
+				q.move = Vector2.ZERO
+				q.sprint = false
+				q.jump_pressed = false
+				q.steal_pressed = false
+				q.hands_up = false
+		return
 		ind.move = Vector2(hoop.x - drv.pos.x, hoop.z - drv.pos.z).normalized()
 	# the rim protector holds his ground between ball and rim, then goes up
 	if not _sc["jumped"]:

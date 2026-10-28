@@ -24,7 +24,8 @@ godot --path . -- --autoplay
 More options after `--`: `--seed=N` replays the same game (run with
 `--fixed-fps 60`), `--skip=S` jumps S seconds into it, `--camera=close` or
 `--camera=drive` picks the camera, `--clean` hides the help text, and
-`--scenario=block_layup` runs a set play.
+`--scenario=block_layup`, `solo_layup` or `solo_dunk` runs a set play, and
+`--zoom=F` tightens the camera.
 
 ## Controls
 
@@ -176,10 +177,12 @@ for the clips and the credit CMU asks for).
 - Guarding the ball uses the CMU basketball player's defensive stance and
   slides (102_24, 102_27, 102_28), mirrored for sliding the other way.
 - Backpedalling, posting up and screens still use hand-built poses, and
-  shots, passes, contests and bumps are layered on top of the clips. CMU has
-  no real layup or dunk takeoff, so those use the run-up steps from the clips,
-  a built takeoff, the hand reaching for the rim, and a physics hang on the
-  rim (a damped pendulum) before the drop.
+  shots, passes, contests and bumps are layered on top of the clips.
+- CMU has no layups or dunks, so the layup and dunk come from video of a real
+  player turned into 3D with an open pose tracker (see
+  `assets/mocap/video/README.md`): the last plant, takeoff, flight and
+  landing. Dunks then grab the rim and hang (a damped pendulum) before the
+  drop.
 - The clips are baked into `assets/mocap/motion_lib.bin` so the game starts
   quickly. After changing clips or `SPECS`, re-bake with
   `godot --headless --path . -s tests/bake_motion_lib.gd`. When you export

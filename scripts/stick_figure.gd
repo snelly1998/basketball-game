@@ -100,6 +100,8 @@ var _js_w := 0.0            # jump shot clip weight
 var _js_f := 0.0            # frame in the jump shot clip
 var _js_vy0 := 0.0          # take-off speed of this jump
 var _js_on := false
+var _js_name := "jumper"    # which one-shot clip: the jumper, or the layup / dunk from video
+var _js_lock: Array[Vector3] = [Vector3.INF, Vector3.INF]   # planted foot (world) on the last steps
 var _w_hang := 0.0
 var _hang_th := 0.0         # body swing under the rim (radians, + toward the basket)
 var _hang_w := 0.0
@@ -367,6 +369,27 @@ func update_pose(dt: float) -> void:
 			if air:
 				f = js["ankle_l" if i == 0 else "ankle_r"]
 				_foot_swing[i] = -2.0
+				_js_lock[i] = Vector3.INF
+			elif _js_name != "jumper":
+				# last steps into a layup or dunk: a foot the clip has down stays
+				# where it landed while the body carries on over it
+				var cf: Vector3 = js["ankle_l" if i == 0 else "ankle_r"]
+				if cf.y < 0.13:
+					if _js_lock[i] == Vector3.INF:
+						_js_lock[i] = xf * Vector3(cf.x, 0.07, cf.z)
+						_on_plant(s)
+					var lk: Vector3 = to_local * _js_lock[i]
+					if Vector2(lk.x - hips[i].x, lk.z - hips[i].z).length() < max_r * 0.97:
+						f = lk
+						_foot_swing[i] = -1.0
+					else:
+						_js_lock[i] = Vector3.INF
+						f = cf
+						_foot_swing[i] = 0.5
+				else:
+					_js_lock[i] = Vector3.INF
+					f = cf
+					_foot_swing[i] = 0.5
 		elif _mo_feet and not air:
 			f = _mocap_foot(i, s, mo, xf, to_local, hips[i], max_r, dt)
 			var mk: Vector3 = mo["knee_l" if i == 0 else "knee_r"]
@@ -652,6 +675,10 @@ func _ball_track(s: float, shoulder: Vector3, to_local: Transform3D) -> Dictiona
 const LEG_JOINTS := ["knee_l", "ankle_l", "toe_l", "knee_r", "ankle_r", "toe_r"]
 const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER",
 	"POST FADE", "POST HOP"]
+## Shots played from the moves made from video, and how long before the
+## take-off they start (the last plant and knee drive).
+const VIDEO_SHOTS := {"LAYUP": "layup", "HOP LAYUP": "layup", "DUNK": "dunk"}
+const VIDEO_LEAD := 0.3
 
 
 ## The jump shot clip, timed to the game's shot: the dip runs over the
@@ -663,12 +690,22 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 	if lib == null or not lib.entries.has("jumper"):
 		_js_w = 0.0
 		return {}
-	var e: Dictionary = lib.entries["jumper"]
 	var p = player
-	var shooting: bool = st == S_SHOOTING and p.shot_type in JUMP_SHOTS
+	var want_name := ""
+	if st == S_SHOOTING and p.shot_type in JUMP_SHOTS:
+		want_name = "jumper"
+	elif st == S_SHOOTING and VIDEO_SHOTS.has(p.shot_type) and lib.entries.has(VIDEO_SHOTS[p.shot_type]):
+		want_name = VIDEO_SHOTS[p.shot_type]
+	var shooting := want_name != ""
+	var video := want_name != "" and want_name != "jumper"
 	if shooting and not _js_on and not air:
-		_js_on = true
-		_js_vy0 = 0.0
+		# the video moves start on the last plant, not at the start of the gather
+		if not video or p.state_t >= p.jump_time() - VIDEO_LEAD or p.shot_jumped:
+			_js_on = true
+			_js_vy0 = 0.0
+			_js_name = want_name
+			_js_lock = [Vector3.INF, Vector3.INF]
+	var e: Dictionary = lib.entries[_js_name]
 	if _js_on:
 		var take: float = e["takeoff"]
 		var land: float = e["land"]
@@ -677,6 +714,9 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 			var v0 := maxf(_js_vy0, 0.5)
 			var u: float = 0.5 * (1.0 - p.vy / v0) if p.vy > 0.0 else 0.5 + 0.5 * minf(1.0, -p.vy / v0)
 			_js_f = lerpf(take, land, clampf(u, 0.0, 1.0))
+		elif shooting and _js_vy0 == 0.0 and _js_name != "jumper":
+			var lead := minf(VIDEO_LEAD, take / MotionLib.FPS)
+			_js_f = take - clampf(p.jump_time() - p.state_t, 0.0, lead) * MotionLib.FPS
 		elif shooting and _js_vy0 == 0.0:
 			_js_f = take * clampf(p.state_t / maxf(p.jump_time(), 0.05), 0.0, 1.0)
 		else:

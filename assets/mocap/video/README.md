@@ -1,0 +1,20 @@
+# Moves from video
+
+`layup.json` and `dunk.json` were made from video of a real player with an
+open pose tracker, because the CMU database has no layups or dunks.
+
+- Footage: supplementary videos S3 (one-leg layup) and S5 (two-foot dunk) of
+  Erčulj F, Štrumbelj E (2015) "Basketball Shot Types and Shot Success in
+  Different Levels of Competitive Basketball", PLOS ONE 10(6): e0128885,
+  https://doi.org/10.1371/journal.pone.0128885, licensed CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/). Credit them in the game's
+  credits.
+- Tracker: Google MediaPipe Pose Landmarker (heavy), Apache 2.0.
+- Pipeline: `tools/pose/extract.py` (video to 3D landmarks),
+  `tools/pose/to_oneshot.py VIDEO.json OUT.json start takeoff land end`
+  (video frame numbers; smooths, fixes bone lengths, fits to the stick
+  figure, puts a ballistic arc between takeoff and landing),
+  `tools/pose/viz.py` and `sheet.py` to check the result.
+- Layup: frames 58, 75, 97, 104 of S3. Dunk: frames 30, 43, 61, 68 of S5.
+- Other videos in the set: S1 above-head shot, S2 and S7 hooks, S4 tip-in,
+  S6 two-foot layup, S8 layup past a defender, S9 jumper after a dribble.

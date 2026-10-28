@@ -42,6 +42,10 @@ const SPECS := [
 ## landing and back on balance.
 const JUMPER := ["06_15", 2.15, 2.68, 3.18, 3.45]
 
+## Moves turned into 3D from video (tools/pose, see assets/mocap/video/README.md):
+## a run-in layup and a two-foot dunk, already in the shooter's frame.
+const VIDEO_MOVES := ["layup", "dunk"]
+
 static var _lib = null
 
 var entries := {}            # name -> entry Dictionary (and name + "_m" for the mirror image)
@@ -50,7 +54,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 2
+const VERSION := 4
 
 
 ## The shared library: read from the baked file when it matches these specs,
@@ -136,6 +140,10 @@ func _build() -> void:
 	var js := _make_oneshot("jumper", JUMPER)
 	if not js.is_empty():
 		entries["jumper"] = js
+	for nm in VIDEO_MOVES:
+		var vm := _load_video_move(nm)
+		if not vm.is_empty():
+			entries[nm] = vm
 	ok = not sets["ball"].is_empty() and not sets["free"].is_empty()
 
 
@@ -343,6 +351,28 @@ func _make_oneshot(nm: String, spec: Array) -> Dictionary:
 	return {"name": nm, "poses": poses, "len": poses.size(), "lift": lift, "src": c.name,
 		"takeoff": (spec[2] - spec[1]) * FPS, "land": (spec[3] - spec[1]) * FPS,
 		"hand": 1.0 if top["hand_r"].y >= top["hand_l"].y else -1.0}
+
+
+## A one-shot move made from video by tools/pose/to_oneshot.py.
+func _load_video_move(nm: String) -> Dictionary:
+	var path := "res://assets/mocap/video/%s.json" % nm
+	if not FileAccess.file_exists(path):
+		return {}
+	var d = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if typeof(d) != TYPE_DICTIONARY:
+		return {}
+	var poses := []
+	for fr in d["poses"]:
+		var p := {}
+		for j in JOINTS:
+			var v: Array = fr[j]
+			p[j] = Vector3(v[0], v[1], v[2])
+		poses.append(p)
+	var lift := PackedFloat32Array()
+	for v in d["lift"]:
+		lift.append(v)     # the flight arc added between take-off and landing
+	return {"name": nm, "poses": poses, "len": poses.size(), "lift": lift, "src": "video:" + nm,
+		"takeoff": float(d["takeoff"]), "land": float(d["land"]), "hand": float(d["hand"])}
 
 
 ## A pose with left and right swapped (a left-handed shot from a right-handed clip).
