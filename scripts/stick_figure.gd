@@ -1,8 +1,12 @@
 extends Node3D
-## Procedural stick figure. Builds a pose every frame from the player's state
-## with two-bone IK for arms and legs, blending between poses with smoothed
-## weights so every transition (dribble, crossover, gather, contest) is fluid.
+## Stick figure body. Moving and dribbling, the body comes from real motion
+## capture (scripts/mocap/motion_lib.gd), blended by speed and kept in step
+## with the feet; shots, passes, contests, defence and contact are built on
+## top with two-bone IK, blending between poses with smoothed weights so every
+## transition (dribble, crossover, gather, contest) is fluid.
 ## Local space matches the player node: +Z forward, +X to the player's right.
+
+const MotionLib = preload("res://scripts/mocap/motion_lib.gd")
 
 const UPPER_ARM := 0.31
 const FOREARM := 0.30
@@ -68,6 +72,26 @@ var _gphase := 0.0          # running cycle: 1.0 = two steps
 var _hand_free: Array[Vector3] = [Vector3(-0.25, 0.9, 0.0), Vector3(0.25, 0.9, 0.0)]
 var _contact_w: Array[float] = [0.0, 0.0]
 var _contact_last: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var gait_hz := 1.4          # running cycles (two steps) a second, for the dribble rhythm
+
+## Motion capture layer
+var use_mocap := true
+var _mo_w := 0.0            # how much of the body comes from the clips
+var _mo_wts := {}           # clip entry name -> blend weight
+var _mo_gait_w := 0.0       # share of the blend that runs on a gait rhythm
+var _mo_stand_f := 0.0      # frame in the standing clip
+var _mo_angle := 0.0        # run direction against facing (radians)
+var _mo_feet := false       # feet planted from the clips' foot contacts
+var _mo_down: Array[bool] = [true, true]
+var _mo_lift: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # foot offset from the clip at lift-off
+var _mo_lift_t: Array[float] = [9.0, 9.0]
+var _mo_contact: Array[float] = [1.0, 1.0]
+var _mo_wait: Array[bool] = [false, false]
+var _js_w := 0.0            # jump shot clip weight
+var _js_f := 0.0            # frame in the jump shot clip
+var _js_vy0 := 0.0          # take-off speed of this jump
+var _js_on := false
+var mo_forced := 0          # early steps forced by a stretched leg (for the tests)
 
 
 func _ready() -> void:
@@ -226,6 +250,33 @@ func update_pose(dt: float) -> void:
 	var sh: Array[Vector3] = [chest + Vector3(-0.19, -0.03, -0.05 * twist), chest + Vector3(0.19, -0.03, 0.05 * twist)]
 	var hips: Array[Vector3] = [pelvis + Vector3(-0.11, 0.0, 0.03 * twist), pelvis + Vector3(0.11, 0.0, -0.03 * twist)]
 
+	# ---- motion capture body
+	var mo := _mocap(dt, v_local, speed, with_ball, st, defending, air, holder)
+	var mw := _mo_w if not mo.is_empty() else 0.0
+	var js := _jump_shot(dt, st, air)
+	if not js.is_empty() and _js_w > mw:
+		# a jumper: the real shooter's dip, lift and landing for body and legs
+		mo = js
+		mw = _js_w
+	if mw > 0.001:
+		var react := Vector3(_bump.x, 0.0, _bump.z) * 0.13
+		pelvis = pelvis.lerp(mo["pelvis"] + Vector3(0.0, -_w_plant * 0.07, 0.0), mw)
+		chest = chest.lerp(mo["chest"] + react, mw)
+		neck = neck.lerp(mo["neck"] + react, mw)
+		var up_dir: Vector3 = (mo["head"] - mo["neck"]).normalized()
+		head = head.lerp(mo["head"] + up_dir * 0.07 + react, mw)
+		sh[0] = sh[0].lerp(mo["shoulder_l"] + react, mw)
+		sh[1] = sh[1].lerp(mo["shoulder_r"] + react, mw)
+		hips[0] = hips[0].lerp(mo["hip_l"], mw)
+		hips[1] = hips[1].lerp(mo["hip_r"], mw)
+		if _w_fade > 0.01:
+			var back := Vector3(0.0, 0.0, -0.16 * _w_fade * mw)
+			chest += back
+			neck += back
+			head += back
+			sh[0] += back
+			sh[1] += back
+
 	# ---- legs
 	var stance := 0.12 + maxf(_w_def, _w_screen) * 0.16
 	var knees: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
@@ -246,7 +297,28 @@ func update_pose(dt: float) -> void:
 		duty = minf(duty, 1.8 * max_r / (spd_w * cycle))   # never stretch a planted leg
 	var stance_t := duty * cycle
 	var both_down: bool = _foot_swing[0] < 0.0 and _foot_swing[1] < 0.0
-	if air:
+	# feet from the clips while running forward on a clip's rhythm
+	var mo_feet_on := mw > 0.6 and spd_w > 1.0 and _mo_gait_w > 0.6
+	var mo_feet_stay := mw > 0.35 and spd_w > 0.6 and _mo_gait_w > 0.4
+	if not air and not mo.is_empty() and (mo_feet_on or (_mo_feet and mo_feet_stay)):
+		if not _mo_feet:
+			_mo_feet = true
+			for i in 2:
+				_mo_down[i] = _foot_swing[i] == -1.0
+				_mo_lift_t[i] = 9.0
+				_mo_lift[i] = Vector3.ZERO
+				if not _mo_down[i]:
+					_mo_lift[i] = _foot_last_local[i] - (mo["ankle_l"] if i == 0 else mo["ankle_r"])
+					_mo_lift_t[i] = 0.0
+		_rhythm = true
+	elif _mo_feet:
+		_mo_feet = false
+		for i in 2:
+			if _foot_swing[i] != -1.0:
+				_foot_swing[i] = -2.0     # plant where the foot is and carry on stepping
+	if _mo_feet:
+		pass
+	elif air:
 		_rhythm = false
 	elif not _rhythm and spd_w > 0.8:
 		_rhythm = true
@@ -257,7 +329,7 @@ func update_pose(dt: float) -> void:
 			_foot_swing[i] = -1.0 if _foot_swing[i] != -2.0 else -2.0
 	elif _rhythm and spd_w < 0.5 and both_down:
 		_rhythm = false
-	if _rhythm:
+	if _rhythm and not _mo_feet:
 		# if the body is running away from a planted foot (braking, a sharp
 		# cut), hurry the next step instead of letting the leg stretch
 		var hurry := 1.0
@@ -269,12 +341,27 @@ func update_pose(dt: float) -> void:
 					hurry = 3.0
 		_gphase = fmod(_gphase + dt * cad * 0.5 * hurry, 64.0)
 		_gait = _gphase * TAU
+		gait_hz = cad * 0.5
 	_since_step += dt
 	for i in 2:
 		var s := -1.0 if i == 0 else 1.0
 		var home_l := Vector3(s * stance, 0.07, 0.04 + _w_def * 0.03 * s)
 		var f := home_l
-		if air:
+		var pole_leg := Vector3(s * 0.15, 0.0, 1.0)
+		if _js_w > 0.01 and _js_on and not js.is_empty():
+			# jumper feet: planted through the dip, the clip's tuck in the air
+			if air:
+				f = js["ankle_l" if i == 0 else "ankle_r"]
+				_foot_swing[i] = -2.0
+		elif _mo_feet and not air:
+			f = _mocap_foot(i, s, mo, xf, to_local, hips[i], max_r, dt)
+			var mk: Vector3 = mo["knee_l" if i == 0 else "knee_r"]
+			var mh: Vector3 = mo["hip_l" if i == 0 else "hip_r"]
+			var ma: Vector3 = mo["ankle_l" if i == 0 else "ankle_r"]
+			var bend := mk - (mh + ma) * 0.5
+			if bend.length() > 0.01:
+				pole_leg = pole_leg.lerp(bend.normalized(), 0.8)
+		elif air:
 			# tuck in the air; layups and dunks drive the off knee up
 			if knee_drive and is_equal_approx(s, -shot_hand):
 				f = _foot_last_local[i].lerp(Vector3(s * 0.1, 0.62, 0.3), _w_air * 0.9)
@@ -331,7 +418,7 @@ func update_pose(dt: float) -> void:
 						_on_plant(s)
 			f = to_local * fw
 		_foot_last_local[i] = f
-		var leg := _ik(hips[i], f, THIGH, SHIN, Vector3(s * 0.15, 0.0, 1.0))
+		var leg := _ik(hips[i], f, THIGH, SHIN, pole_leg)
 		knees[i] = leg[0]
 		ankles[i] = leg[1]
 		ankle_world[i] = xf * ankles[i]
@@ -377,6 +464,13 @@ func update_pose(dt: float) -> void:
 		if s > 0.0:
 			free = free.lerp(sh[i] + Vector3(-0.12, -0.38, 0.56), _w_reach)
 		_hand_free[i] = _hand_free[i].lerp(free, 1.0 - exp(-11.0 * dt))
+		var free_now: Vector3 = _hand_free[i]
+		var arm_mw := 0.0
+		if mw > 0.001:
+			var ov := maxf(maxf(maxf(_w_up, _w_pass), maxf(_w_follow, _w_shoot)),
+				maxf(maxf(_w_reach, _w_screen), maxf(_w_intense, maxf(_w_post, _w_protect))))
+			arm_mw = mw * (1.0 - ov)
+			free_now = free_now.lerp(mo["hand_l" if i == 0 else "hand_r"], arm_mw)
 
 		# contact with the ball: the dribbling hand rides the top of the ball,
 		# both hands cradle it through the gather and set point
@@ -394,9 +488,14 @@ func update_pose(dt: float) -> void:
 				want = 1.0
 				_contact_last[i] = Vector3(ball_l.x, maxf(ball_l.y + BALL_R + 0.02, 0.62), ball_l.z)
 		_contact_w[i] = _approach(_contact_w[i], want, 18.0, dt)
-		var hand := _hand_free[i].lerp(_contact_last[i], _contact_w[i])
+		var hand := free_now.lerp(_contact_last[i], _contact_w[i])
 		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.2, -0.3, -1.0), _w_gait * (1.0 - _w_def))
 		pole = pole.lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(_w_up, maxf(_w_shoot, _w_follow)))
+		if arm_mw > 0.001:
+			var me: Vector3 = mo["elbow_l" if i == 0 else "elbow_r"]
+			var out := me - (sh[i] + hand) * 0.5
+			if out.length() > 0.01:
+				pole = pole.lerp(out.normalized(), arm_mw)
 		var arm := _ik(sh[i], hand, UPPER_ARM, FOREARM, pole)
 		elbows[i] = arm[0]
 		hands[i] = arm[1]
@@ -416,8 +515,13 @@ func update_pose(dt: float) -> void:
 	_seg("shin_l", knees[0], ankles[0], LIMB_R)
 	_seg("thigh_r", hips[1], knees[1], LIMB_R * 1.1)
 	_seg("shin_r", knees[1], ankles[1], LIMB_R)
-	_seg("foot_l", ankles[0], ankles[0] + Vector3(0.0, -0.05, 0.15), LIMB_R * 0.9)
-	_seg("foot_r", ankles[1], ankles[1] + Vector3(0.0, -0.05, 0.15), LIMB_R * 0.9)
+	var toe_l := Vector3(0.0, -0.05, 0.15)
+	var toe_r := toe_l
+	if _mo_feet and not mo.is_empty():
+		toe_l = toe_l.lerp(mo["toe_l"] - mo["ankle_l"], mw)
+		toe_r = toe_r.lerp(mo["toe_r"] - mo["ankle_r"], mw)
+	_seg("foot_l", ankles[0], ankles[0] + toe_l, LIMB_R * 0.9)
+	_seg("foot_r", ankles[1], ankles[1] + toe_r, LIMB_R * 0.9)
 	_knob("shoulder_l", sh[0], LIMB_R)
 	_knob("shoulder_r", sh[1], LIMB_R)
 	_knob("elbow_l", elbows[0], LIMB_R)
@@ -436,6 +540,219 @@ func update_pose(dt: float) -> void:
 
 
 const JUMP_DIP := 0.18
+const LEG_JOINTS := ["knee_l", "ankle_l", "toe_l", "knee_r", "ankle_r", "toe_r"]
+const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER",
+	"POST FADE", "POST HOP"]
+
+
+## The jump shot clip, timed to the game's shot: the dip runs over the
+## gather, the flight follows the game's own jump (rising, top, falling) and
+## the landing plays out after. The game's jump height lifts the body, so
+## the clip's own lift is taken out.
+func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
+	var lib = MotionLib.get_lib() if use_mocap else null
+	if lib == null or not lib.entries.has("jumper"):
+		_js_w = 0.0
+		return {}
+	var e: Dictionary = lib.entries["jumper"]
+	var p = player
+	var shooting: bool = st == S_SHOOTING and p.shot_type in JUMP_SHOTS
+	if shooting and not _js_on and not air:
+		_js_on = true
+		_js_vy0 = 0.0
+	if _js_on:
+		var take: float = e["takeoff"]
+		var land: float = e["land"]
+		if air:
+			_js_vy0 = maxf(_js_vy0, p.vy)
+			var v0 := maxf(_js_vy0, 0.5)
+			var u: float = 0.5 * (1.0 - p.vy / v0) if p.vy > 0.0 else 0.5 + 0.5 * minf(1.0, -p.vy / v0)
+			_js_f = lerpf(take, land, clampf(u, 0.0, 1.0))
+		elif shooting and _js_vy0 == 0.0:
+			_js_f = take * clampf(p.state_t / maxf(p.jump_time(), 0.05), 0.0, 1.0)
+		else:
+			_js_f = minf(_js_f + dt * MotionLib.FPS, e["len"] - 1.0)   # landing
+			if _js_f >= e["len"] - 1.0 or (st != S_SHOOTING and p.land_t <= 0.0 and _js_f > land + 6.0):
+				_js_on = false
+	_js_w = _approach(_js_w, 1.0 if _js_on else 0.0, 14.0 if _js_on else 6.0, dt)
+	if _js_w < 0.005:
+		return {}
+	var a := int(_js_f)
+	var b := mini(a + 1, e["len"] - 1)
+	var k := _js_f - a
+	var pose := {}
+	for j in MotionLib.JOINTS:
+		pose[j] = (e["poses"][a][j] as Vector3).lerp(e["poses"][b][j], k)
+	var lift: float = lerpf(e["lift"][a], e["lift"][b], k)
+	for j in MotionLib.JOINTS:
+		pose[j].y -= lift
+	if not is_equal_approx(p.shot_hand, e["hand"]):
+		pose = MotionLib.mirror_pose(pose)
+	return pose
+
+
+## The clip pose for this frame, in the player's local space: the clips
+## nearest the player's speed from the dribbling or free set, in step on one
+## shared gait phase. Sets _mo_w, how much of the body should use it.
+func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, defending: bool,
+		air: bool, holder) -> Dictionary:
+	var lib = MotionLib.get_lib() if use_mocap else null
+	if lib == null or not lib.ok:
+		_mo_w = 0.0
+		return {}
+	var p = player
+	var want := 1.0
+	if air or not (st == S_NORMAL or st == S_PASSING or st == S_STEAL):
+		want = 0.0
+	if p.posting or p.screen_set or p.protecting:
+		want = 0.0
+	if defending and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5:
+		want = 0.0              # guarding: the defensive stance and slides are built by hand
+	if not with_ball:
+		want *= smoothstep(0.5, 1.3, speed)    # there's no standing clip without the ball
+	# the clips run forward: sideways or backwards falls back to the built steps
+	var ang := atan2(v_local.x, v_local.z) if speed > 0.3 else 0.0
+	_mo_angle = lerp_angle(_mo_angle, ang, 1.0 - exp(-10.0 * dt))
+	if speed > 0.6:
+		want *= 1.0 - smoothstep(0.8, 1.25, absf(_mo_angle))
+	_mo_w = _approach(_mo_w, want, 6.0, dt)
+
+	# target weights: the two entries either side of the speed
+	var cands := []
+	var hand: float = p.dribble_hand() if with_ball else 0.0
+	for e in lib.sets["ball" if with_ball else "free"]:
+		if with_ball and not is_equal_approx(e["ball_hand"], hand):
+			continue
+		if not with_ball and e["mirror"]:
+			continue
+		cands.append(e)
+	var target := {}
+	if not cands.is_empty():
+		var speeds := []
+		for e in cands:
+			speeds.append(0.0 if e["stand"] else e["speed"])
+		if speed <= speeds[0]:
+			target[cands[0]["name"]] = 1.0
+		elif speed >= speeds[-1]:
+			target[cands[-1]["name"]] = 1.0
+		else:
+			for k in range(cands.size() - 1):
+				var a: float = speeds[k]
+				var b: float = speeds[k + 1]
+				if speed >= a and speed < b:
+					var u := (speed - a) / maxf(b - a, 0.01)
+					target[cands[k]["name"]] = 1.0 - u
+					target[cands[k + 1]["name"]] = u
+	var wts := {}
+	for n in _mo_wts:
+		wts[n] = _approach(_mo_wts[n], target.get(n, 0.0), 8.0, dt)
+	for n in target:
+		if not wts.has(n):
+			wts[n] = _approach(0.0, target[n], 8.0, dt)
+	_mo_wts = {}
+	var tot := 0.0
+	for n in wts:
+		if wts[n] > 0.004:
+			_mo_wts[n] = wts[n]
+			tot += wts[n]
+	if tot < 0.001:
+		return {}
+
+	# advance the shared gait phase at the blended clips' cadence
+	var gsum := 0.0
+	var hz := 0.0
+	for n in _mo_wts:
+		var e: Dictionary = lib.entries[n]
+		if e["cycles"] > 0:
+			var rate := clampf(pow(speed / maxf(e["speed"], 0.1), 0.6), 0.55, 1.6)
+			hz += _mo_wts[n] * MotionLib.cycle_hz(e) * rate
+			gsum += _mo_wts[n]
+	_mo_gait_w = gsum / tot
+	if _mo_feet and gsum > 0.0:
+		gait_hz = hz / gsum
+		_gphase = fmod(_gphase + dt * gait_hz, 64.0)
+		_gait = _gphase * TAU
+	_mo_stand_f += dt * MotionLib.FPS
+
+	# blend
+	var out := {}
+	for j in MotionLib.JOINTS:
+		out[j] = Vector3.ZERO
+	_mo_contact = [0.0, 0.0]
+	for n in _mo_wts:
+		var e: Dictionary = lib.entries[n]
+		var w: float = _mo_wts[n] / tot
+		var f: float = MotionLib.frame_at_phase(e, _gphase) if e["cycles"] > 0 else _mo_stand_f
+		var ps := MotionLib.pose_at(e, f)
+		if e["cycles"] > 0:
+			# longer or shorter strides for speeds between and beyond the clips
+			var sf := clampf(pow(speed / maxf(e["speed"], 0.1), 0.4), 0.75, 1.4)
+			var pz: float = ps["pelvis"].z
+			for j in LEG_JOINTS:
+				var k := sf if not j.begins_with("knee") else lerpf(1.0, sf, 0.5)
+				var v: Vector3 = ps[j]
+				v.z = pz + (v.z - pz) * k
+				ps[j] = v
+			for side in 2:
+				_mo_contact[side] += w * (1.0 if MotionLib.contact_at(e, f, side) else 0.0)
+		else:
+			_mo_contact[0] += w
+			_mo_contact[1] += w
+		for j in MotionLib.JOINTS:
+			out[j] += ps[j] * w
+	# legs turn toward the way they run, the hips part of the way
+	if absf(_mo_angle) > 0.01 and speed > 0.3:
+		var piv: Vector3 = out["pelvis"]
+		var rot := Basis(Vector3.UP, _mo_angle)
+		var half_rot := Basis(Vector3.UP, _mo_angle * 0.5)
+		for j in LEG_JOINTS:
+			out[j] = piv + rot * (out[j] - piv)
+		for j in ["hip_l", "hip_r"]:
+			out[j] = piv + half_rot * (out[j] - piv)
+	return out
+
+
+## Where a foot goes when the clips drive the feet: locked to the floor while
+## the clip has it down, following the clip's swing (with the offset it left
+## the floor at fading out) while it's up.
+func _mocap_foot(i: int, s: float, mo: Dictionary, xf: Transform3D, to_local: Transform3D,
+		hip: Vector3, max_r: float, dt: float) -> Vector3:
+	var clip_f: Vector3 = mo["ankle_l" if i == 0 else "ankle_r"]
+	var down := _mo_contact[i] > 0.5
+	if not down:
+		_mo_wait[i] = false
+	if _mo_down[i]:
+		# never let a planted leg stretch past its reach: step early, and wait
+		# for the clip's next step before planting again
+		var hip_w := xf * hip
+		if hip_w.distance_to(Vector3(_foot_lock[i].x, clip_f.y, _foot_lock[i].z)) > (THIGH + SHIN) * 0.995:
+			down = false
+			_mo_wait[i] = true
+			mo_forced += 1
+	elif _mo_wait[i]:
+		down = false
+	if down and not _mo_down[i]:
+		# touchdown where the foot is now
+		var k := clampf(_mo_lift_t[i] / 0.22, 0.0, 1.0)
+		var now := clip_f + _mo_lift[i] * (1.0 - k * k * (3.0 - 2.0 * k))
+		_foot_lock[i] = xf * now
+		_foot_swing[i] = -1.0
+		_mo_down[i] = true
+		_on_plant(s)
+	elif not down and _mo_down[i]:
+		_mo_lift[i] = (to_local * _foot_lock[i]) - clip_f
+		_mo_lift_t[i] = 0.0
+		_mo_down[i] = false
+	if _mo_down[i]:
+		# the foot stays put over the floor; the heel still rises with the clip
+		_foot_swing[i] = -1.0
+		var lw := _foot_lock[i]
+		var l := to_local * Vector3(lw.x, 0.0, lw.z)
+		return Vector3(l.x, clip_f.y, l.z)
+	_mo_lift_t[i] += dt
+	var k2 := clampf(_mo_lift_t[i] / 0.22, 0.0, 1.0)
+	_foot_swing[i] = k2 * 0.99
+	return clip_f + _mo_lift[i] * (1.0 - k2 * k2 * (3.0 - 2.0 * k2))
 
 
 ## Steps per second by speed. Recreational runners land around 160-180

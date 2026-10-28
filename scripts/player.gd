@@ -893,7 +893,7 @@ func _update_ball_local(dt: float) -> void:
 	var freq := 1.7 + spd * 0.05    # a control dribble standing: under two bounces a second
 	# on the move, one bounce every two steps, landing with the ball-side foot
 	if rig != null and spd > 1.5 and rig._rhythm:
-		freq = clampf(rig._cadence(spd) * 0.5, 1.2, 2.0)
+		freq = clampf(rig.gait_hz, 1.2, 2.0)
 		if not crossing and move_kind == "":
 			# where the bounce should be: on the floor as the ball-side foot lands
 			var g: float = fmod(rig._gphase, 1.0)

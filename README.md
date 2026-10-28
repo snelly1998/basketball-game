@@ -57,7 +57,7 @@ keys are the right stick, U is LT, O is RB, Q is LB and 1-4 are the D-pad.
 | Steal | X / Square | J or F |
 | Switch player | A / Cross or LB | K or Q |
 
-Camera: Back / Select or V switches Broadcast and Drive. P or Esc pauses, and
+Camera: Back / Select or V switches Broadcast, Drive and Close. P or Esc pauses, and
 R plays again after the final.
 
 **Dribble moves (tap the right stick).** Directions are relative to your
@@ -143,12 +143,43 @@ pass or throw the lob.
 **Cameras.** Broadcast is the side-on TV view. Drive sits behind the team with
 the ball and looks down the court at the basket they attack, so the court runs
 up and down the screen. It swings to the other end when possession changes.
+Close is low on the sideline and tight on the ball, to see the players move.
 Controls follow the camera, so up is always "into the screen".
 
 On offence you always control the ball handler. On defence, A / Cross switches
 you to the teammate closest to the ball.
 
 ## How it moves
+
+### Motion capture
+
+Running, dribbling and jump shots come from recordings of real people, from
+the CMU Graphics Lab Motion Capture Database (see `assets/mocap/cmu/README.md`
+for the clips and the credit CMU asks for).
+
+- `scripts/mocap/motion_lib.gd` cuts a clean loop out of each clip (walk, jog,
+  run and sprint without the ball; standing, walking, jogging and running
+  dribbles with it, in both hands), fits it to the stick figure, and marks
+  when each foot is on the floor.
+- `scripts/stick_figure.gd` blends the two clips nearest the player's speed,
+  kept in step on one shared footstep rhythm, and plants each foot on the floor
+  while the clip has it down, so feet don't slide. The dribble bounce follows
+  the clip's footsteps.
+- Jumpers, stepbacks, fades and hop shots use a real jump shot: the knee dip
+  over the gather, the lift and tuck in the air timed to the game's jump, then
+  the landing.
+- The clips only run forward. Backpedalling, side shuffles, guarding the
+  ball, posting up, screens, layups and dunks still use the hand-built poses,
+  and shots, passes, contests and bumps are layered on top of the clips.
+- The clips are baked into `assets/mocap/motion_lib.bin` so the game starts
+  quickly. After changing clips or `SPECS`, re-bake with
+  `godot --headless --path . -s tests/bake_motion_lib.gd`. When you export
+  the game, add `*.bin, *.bvh` to the export's "Filters to export non-resource
+  files".
+- `godot --path . res://mocap_demo.tscn -- --clips=06_13,102_28` plays raw
+  clips side by side on the court.
+
+### Numbers
 
 The motion is tuned to measurements of real players rather than to feel alone.
 
@@ -210,7 +241,8 @@ make chance that was rolled.
 
 | File | What it does |
 | --- | --- |
-| `scripts/main.gd` | Entry point: lighting, broadcast camera, HUD, fixed 60 Hz sim steps |
+| `scripts/main.gd` | Entry point: lighting, cameras, HUD, fixed 60 Hz sim steps |
+| `scripts/mocap/` | Motion capture: BVH reader, clip fitting, the in-game motion library, the clip demo |
 | `scripts/game.gd` | Rules, possession, clocks, passing, steals, the shot and contest model |
 | `scripts/player.gd` | Movement, dribble cycle and crossovers, the jump shot, defensive actions |
 | `scripts/stick_figure.gd` | Procedural rig: two-bone IK arms and legs, blended poses |

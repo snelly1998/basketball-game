@@ -19,8 +19,8 @@ var _shot_path := ""
 var _shot_frame := -1
 var _shot_meter := false
 
-enum CamMode { BROADCAST, DRIVE }
-const CAM_NAMES := ["BROADCAST", "DRIVE"]
+enum CamMode { BROADCAST, DRIVE, CLOSE }
+const CAM_NAMES := ["BROADCAST", "DRIVE", "CLOSE"]
 var cam_mode: int = CamMode.BROADCAST
 var _prev_cam_key := false
 var _look := Vector3.ZERO
@@ -69,6 +69,8 @@ func _ready() -> void:
 	for a in args:
 		if a == "--camera=drive":
 			cam_mode = CamMode.DRIVE
+		if a == "--camera=close":
+			cam_mode = CamMode.CLOSE
 		if a == "--showcase":
 			showcase = true
 			hud.show_help = false
@@ -127,7 +129,8 @@ func _process(delta: float) -> void:
 
 	if showcase:
 		_showcase_t += delta
-		var want: int = int(_showcase_t / SHOWCASE_CUT) % CAM_NAMES.size()
+		# opens on the close camera, then broadcast, then drive
+		var want: int = (int(_showcase_t / SHOWCASE_CUT) + CamMode.CLOSE) % CAM_NAMES.size()
 		if want != cam_mode:
 			cam_mode = want
 	if not paused:
@@ -171,6 +174,11 @@ func _update_camera(delta: float) -> void:
 		# when the drive camera swings ends, go wide so it arcs around instead of
 		# passing through the players
 		desired.z += (1.0 - absf(_drive_dir)) * 14.0
+	elif cam_mode == CamMode.CLOSE:
+		# low on the sideline and tight on the ball, to see the bodies move
+		var fx := clampf(_focus.x, -12.0, 12.0)
+		desired = Vector3(fx, 4.0, 9.0 + _focus.z * 0.6)
+		look = Vector3(fx, 1.0, _focus.z * 0.85)
 	else:
 		var fx := clampf(_focus.x, -9.5, 9.5)
 		desired = Vector3(fx * 0.9, 10.5, 17.5 + _focus.z * 0.15)

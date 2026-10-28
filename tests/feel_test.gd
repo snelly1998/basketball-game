@@ -39,6 +39,7 @@ func _process(_delta: float) -> bool:
 	_moves()
 	_shots()
 	_feet()
+	_gait()
 	return true
 
 
@@ -213,5 +214,31 @@ func _feet() -> void:
 	for e in bounce_err:
 		if e >= 0.0 and e < 0.07:
 			synced += 1
-	print("feet: max slip %.3f m, max planted-foot speed %.2f m/s, steps %d, step interval %.2fs" % [slip, slide, rig.plants, rig.step_interval])
+	print("feet: max slip %.3f m, max planted-foot speed %.2f m/s, steps %d, step interval %.2fs, early steps %d" % [slip, slide, rig.plants, rig.step_interval, rig.mo_forced])
 	print("dribble: %d of %d bounces on the move landed within 0.07s of the ball-side foot" % [synced, bounce_err.size()])
+
+
+## Motion-capture gait at steady speeds, with and without the ball: steps a
+## second, how many steps a stretched leg forced early, and how much of the
+## body the clips drive.
+func _gait() -> void:
+	for with_ball in [true, false]:
+		for spd in [1.5, 3.0, 4.3, 6.3]:
+			_reset(with_ball)
+			var rig = p.rig
+			var dir := Vector2(1, 0)
+			for i in 90:
+				_step(dir * (spd / p.SPRINT_SPEED), true)
+			var plants0: int = rig.plants
+			var forced0: int = rig.mo_forced
+			var mw := 0.0
+			var feet := 0
+			var v := 0.0
+			for i in 180:
+				_step(dir * (spd / p.SPRINT_SPEED), true)
+				mw += rig._mo_w
+				feet += 1 if rig._mo_feet else 0
+				v += _speed()
+			print("gait %s %.1f m/s (at %.1f): %.1f steps/s, early %d, clip body %.2f, clip feet %d%%" % [
+				"ball" if with_ball else "free", spd, v / 180.0, (rig.plants - plants0) / 3.0,
+				rig.mo_forced - forced0, mw / 180.0, feet * 100 / 180])
