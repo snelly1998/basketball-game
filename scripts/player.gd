@@ -118,6 +118,7 @@ var move_cd := 0.0
 var step_window := 0.0      # a shot inside this window after a stepback is a stepback jumper
 var fake_window := 0.0      # after a pump fake, a shot near the rim is an up-and-under
 var spin_angle := 0.0
+var _spin_wait := -1.0      # spin called: waiting for the ball to come up into the palm (-1 = in hand)
 var last_move := ""
 var last_move_t := 9.0
 var _down_tap_t := 9.0      # time since a right-stick tap down (rhythm shot = down, then up)
@@ -423,6 +424,7 @@ func on_catch(world_pos: Vector3) -> void:
 	_cross_queued = false
 	move_kind = ""
 	spin_angle = 0.0
+	_spin_wait = -1.0
 	posting = false
 	if state == State.PASSING or state == State.STEAL:
 		_set_state(State.NORMAL)
@@ -793,6 +795,9 @@ func _begin_move(kind: String) -> void:
 		_:
 			move_kind = kind
 			move_t = 0.0
+			# a spin is made with the ball in the palm: if it's on its way to
+			# the floor the body waits for it to come back up first
+			_spin_wait = 0.0 if kind == "SPIN" or kind == "POST SPIN" else -1.0
 			game.on_dribble_move(self, kind, MOVES[kind]["ankles"])
 
 
@@ -862,18 +867,28 @@ func _read_post_moves(inp, move3: Vector3) -> void:
 			_begin_move("STEP-AWAY")
 
 
+## The ball is up in the hand (the top of the bounce), not on its way down or up.
+func _ball_in_palm() -> bool:
+	return dribble_phase > 0.9 or dribble_phase < 0.06
+
+
 func _update_move_timer(dt: float) -> void:
 	if move_kind == "":
 		return
-	move_t += dt
 	var dur: float = MOVES[move_kind]["t"]
+	if move_kind == "SPIN" or move_kind == "POST SPIN":
+		if _spin_wait >= 0.0:
+			_spin_wait += dt
+			if not _ball_in_palm() and _spin_wait < 0.6:
+				return
+			_spin_wait = -1.0
+	move_t += dt
 	if move_kind == "SPIN" or move_kind == "POST SPIN":
 		var k := clampf(move_t / dur, 0.0, 1.0)
 		spin_angle = smoothstep(0.0, 1.0, k) * TAU * -dribble_side
 	if move_t >= dur:
 		if move_kind == "SPIN" or move_kind == "POST SPIN":
-			spin_angle = 0.0
-			dribble_side = -dribble_side
+			spin_angle = 0.0    # same hand all the way round: the ball was pulled with it
 		if move_kind == "STEPBACK" or move_kind == "STEP-AWAY":
 			step_window = 0.7
 		move_kind = ""
@@ -990,6 +1005,7 @@ func _begin_shot(kind: String, by_stick: bool) -> void:
 	_cross_queued = false
 	move_kind = ""
 	spin_angle = 0.0
+	_spin_wait = -1.0
 	posting = false
 	protecting = false
 	game.on_shot_start(self)
@@ -1269,7 +1285,10 @@ func _update_ball_local(dt: float) -> void:
 	var prev := dribble_phase
 	# hesitations, spins and stepbacks palm the ball at the top for a beat
 	var hold := move_kind != "" and not (move_kind == "HESITATION" and move_t > 0.3)
-	if hold and dribble_phase > 0.85:
+	if _spin_wait >= 0.0 and not _ball_in_palm():
+		# spin called with the ball away: hurry it back up to the hand
+		dribble_phase += freq * dt * 1.7
+	elif hold and dribble_phase > 0.85:
 		dribble_phase = minf(dribble_phase + freq * dt, 0.999)
 	elif hold and dribble_phase < 0.08:
 		dribble_phase = minf(dribble_phase + freq * dt * 0.15, 0.08)
@@ -1299,11 +1318,13 @@ func _update_ball_local(dt: float) -> void:
 		game.on_dribble_move(self, cross_style, MOVES[cross_style]["ankles"])
 
 	var lateral := dribble_side * 0.3
-	if move_kind == "SPIN" or move_kind == "POST SPIN":
-		# the ball swaps hands as the body comes round
-		var sk := smoothstep(0.3, 0.9, move_t / float(MOVES[move_kind]["t"]))
-		lateral = lerpf(dribble_side, -dribble_side, sk) * 0.3
 	var fwd := 0.3 + spd * 0.06
+	if (move_kind == "SPIN" or move_kind == "POST SPIN") and _spin_wait < 0.0:
+		# palmed and pulled in to the hip on the outside of the turn, so it
+		# comes round with the body and goes back down on the far side
+		var sk := sin(PI * clampf(move_t / float(MOVES[move_kind]["t"]), 0.0, 1.0))
+		lateral = dribble_side * lerpf(0.3, 0.4, sk)
+		fwd = lerpf(fwd, 0.04, sk)
 	# backpedalling: the ball is pulled back to the hip, away from the man in front
 	var back_v := clampf(-vel.dot(forward_vec()) / 2.0, 0.0, 1.0)
 	fwd = lerpf(fwd, 0.06, back_v)

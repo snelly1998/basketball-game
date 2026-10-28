@@ -942,6 +942,13 @@ const DRIBBLE_KEYS := {
 		"pitch": [[0.0, 0.0], [0.4, 0.22], [1.0, 0.14]],
 		"roll": [[0.0, 0.0], [0.5, 0.0], [1.0, -0.05]],
 		"step": {"foot": -1.0, "u0": 0.0, "u1": 0.32, "to": Vector3(-0.24, 0.0, 0.38)}},
+	# the body goes with the ball: a side step with the foot on the new hand's
+	# side, so the legs stay apart and never scissor while the ball goes behind
+	"BEHIND THE BACK": {
+		"pelvis": [[0.0, Vector3.ZERO], [0.5, Vector3(-0.06, -0.08, 0.0)], [1.0, Vector3(-0.07, -0.05, 0.01)]],
+		"pitch": [[0.0, 0.0], [0.5, 0.1], [1.0, 0.07]],
+		"roll": [[0.0, 0.0], [0.5, -0.1], [1.0, -0.05]],
+		"step": {"foot": -1.0, "u0": 0.05, "u1": 0.5, "to": Vector3(-0.32, 0.0, 0.12)}},
 	"HESITATION": {
 		"pelvis": [[0.0, Vector3.ZERO], [0.25, Vector3(0.0, 0.04, -0.04)], [0.4, Vector3(0.0, 0.03, -0.03)],
 			[0.55, Vector3(0.0, -0.08, 0.05)], [1.0, Vector3(0.0, -0.03, 0.02)]],
