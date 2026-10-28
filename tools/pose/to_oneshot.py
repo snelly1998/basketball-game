@@ -98,6 +98,12 @@ across = J["hip_r"] - J["hip_l"]; across[:, 1] = 0
 fwd = np.cross(np.array([0.0, 1.0, 0.0]), across)
 fwd = gauss(fwd / np.linalg.norm(fwd, axis=1)[:, None], 12.0)
 fwd /= np.linalg.norm(fwd, axis=1)[:, None]
+for a in sys.argv:
+    if a.startswith("--fwd="):
+        # a fixed facing (x,z in camera space) when the hips can't give it: from
+        # straight side on, the line across the hips is all depth
+        fx, fz = map(float, a[6:].split(","))
+        fwd = np.tile(np.array([fx, 0.0, fz]) / np.hypot(fx, fz), (m, 1))
 right = np.stack([-fwd[:, 2], np.zeros(m), fwd[:, 0]], 1)
 # flight: lowest foot at the floor on the ground, a ballistic arc in the air
 low = np.minimum(np.minimum(J["ankle_l"][:, 1], J["ankle_r"][:, 1]), np.minimum(J["toe_l"][:, 1], J["toe_r"][:, 1]) + 0.03)
@@ -107,6 +113,7 @@ for i in range(m):
     if take < i < land:
         s = (i - take) / 60.0
         lift[i] = 9.81 * s * (T - s) / 2.0
+depth_k = next((float(a[9:]) for a in sys.argv if a.startswith("--depthk=")), 1.0)
 poses = []
 for i in range(m):
     p = {}
@@ -114,6 +121,14 @@ for i in range(m):
         rel = (v[i] - J["pelvis"][i])
         y = (v[i][1] - low[i]) * k_fit + lift[i]
         p[k] = [float(rel @ right[i]) * k_fit, float(y), float(rel @ fwd[i]) * k_fit]
+    if depth_k != 1.0:
+        # depth (toward the camera) is the least certain direction: pull it in
+        cam = np.array([float(np.array([0.0, 0.0, 1.0]) @ right[i]), float(np.array([0.0, 0.0, 1.0]) @ fwd[i])])
+        for k in p:
+            if k in ("pelvis", "hip_l", "hip_r"): continue   # keep the hips their width
+            v = np.array([p[k][0], p[k][2]])
+            v = v + cam * (v @ cam) * (depth_k - 1.0)
+            p[k][0], p[k][2] = float(v[0]), float(v[1])
     p["pelvis"] = [(p["hip_l"][j] + p["hip_r"][j]) * 0.5 for j in range(3)]
     p["neck"] = [p["chest"][j] + (p["head"][j] - p["chest"][j]) * 0.45 for j in range(3)]
     poses.append(p)

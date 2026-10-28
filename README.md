@@ -33,7 +33,7 @@ More options after `--`: `--seed=N` replays the same game (run with
 `--fixed-fps 60`), `--skip=S` jumps S seconds into it, `--camera=close` or
 `--camera=drive` picks the camera, `--clean` hides the help text, and
 `--home=TMMLL` / `--away=...` sets the body types (T Tim, M Malcolm,
-L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`,
+L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`, `dribble_moves`,
 `solo_dunk` or `lineup` runs a set play, and
 `--zoom=F` tightens the camera.
 
@@ -193,6 +193,11 @@ for the clips and the credit CMU asks for).
   `assets/mocap/video/README.md`): the last plant, takeoff, flight and
   landing. Dunks then grab the rim and hang (a damped pendulum) before the
   drop.
+- The crossover, between-the-legs and hesitation dribble moves also come from
+  video (a CC BY-SA dribbling demo on Wikimedia Commons; those three
+  animation files are CC BY-SA too, see `assets/mocap/video/README.md`). The
+  spin and behind-the-back are still built by hand.
+  `--scenario=dribble_moves` runs through them on loop.
 - The clips are baked into `assets/mocap/motion_lib.bin` so the game starts
   quickly. After changing clips or `SPECS`, re-bake with
   `godot --headless --path . -s tests/bake_motion_lib.gd`. When you export

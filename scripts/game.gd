@@ -1178,6 +1178,23 @@ func start_scenario(name: String) -> void:
 		phase_t = 9999.0
 		_sc = {"lineup": true}
 		return
+	if name == "dribble_moves":
+		# the point guard alone at the top, running through the dribble moves
+		_reset_positions(0)
+		var pg = teams[0][0]
+		var k0 := 0
+		for p in players:
+			if p != pg:
+				p.pos = Vector3(-Court.RIM_X * float(attack_side(0)) * 0.55, 0.0, (k0 - 4.5) * 1.4)
+				p.sync_transform()
+				k0 += 1
+		_sc = {"moves": true, "drv": pg, "t": 0.0, "i": -1,
+			"spot": Vector3(Court.RIM_X * float(attack_side(0)) - float(attack_side(0)) * 8.5, 0.0, 0.0)}
+		pg.pos = _sc["spot"]
+		pg.sync_transform()
+		_inbound(0, pg.pos)
+		grace = 99.0
+		return
 	if not name in ["block_layup", "solo_layup", "solo_dunk"]:
 		return
 	var s := float(attack_side(0))
@@ -1230,6 +1247,9 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 			inputs[p].jump_pressed = false
 			inputs[p].steal_pressed = false
 			inputs[p].hands_up = p.team == 0
+		return
+	if _sc.has("moves"):
+		_scenario_moves(inputs, dt)
 		return
 	_sc["t"] += dt
 	var drv = _sc["drv"]
@@ -1284,3 +1304,49 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 				inb.jump_pressed = true
 				var to_b := Vector2(drv.pos.x - big.pos.x, drv.pos.z - big.pos.z)
 				inb.move = to_b.normalized()
+
+
+## dribble_moves: every 2.4 s the point guard is put back at the top and taps
+## the stick for the next move: crossover, between the legs, hesitation.
+func _scenario_moves(inputs: Dictionary, dt: float) -> void:
+	const CYCLE := 2.4
+	const ORDER := ["CROSSOVER", "BETWEEN THE LEGS", "HESITATION"]
+	var pg = _sc["drv"]
+	var t0: float = _sc["t"]
+	_sc["t"] += dt
+	var n := int(_sc["t"] / CYCLE)
+	var tc: float = fmod(_sc["t"], CYCLE)
+	if n != _sc["i"]:
+		_sc["i"] = n
+		pg.pos = _sc["spot"]
+		pg.vel = Vector3.ZERO
+		pg.facing = atan2(float(attack_side(0)), 0.0)
+		pg.sync_transform()
+	for p in players:
+		var q = inputs[p]
+		q.move = Vector2.ZERO
+		q.sprint = false
+		q.jump_pressed = false
+		q.steal_pressed = false
+		q.hands_up = false
+		q.shoot = false
+		q.pass_pressed = false
+		q.stick_flick = Vector2.ZERO
+		q.shot_stick = Vector2.ZERO
+	var ind = inputs[pg]
+	var hoop := hoop_of(0)
+	var to := Vector2(hoop.x - pg.pos.x, hoop.z - pg.pos.z).normalized()
+	ind.move = to * 0.35 if tc > 0.3 else Vector2.ZERO
+	var at := 0.8
+	if fmod(t0, CYCLE) < at and tc >= at:
+		var r: Vector3 = pg.right_vec() * pg.dribble_side
+		var f: Vector3 = pg.forward_vec()
+		var flick := Vector3.ZERO
+		match ORDER[n % ORDER.size()]:
+			"CROSSOVER":
+				flick = -r
+			"BETWEEN THE LEGS":
+				flick = (r - f).normalized()
+			"HESITATION":
+				flick = r
+		ind.stick_flick = Vector2(flick.x, flick.z)
