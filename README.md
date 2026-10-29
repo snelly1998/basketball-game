@@ -360,6 +360,13 @@ The motion is tuned to measurements of real players rather than to feel alone.
 godot --headless --path . -s tests/feel_test.gd
 ```
 
+`tests/shot_probe.gd` prints a set play tick by tick (distance to the rim,
+speed toward it, jump height, where the ball is), handy for checking a finish:
+
+```
+godot --headless --path . -s tests/shot_probe.gd -- --scenario=solo_layup --seed=4
+```
+
 ## How shooting works
 
 Hold shoot and the player gathers, rises and the meter fills. Release with the
