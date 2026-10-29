@@ -15,7 +15,7 @@ const JOINTS := ["pelvis", "chest", "neck", "head", "shoulder_l", "elbow_l", "ha
 	"elbow_r", "hand_r", "hip_l", "knee_l", "ankle_l", "toe_l", "hip_r", "knee_r", "ankle_r", "toe_r"]
 const LEG := 0.9            # clip hip-to-ankle length: a little under the stick figure's 0.94, so a planted leg has room
 const FPS := 60.0           # library frames are resampled to this rate
-const FADE := 0.12          # seconds crossfaded where a loop wraps
+const FADE := 0.2           # seconds crossfaded where a loop wraps
 const STAND_TRAVEL := 3.0   # loop cost per metre the root wanders in a standing loop
 
 ## name, candidate clips (the cleanest loop wins; "clip@start-end" narrows
@@ -34,7 +34,7 @@ const SPECS := [
 	["free_walk", "08_01", "free", 0.1, -1.0, 0.8, {}],
 	["free_jog", "35_17|35_22|16_35", "free", 0.1, -1.0, 0.6, {}],
 	["free_run", "09_01|09_02|09_03", "free", 0.05, -1.0, 0.55, {}],
-	["free_sprint", "102_05", "free", 0.05, -1.0, 0.45, {}],
+	["free_sprint", "102_06|102_07|102_05", "free", 0.05, -1.0, 0.55, {}],
 	# defence (CMU 102_22-28 are a basketball player's defensive moves)
 	["def_stand", "102_24@1.85-2.75|102_25@2.0-2.6", "def", 0.0, -1.0, 0.3, {"face": true}],
 	["def_slide", "102_28@2.7-3.8|102_28@1.4-2.3|102_27@0.3-1.35", "def", 0.0, -1.0, 0.35, {"face": true}],
@@ -60,7 +60,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 10
+const VERSION := 11
 
 
 ## The shared library: read from the baked file when it matches these specs,
@@ -272,7 +272,10 @@ func _make_entry(nm: String, c, set_name: String, t0: float, t1: float, min_len:
 		var d: Dictionary = poses[la + i].duplicate()
 		var into := i - (L - fade)
 		if into >= 0:
+			# eased, so the blend's own speed starts and ends at zero and the
+			# seam adds no kick of its own
 			var k := float(into + 1) / float(fade + 1)
+			k = k * k * (3.0 - 2.0 * k)
 			var src: Dictionary = poses[la - fade + into]
 			for j in JOINTS:
 				d[j] = (d[j] as Vector3).lerp(src[j], k)
