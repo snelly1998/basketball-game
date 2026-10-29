@@ -1,13 +1,17 @@
 extends Node3D
 ## The basketball. While held, the holder places it every tick (dribble, shot
-## pocket). While free it runs its own little physics: gravity, floor bounce,
-## rim torus and backboard collisions, and a through-the-hoop check.
+## pocket). While free it flies in the physics engine (Jolt): a rigid body
+## with spin that bounces off the floor, the rim, the glass and the bodies on
+## the floor. The match still reads and writes position and vel; pull() takes
+## them from the engine at the start of a tick and push() hands back whatever
+## the match changed (a shot, a pass, a deflection) at the end of it.
 
 const Court = preload("res://scripts/court.gd")
+const BallBody = preload("res://scripts/physics/ball_body.gd")
+const PhysWorld = preload("res://scripts/physics/phys_world.gd")
 
 const R := 0.12
 const G := 9.8
-const RIM_TUBE := 0.012
 
 signal hit_rim(side: int)
 signal hit_board(speed: float)
@@ -19,7 +23,6 @@ var holder = null              # player node or null
 var last_touch_team := -1
 var in_shot := false           # a shot is in the air and nobody may catch it yet
 var shot := {}                 # {team, points, shooter}
-const BOARD_T := 0.04           # glass thickness
 var last_impact := 0.0          # speed into the rim on the last hit
 var rim_touched := false       # rim or board touched since the last shot
 var is_pass := false
@@ -30,6 +33,12 @@ var interception_rolls := {}   # player -> true once that defender has had a go
 var intercept_p := 0.35        # chance a defender in reach picks off this pass
 
 var _mesh: Node3D
+var body: BallBody             # the engine's rigid body
+var world: PhysWorld
+var spin := Vector3.ZERO       # angular velocity to give the body on the next push
+var _pulled_pos := Vector3.INF
+var _pulled_vel := Vector3.ZERO
+var _frozen := true
 
 
 func _ready() -> void:
@@ -59,94 +68,93 @@ func _ready() -> void:
 		s.material_override = seam_mat
 		s.rotation = rot
 		_mesh.add_child(s)
+	body = BallBody.new()
+	body.top_level = true
+	body.freeze = true
+	body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	add_child(body)
 
+
+## Physics engine: read the ball back after the engine's step, turn the
+## contacts it reported into rim, glass and floor events, and check for a make.
+func pull(dt: float) -> void:
+	if holder != null or _frozen:
+		return
+	var prev := position
+	position = body.global_position
+	vel = body.linear_velocity
+	# the engine integrates gravity a step at a time (symplectic Euler), which
+	# would run the ball low by half a step's gravity: push() lifts it by that
+	# and this takes it off again, so the match sees the true arc
+	if position.y > R + 0.02:
+		vel.y -= G * dt * 0.5
+	var rolling := position.y < R + 0.01 and absf(vel.y) < 0.4
+	for c in body.contacts:
+		var tag: Dictionary = world.tag_of(c["obj"]) if world != null else {}
+		var vn: float = -(c["v"] as Vector3).dot(c["n"])
+		match tag.get("kind", ""):
+			"rim":
+				if not rim_touched or vn > 1.0:
+					last_impact = vn
+					hit_rim.emit(tag["side"])
+				rim_touched = true
+			"board":
+				if vn > 0.8:
+					hit_board.emit(vn)
+				rim_touched = true
+			"floor":
+				if vn > 1.0:
+					hit_floor.emit()
+	body.contacts.clear()
+	if rolling:
+		# rolling on the boards: the floor's grip slows it, as before
+		vel.y = 0.0
+		vel.x *= 1.0 - 1.2 * dt
+		vel.z *= 1.0 - 1.2 * dt
+		body.linear_velocity = vel
+	_mesh.global_basis = body.global_basis
+	for side in [-1, 1]:
+		_through_check(side, prev)
+	_pulled_pos = position
+	_pulled_vel = vel
+
+
+## Physics engine: hand the body whatever the match did to the ball this tick.
+func push(dt: float) -> void:
+	if holder != null:
+		if not _frozen:
+			body.freeze = true
+			_frozen = true
+		body.global_position = position
+		_pulled_pos = Vector3.INF
+		return
+	var changed: bool = _frozen or position != _pulled_pos or vel != _pulled_vel
+	if _frozen:
+		body.freeze = false
+		_frozen = false
+		body.global_basis = _mesh.global_basis.orthonormalized()
+	if changed or spin != Vector3.ZERO:
+		var v := vel
+		if position.y > R + 0.02:
+			v.y += G * dt * 0.5     # so the engine's steps follow the true arc
+		body.global_position = position
+		body.linear_velocity = v
+		body._v_before = v
+		if spin != Vector3.ZERO:
+			body.angular_velocity = spin
+			spin = Vector3.ZERO
+		elif changed and position != _pulled_pos:
+			body.angular_velocity *= 0.5
+		_pulled_pos = position
+		_pulled_vel = vel
 
 func spin_visual(axis: Vector3, rate: float, dt: float) -> void:
 	if axis.length() > 0.001:
 		_mesh.rotate(axis.normalized(), rate * dt)
 
 
-func step(dt: float) -> void:
-	var n := 4
-	var h := dt / n
-	for i in n:
-		var prev := position
-		vel.y -= G * h
-		position += vel * h
-		_collide_floor(h)
-		for side in [-1, 1]:
-			_collide_hoop(side, prev)
-	# roll / backspin visual
-	var flat := Vector3(vel.x, 0.0, vel.z)
-	if flat.length() > 0.05:
-		var axis := Vector3.UP.cross(flat)
-		spin_visual(axis, (-1.0 if in_shot else 1.0) * flat.length() / R, dt)
-
-
-func _collide_floor(h: float) -> void:
-	if position.y >= R:
-		return
-	position.y = R
-	if vel.y < 0.0:
-		if vel.y < -1.0:
-			hit_floor.emit()
-		vel.y = -vel.y * 0.74
-		vel.x *= 0.9
-		vel.z *= 0.9
-	if absf(vel.y) < 0.35:
-		vel.y = 0.0
-		vel.x *= 1.0 - 1.2 * h
-		vel.z *= 1.0 - 1.2 * h
-
-
-func _collide_hoop(side: int, prev: Vector3) -> void:
+func _through_check(side: int, prev: Vector3) -> void:
 	var c := Court.hoop_pos(side)
-	# rim: closest point on the ring circle, then sphere vs tube
-	var rel := position - c
-	var flat := Vector2(rel.x, rel.z)
-	var fl := flat.length()
-	if fl > 0.0001:
-		var ring := c + Vector3(flat.x / fl * Court.RIM_R, 0.0, flat.y / fl * Court.RIM_R)
-		var d := position - ring
-		var dist := d.length()
-		var min_d := R + RIM_TUBE
-		if dist < min_d and dist > 0.0001:
-			var nrm := d / dist
-			position = ring + nrm * min_d
-			var vn := vel.dot(nrm)
-			if vn < 0.0:
-				vel -= nrm * vn * 1.55
-				vel *= 0.9
-				if not rim_touched or vn < -1.0:
-					last_impact = -vn
-					hit_rim.emit(side)
-				rim_touched = true
-
-	# backboard: a glass slab, solid from the front, the back and the edges
-	var x0 := Court.BOARD_X * side
-	var x1 := (Court.BOARD_X + BOARD_T) * side
-	var q := Vector3(clampf(position.x, minf(x0, x1), maxf(x0, x1)),
-		clampf(position.y, Court.BOARD_BOTTOM, Court.BOARD_TOP),
-		clampf(position.z, -Court.BOARD_HALF_W, Court.BOARD_HALF_W))
-	var bd := position - q
-	var bl := bd.length()
-	if bl < R:
-		var bn: Vector3
-		if bl > 0.0001:
-			bn = bd / bl
-		else:
-			# centre inside the glass: back out the way it came
-			bn = Vector3(-side if prev.x * side < Court.BOARD_X + BOARD_T * 0.5 else side, 0.0, 0.0)
-		position = q + bn * R
-		var bvn := vel.dot(bn)
-		if bvn < -0.8:
-			hit_board.emit(-bvn)
-		if bvn < 0.0:
-			vel -= bn * bvn * 1.55
-			var tang := vel - bn * vel.dot(bn)
-			vel = bn * vel.dot(bn) + tang * 0.9
-		rim_touched = true
-
 	# made basket: crossing the rim plane downward inside the ring
 	if prev.y >= Court.RIM_H and position.y < Court.RIM_H and vel.y < 0.0:
 		if Vector2(position.x - c.x, position.z - c.z).length() < Court.RIM_R - 0.02:

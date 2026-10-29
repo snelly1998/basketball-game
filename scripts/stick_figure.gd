@@ -21,6 +21,7 @@ const ShotLayer = preload("res://scripts/rig/shot_layer.gd")
 const MoveLayer = preload("res://scripts/rig/move_layer.gd")
 const HangAndFall = preload("res://scripts/rig/hang_and_fall.gd")
 const RigMath = preload("res://scripts/rig/rig_math.gd")
+const RagdollLayer = preload("res://scripts/rig/ragdoll_layer.gd")
 
 const UPPER_ARM := 0.31
 const FOREARM := 0.30
@@ -158,6 +159,11 @@ var mocap: MocapLayer
 var shot_clip: ShotLayer
 var move_clip: MoveLayer
 var hang_fall: HangAndFall
+var ragdoll_layer: RagdollLayer
+## The finished pose in the world, this frame and the one before (a ragdoll
+## starts from them): the RigFrame point names, sides as [left, right].
+var world_pose := {}
+var world_pose_prev := {}
 
 
 func _init() -> void:
@@ -167,6 +173,7 @@ func _init() -> void:
 	shot_clip = ShotLayer.new(self)
 	move_clip = MoveLayer.new(self)
 	hang_fall = HangAndFall.new(self)
+	ragdoll_layer = RagdollLayer.new(self)
 
 
 func _ready() -> void:
@@ -243,7 +250,12 @@ func update_pose(dt: float) -> void:
 	_feet_ready = true
 	hang_fall.hang(fr, dt)
 	hang_fall.fall(fr, dt)
+	ragdoll_layer.apply(fr, dt)
 	_place_meshes(fr, dt)
+
+
+func ragdoll_release(blend: bool) -> void:
+	ragdoll_layer.release(blend)
 
 
 ## What the player is doing this frame.

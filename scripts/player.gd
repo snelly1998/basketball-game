@@ -181,7 +181,10 @@ var catch_target := Vector3.INF   # where the hands are going to take the ball (
 var stumble_t := 0.0
 var fall_t := 0.0            # knocked to the floor: sitting there, then getting up
 var fall_dir := Vector3.ZERO # which way the hit sent him
-var _fall_on_land := 0.0     # a hard hit in the air: how long he goes down for when he lands
+var fall_on_land := 0.0      # a hard hit in the air: how long he goes down for when he lands
+var ragdoll = null           # the physics engine's ragdoll while knocked down (scripts/physics/)
+var ragdoll_req := false     # knocked off his feet: go limp as soon as the shot is away
+var ragdoll_push := Vector3.ZERO
 var _steal_done := false
 var steal_aim := Vector3.ZERO     # where this swipe goes for the ball (world)
 var steal_hand := 1.0             # swiping hand: +1 right, -1 left
@@ -320,11 +323,15 @@ func knock(dir: Vector3, strength: float) -> void:
 	bump(d, strength)
 	bump_t = 0.45
 	if not on_ground() and strength > 0.45:
-		_fall_on_land = 0.9 + strength * 0.6
+		fall_on_land = 0.9 + strength * 0.6
 		fall_dir = d
+		ragdoll_req = true
+		ragdoll_push = d * strength * 2.2
 	elif strength > 0.75:
 		fall_t = 0.8 + strength * 0.5
 		fall_dir = d
+		ragdoll_req = true
+		ragdoll_push = d * strength * 2.2
 
 
 func bump(dir: Vector3, strength: float) -> void:
@@ -529,9 +536,9 @@ func sim(dt: float, inp) -> void:
 		if jump_y <= 0.0:
 			jump_y = 0.0
 			vy = 0.0
-			if _fall_on_land > 0.0:
-				fall_t = _fall_on_land       # knocked out of the air: down he goes
-				_fall_on_land = 0.0
+			if fall_on_land > 0.0:
+				fall_t = fall_on_land       # knocked out of the air: down he goes
+				fall_on_land = 0.0
 			# a big jump takes a beat to recover from
 			if _air_peak > 0.25:
 				land_t = 0.08 + 0.14 * minf(_air_peak, 1.0)

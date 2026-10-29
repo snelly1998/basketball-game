@@ -2,7 +2,9 @@ extends SceneTree
 ## Determinism trace for refactors: runs a seeded match (or a scenario) at a
 ## fixed 60 Hz and prints a running hash of every body part, the ball and the
 ## score once a second. Two builds that print the same lines play the same game.
-## godot --headless --path . -s tests/regress_trace.gd -- --seed=1 --frames=3600 [--scenario=NAME] [--home=MMMMM --away=TLMML]
+## godot --headless --fixed-fps 60 --path . -s tests/regress_trace.gd -- --seed=1 --frames=3600 [--scenario=NAME] [--home=MMMMM --away=TLMML]
+## The match ticks once per physics engine step (60 engine steps a second of
+## match), run 50 steps a frame so it goes fast.
 
 const Game = preload("res://scripts/game.gd")
 
@@ -15,6 +17,9 @@ var _h := ""
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
+	Engine.max_physics_steps_per_frame = 64
+	Engine.time_scale = 50.0
+	Engine.physics_ticks_per_second = 3000
 	for a in args:
 		if a.begins_with("--seed="):
 			seed(int(a.substr(7)))
@@ -40,18 +45,18 @@ func _initialize() -> void:
 var _f := 0
 
 
-func _process(_delta: float) -> bool:
-	for i in 60:
-		if _f >= frames:
-			print("END %s" % _h)
-			return true
-		game.tick(DT)
-		for p in game.players:
-			p.rig.update_pose(DT)
-		_h = (_h + _state()).md5_text()
-		_f += 1
-	print("t=%d %s score=%s phase=%s q=%d clock=%.3f" % [_f / 60, _h.substr(0, 10), str(game.score), game.phase,
-			game.quarter, game.game_clock])
+func _physics_process(_delta: float) -> bool:
+	if _f >= frames:
+		print("END %s" % _h)
+		return true
+	game.tick(DT)
+	for p in game.players:
+		p.rig.update_pose(DT)
+	_h = (_h + _state()).md5_text()
+	_f += 1
+	if _f % 60 == 0:
+		print("t=%d %s score=%s phase=%s q=%d clock=%.3f" % [_f / 60, _h.substr(0, 10), str(game.score), game.phase,
+				game.quarter, game.game_clock])
 	return false
 
 
