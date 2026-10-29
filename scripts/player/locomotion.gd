@@ -92,8 +92,10 @@ func update_facing(dt: float) -> void:
 	elif p.has_ball():
 		face = to_hoop
 	face.y = 0.0
+	p.face_want = p.facing
 	if face.length() > 0.01:
 		var want := atan2(face.x, face.z)
+		p.face_want = want
 		var rate := 5.5 if p.has_ball() else 7.5
 		if p.state == Player.State.SHOOTING or p.move_kind == "FACE UP":
 			rate = 10.0

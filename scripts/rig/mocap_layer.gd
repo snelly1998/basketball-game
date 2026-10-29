@@ -4,9 +4,15 @@ extends RefCounted
 
 const StickFigure = preload("res://scripts/stick_figure.gd")
 const MotionLib = preload("res://scripts/mocap/motion_lib.gd")
+const MotionMatcher = preload("res://scripts/mocap/motion_matcher.gd")
 const RigMath = preload("res://scripts/rig/rig_math.gd")
 
 const LEG_JOINTS := ["knee_l", "ankle_l", "toe_l", "knee_r", "ankle_r", "toe_r"]
+const UPPER_JOINTS := ["pelvis", "chest", "neck", "head", "shoulder_l", "elbow_l", "hand_l",
+	"shoulder_r", "elbow_r", "hand_r", "hip_l", "hip_r"]
+const TRAJ_LAMBDA := 4.0      # 1/s: how fast the body's speed closes on the stick's, for the predicted path
+const FACE_RATE := 7.5        # 1/s: as update_facing turns an off-ball player
+const HANDOVER_HALFLIFE := 0.12
 
 var rig: StickFigure
 
@@ -21,9 +27,12 @@ func _init(owner_node: StickFigure) -> void:
 func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, defending: bool,
 		air: bool, holder) -> Dictionary:
 	rig._ds_w = 0.0
+	var was_mm := rig._mo_mm
+	rig._mo_mm = false
 	var lib = MotionLib.get_lib() if rig.use_mocap else null
 	if lib == null or not lib.ok:
 		rig._mo_w = 0.0
+		rig._mo_prev = {}
 		return {}
 	var p = rig.player
 	var want := 1.0
@@ -36,6 +45,10 @@ func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, 
 	# guarding the ball: a real defender's stance and slides
 	var def_mode: bool = defending and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5 \
 		and not lib.sets["def"].is_empty()
+	if StickFigure.use_mm and not with_ball and not def_mode:
+		var mm := _matched(dt, want, speed, not was_mm)
+		if not mm.is_empty():
+			return _handover(mm, true, dt)
 	if not with_ball and not def_mode:
 		want *= smoothstep(0.5, 1.3, speed)    # there's no standing clip without the ball
 	# the clips run one way (forward, or sideways for slides): other
@@ -101,6 +114,7 @@ func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, 
 			rig._mo_wts[n] = wts[n]
 			tot += wts[n]
 	if tot < 0.001:
+		rig._mo_prev = {}
 		return {}
 
 	# advance the shared gait phase at the blended clips' cadence
@@ -159,6 +173,74 @@ func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, 
 			if lib.entries[n]["stand"]:
 				rig._ds_w += rig._mo_wts[n] / tot
 		rig._ds_w *= rig._mo_w
+	return _handover(out, false, dt)
+
+
+## Off the ball: the pose from motion matching (scripts/mocap/motion_matcher.gd).
+## The query is the path the game is taking the player on: his speed closing
+## on the stick's, his facing turning toward where update_facing wants it.
+func _matched(dt: float, want: float, speed: float, fresh: bool) -> Dictionary:
+	var db = MotionMatcher.get_db()
+	if not db.ok:
+		return {}
+	var p = rig.player
+	if rig._mm == null:
+		rig._mm = MotionMatcher.Player.new(db, fposmod(p.get_instance_id() * 0.0137, MotionMatcher.SEARCH_EVERY))
+	if fresh:
+		rig._mm.f = -1.0
+	var inv: Basis = p.global_transform.basis.scaled(Vector3.ONE * p.size).inverse()
+	var v := Vector3(p.vel.x, 0.0, p.vel.z)
+	var vd := Vector3(p.want_vel.x, 0.0, p.want_vel.z)
+	var turn := wrapf(p.face_want - p.facing, -PI, PI)
+	var pos := []
+	var dirs := []
+	for t in db.traj_t:
+		var e := exp(-TRAJ_LAMBDA * t)
+		pos.append(inv * (vd * t + (v - vd) * (1.0 - e) / TRAJ_LAMBDA))
+		var a: float = p.facing + turn * (1.0 - exp(-FACE_RATE * t))
+		dirs.append((inv * Vector3(sin(a), 0.0, cos(a))).normalized())
+	var out: Dictionary = rig._mm.step(dt, pos, dirs, speed, false)
+	if rig._w_def > 0.01:
+		# the capture is people walking about: a defender sits lower and
+		# leans in, so sink everything above the knees and let the legs bend
+		var sink := 0.12 * rig._w_def
+		var lean := 0.06 * rig._w_def
+		for j in UPPER_JOINTS:
+			var u: Vector3 = out[j]
+			out[j] = Vector3(u.x, u.y - sink, u.z + lean * maxf(u.y - 0.9, 0.0) / 0.6)
+	rig._mo_w = RigMath.approach(rig._mo_w, want, 6.0, dt)
+	rig._mo_contact = [1.0 if rig._mm.contact(0) else 0.0, 1.0 if rig._mm.contact(1) else 0.0]
+	rig._mo_gait_w = 1.0
+	rig._mo_mm = true
+	return out
+
+
+## Switching between motion matching and the loop blends: the pose carries
+## on from where it was and the difference decays away on a spring.
+func _handover(out: Dictionary, is_mm: bool, dt: float) -> Dictionary:
+	if not rig._mo_prev.is_empty() and rig._mo_prev.get("_mm", is_mm) != is_mm:
+		for j in MotionLib.JOINTS:
+			var off: Vector3 = rig._mo_prev[j] - out[j]
+			if rig._mo_off.has(j):
+				off += rig._mo_off[j][0]
+			rig._mo_off[j] = [off, Vector3.ZERO]
+	if not rig._mo_off.is_empty():
+		var y := 2.0 * 0.6931 / HANDOVER_HALFLIFE
+		var eydt := exp(-y * dt)
+		var left := 0.0
+		for j in rig._mo_off:
+			var x: Vector3 = rig._mo_off[j][0]
+			var v: Vector3 = rig._mo_off[j][1]
+			var j1 := v + x * y
+			x = eydt * (x + j1 * dt)
+			v = eydt * (v - j1 * y * dt)
+			rig._mo_off[j] = [x, v]
+			out[j] += x
+			left += x.length()
+		if left < 0.002:
+			rig._mo_off = {}
+	rig._mo_prev = out.duplicate()
+	rig._mo_prev["_mm"] = is_mm
 	return out
 
 

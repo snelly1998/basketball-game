@@ -113,6 +113,11 @@ var gait_hz := 1.4          # running cycles (two steps) a second, for the dribb
 
 ## Motion capture layer
 var use_mocap := true
+static var use_mm := true   # motion matching off the ball (--mm=off for the old loop blends)
+var _mo_mm := false         # this frame's clip pose came from motion matching
+var _mm = null              # MotionMatcher.Player: where in the capture this body is
+var _mo_prev := {}          # last frame's clip pose, to hand between sources without a jump
+var _mo_off := {}           # joint -> [offset, offset velocity] left by a handover
 var _mo_w := 0.0            # how much of the body comes from the clips
 var _mo_wts := {}           # clip entry name -> blend weight
 var _mo_gait_w := 0.0       # share of the blend that runs on a gait rhythm
