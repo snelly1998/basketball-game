@@ -22,6 +22,7 @@ const MoveLayer = preload("res://scripts/rig/move_layer.gd")
 const HangAndFall = preload("res://scripts/rig/hang_and_fall.gd")
 const RigMath = preload("res://scripts/rig/rig_math.gd")
 const RagdollLayer = preload("res://scripts/rig/ragdoll_layer.gd")
+const SnapGuard = preload("res://scripts/util/snap_guard.gd")
 
 const UPPER_ARM := 0.31
 const FOREARM := 0.30
@@ -160,6 +161,7 @@ var shot_clip: ShotLayer
 var move_clip: MoveLayer
 var hang_fall: HangAndFall
 var ragdoll_layer: RagdollLayer
+var snap_guard := SnapGuard.new()
 ## The finished pose in the world, this frame and the one before (a ragdoll
 ## starts from them): the RigFrame point names, sides as [left, right].
 var world_pose := {}
@@ -251,7 +253,24 @@ func update_pose(dt: float) -> void:
 	hang_fall.hang(fr, dt)
 	hang_fall.fall(fr, dt)
 	ragdoll_layer.apply(fr, dt)
+	_smooth_snaps(fr, dt)
 	_place_meshes(fr, dt)
+
+
+## Every joint through the snap guard, in the world (so the body's own
+## running and jumping is not taken for a snap): a pose that jumps between
+## two frames (a foot lock letting go, a clip cutting in) eases over instead.
+func _smooth_snaps(fr: RigFrame, dt: float) -> void:
+	var x := fr.xf
+	var tl := fr.to_local
+	fr.pelvis = tl * snap_guard.filter("pelvis", x * fr.pelvis, dt)
+	fr.chest = tl * snap_guard.filter("chest", x * fr.chest, dt)
+	fr.neck = tl * snap_guard.filter("neck", x * fr.neck, dt)
+	fr.head = tl * snap_guard.filter("head", x * fr.head, dt)
+	for k in ["sh", "elbows", "hands", "hips", "knees", "ankles"]:
+		var a: Array = fr.get(k)
+		for i in 2:
+			a[i] = tl * snap_guard.filter(k + str(i), x * a[i], dt)
 
 
 func ragdoll_release(blend: bool) -> void:

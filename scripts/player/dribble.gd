@@ -143,8 +143,9 @@ func update_ball_local(dt: float) -> void:
 			var hoop: Vector3 = p.game.hoop_of(p.team)
 			var lip: Vector3 = hoop - p.hoop_dir() * 0.1 + Vector3(0.0, 0.16, 0.0)
 			var lip_l: Vector3 = p.global_transform.scaled_local(Vector3.ONE * p.size).affine_inverse() * lip
-			if lip_l.distance_to(target_pt) < 1.1:
-				target_pt = target_pt.lerp(lip_l, clampf(p.jump_y / 0.6, 0.0, 1.0))
+			# fading in with the height of the jump and as the rim comes in reach
+			var reach := 1.0 - smoothstep(0.7, 1.3, lip_l.distance_to(target_pt))
+			target_pt = target_pt.lerp(lip_l, clampf(p.jump_y / 0.6, 0.0, 1.0) * reach)
 		if p.shot_type == "ALLEY-OOP":
 			p.ball_local = p.ball_local.lerp(p.shooting.set_point(), 1.0 - exp(-18.0 * dt))
 		else:

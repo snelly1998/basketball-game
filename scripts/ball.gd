@@ -9,6 +9,7 @@ extends Node3D
 const Court = preload("res://scripts/court.gd")
 const BallBody = preload("res://scripts/physics/ball_body.gd")
 const PhysWorld = preload("res://scripts/physics/phys_world.gd")
+const SnapGuard = preload("res://scripts/util/snap_guard.gd")
 
 const R := 0.12
 const G := 9.8
@@ -40,6 +41,7 @@ var spin := Vector3.ZERO       # angular velocity to give the body on the next p
 var _pulled_pos := Vector3.INF
 var _pulled_vel := Vector3.ZERO
 var _frozen := true
+var _guard := SnapGuard.new()     # eases the drawn ball over a jump of the holder's hands
 
 
 func _ready() -> void:
@@ -124,6 +126,8 @@ func pull(dt: float) -> void:
 func push(dt: float) -> void:
 	if holder == null:
 		dribble_free = false
+	# the drawn ball: in the hand it eases over a jump, in flight the engine owns it
+	_mesh.global_position = _guard.filter(0, position, dt, holder != null and not dribble_free)
 	if holder != null and not dribble_free:
 		if not _frozen:
 			body.freeze = true
