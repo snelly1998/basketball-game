@@ -1404,7 +1404,7 @@ func _mocap_foot(i: int, s: float, mo: Dictionary, xf: Transform3D, to_local: Tr
 		# never let a planted leg stretch past its reach: step early, and wait
 		# for the clip's next step before planting again
 		var hip_w := xf * hip
-		if hip_w.distance_to(Vector3(_foot_lock[i].x, clip_f.y, _foot_lock[i].z)) > (THIGH + SHIN) * 0.9:
+		if hip_w.distance_to(Vector3(_foot_lock[i].x, clip_f.y, _foot_lock[i].z)) > (THIGH + SHIN) * 0.86:
 			down = false
 			_mo_wait[i] = true
 			mo_forced += 1
