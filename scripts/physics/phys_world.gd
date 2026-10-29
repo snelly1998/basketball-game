@@ -58,7 +58,7 @@ func _box(body: CollisionObject3D, size: Vector3, at: Vector3) -> void:
 
 
 func _floor() -> void:
-	var f := _static("floor", 0, _mat(0.74, 0.7))
+	var f := _static("floor", 0, _mat(0.78, 0.7))
 	_shape(f, WorldBoundaryShape3D.new(), Transform3D.IDENTITY)
 
 

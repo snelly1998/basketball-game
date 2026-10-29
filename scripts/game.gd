@@ -239,9 +239,10 @@ func tick(dt: float) -> void:
 	bodies.separate()
 
 	if ball.holder != null:
-		var was: Vector3 = ball.position
-		ball.position = ball.holder.held_ball_world()
-		ball.vel = (ball.position - was) / dt if (ball.position - was).length() < 0.5 else ball.holder.vel
+		if not ball.dribble_free:
+			var was: Vector3 = ball.position
+			ball.position = ball.holder.held_ball_world()
+			ball.vel = (ball.position - was) / dt if (ball.position - was).length() < 0.5 else ball.holder.vel
 		if phase_is_live():
 			defense.hand_contacts()
 	else:

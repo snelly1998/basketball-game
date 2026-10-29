@@ -25,7 +25,7 @@ func place(fr: RigFrame, dt: float) -> void:
 		var toe := Vector3(0.0, -0.05, 0.15)
 		var nb: Vector3 = p.keep_ball_off_legs(p.ball_local, [fr.hips[0], fr.knees[0], fr.ankles[0], fr.ankles[0] + toe,
 			fr.hips[1], fr.knees[1], fr.ankles[1], fr.ankles[1] + toe])
-		if not nb.is_equal_approx(p.ball_local):
+		if not nb.is_equal_approx(p.ball_local) and not g.ball.dribble_free:
 			p.ball_local = nb
 			g.ball.position = p.held_ball_world()
 	var ball_l: Vector3 = p.ball_local

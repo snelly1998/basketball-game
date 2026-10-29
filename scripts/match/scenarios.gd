@@ -345,6 +345,8 @@ func _scenario_moves(inputs: Dictionary, dt: float) -> void:
 			print("move %s: ball centre to leg surface min %.3f m" % [ORDER[g._sc["i"] % ORDER.size()], g._sc["near"]])
 			g._sc["near"] = 9.0
 		g._sc["i"] = n
+		if pg.dribble_free:
+			pg.dribble.take_back(Vector3.ZERO)     # back on his spot with the ball in hand
 		pg.pos = g._sc["spot"]
 		pg.vel = Vector3.ZERO
 		pg.facing = atan2(float(g.attack_side(0)), 0.0)

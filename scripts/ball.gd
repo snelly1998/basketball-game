@@ -20,6 +20,7 @@ signal hit_floor
 
 var vel := Vector3.ZERO
 var holder = null              # player node or null
+var dribble_free := false      # the holder's dribble is out of his hand, flying in the engine
 var last_touch_team := -1
 var in_shot := false           # a shot is in the air and nobody may catch it yet
 var shot := {}                 # {team, points, shooter}
@@ -78,7 +79,7 @@ func _ready() -> void:
 ## Physics engine: read the ball back after the engine's step, turn the
 ## contacts it reported into rim, glass and floor events, and check for a make.
 func pull(dt: float) -> void:
-	if holder != null or _frozen:
+	if holder != null and not dribble_free or _frozen:
 		return
 	var prev := position
 	position = body.global_position
@@ -121,7 +122,9 @@ func pull(dt: float) -> void:
 
 ## Physics engine: hand the body whatever the match did to the ball this tick.
 func push(dt: float) -> void:
-	if holder != null:
+	if holder == null:
+		dribble_free = false
+	if holder != null and not dribble_free:
 		if not _frozen:
 			body.freeze = true
 			_frozen = true
