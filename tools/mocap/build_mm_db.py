@@ -47,10 +47,24 @@ STYLE_CLIPS = ["ID", "FW", "FR", "BW", "BR", "SW", "SR", "TR1"]
 # 90-degree cuts and sudden stops, subject 35's jogs, subject 9's runs,
 # subject 38 running a circle. They come from
 # https://raw.githubusercontent.com/una-dinosauria/cmu-mocap/master/data/SSS/SS_NN.bvh
+FREE, BALL, DEF = 1, 2, 4     # which players may use a take: off the ball, with it, guarding it
 CMU_CLIPS = ["16_08", "16_35", "16_36", "16_37", "16_38", "16_39", "16_40", "16_41", "16_42",
              "16_43", "16_44", "16_45", "16_46", "16_48", "16_49", "16_50", "16_51", "16_52",
              "16_53", "16_54", "16_55", "16_56", "16_57", "35_17", "35_22", "09_01", "09_02",
              "09_03", "38_03", "08_01"]
+# with the ball: CMU subject 6 (forward, backward, sideways dribbles, 90-degree
+# turns, the low dribble) and subject 102 (a basketball player: dribbling
+# turns, drives, evasive walks, feints, pivots); SkillMimic dribble runs and
+# turns (assets/mocap/skillmimic, Apache 2.0)
+BALL_CMU = ["06_02", "06_03", "06_04", "06_05", "06_06", "06_07", "06_08", "06_09", "06_10",
+            "06_11", "06_12", "06_13", "102_01", "102_02", "102_03", "102_04", "102_06", "102_07",
+            "102_08", "102_13", "102_14", "102_16", "102_17", "102_18", "102_19", "102_29",
+            "102_30", "102_31", "102_32", "102_33"]
+BALL_SM = ["back", "lrun", "rrun", "run_pick2run_3", "run_run_3", "run_run2_3", "legturn",
+           "rturn2lhand", "lleg_style1", "lleg_style2"]
+# guarding the ball: subject 102's defensive slides, stops and zig-zags
+DEF_CMU = ["102_22", "102_23", "102_24", "102_25", "102_26", "102_27", "102_28"]
+HAND_GAP = 0.08    # m: the dribbling hand rides at least this much lower on average
 
 
 def read_bvh(path):
@@ -125,6 +139,17 @@ def fk(joints, data):
     return {joints[k][0]: gp[k] for k in range(len(joints))}
 
 
+def from_points(path):
+    """SkillMimic clips converted by tools/pose/skillmimic_to_json.py (metres, y up, 60 fps)."""
+    d = json.load(open(path))
+    step = max(1, int(round(d["fps"] / FPS)))
+    p = np.array([[fr[j] for j in JOINTS] for fr in d["frames"]], np.float64)[::step]
+    p[:, 0] = (p[:, JOINTS.index("hip_l")] + p[:, JOINTS.index("hip_r")]) * 0.5
+    ch, hd = JOINTS.index("chest"), JOINTS.index("head")
+    p[:, 2] = p[:, ch] + (p[:, hd] - p[:, ch]) * 0.45
+    return p
+
+
 def to_stick(path, jmap, t0=0, t1=None):
     joints, data, ft = read_bvh(path)
     data = data[t0:t1]
@@ -149,7 +174,50 @@ def J(n):
     return JOINTS.index(n)
 
 
-def process(p):
+def gait_phase(contact):
+    """Gait phase per frame from the foot landings: whole numbers at a left
+    landing, halves at a right one (as MotionLib._phase), and cycles a second."""
+    n = len(contact)
+    ev = []
+    for side in range(2):
+        c = contact[:, side] > 0.5
+        for i in range(1, n):
+            if c[i] and not c[i - 1]:
+                ev.append((i, side))
+    ev.sort()
+    if len(ev) < 2:
+        return np.zeros(n, np.float32), np.zeros(n, np.float32)
+    xs, vs = [], []
+    v = 0.0 if ev[0][1] == 0 else 0.5
+    for k, (i, side) in enumerate(ev):
+        if k > 0:
+            v += 0.5 if side != ev[k - 1][1] else 1.0
+        xs.append(i)
+        vs.append(v)
+    xs, vs = np.array(xs, float), np.array(vs)
+    ph = np.interp(np.arange(n), xs, vs)
+    # carry on at the nearest step's rate before the first and after the last landing
+    r0 = (vs[1] - vs[0]) / max(xs[1] - xs[0], 1)
+    r1 = (vs[-1] - vs[-2]) / max(xs[-1] - xs[-2], 1)
+    ph[: int(xs[0])] = vs[0] - (xs[0] - np.arange(int(xs[0]))) * r0
+    ph[int(xs[-1]):] = vs[-1] + (np.arange(int(xs[-1]), n) - xs[-1]) * r1
+    hz = np.gradient(ph) * FPS
+    return np.mod(ph, 1.0).astype(np.float32), np.clip(hz, 0.0, 3.5).astype(np.float32)
+
+
+def ball_hand(poses):
+    """Which hand bounces the ball around each frame: -1 left, +1 right, 0
+    neither (the dribbling hand rides lower than the other one)."""
+    n = len(poses)
+    k = np.ones(min(61, n | 1)) / min(61, n | 1)
+    yl = np.convolve(poses[:, J("hand_l"), 1], k, "same")
+    yr = np.convolve(poses[:, J("hand_r"), 1], k, "same")
+    h = np.where(yr < yl, 1.0, -1.0)
+    h[np.abs(yr - yl) < HAND_GAP] = 0.0
+    return h
+
+
+def process(p, with_ball=False):
     """World positions (n, 18, 3), y up -> local poses, contacts, features at 60 fps."""
     ank = np.minimum(p[:, J("ankle_l"), 1], p[:, J("ankle_r"), 1])
     p = p.copy()
@@ -202,7 +270,11 @@ def process(p):
             f += list(local(vel[i, J(s)], i))
         f += list(local(vel[i, 0], i))
         feats.append(f)
-    return poses[:last], contact[:last], np.array(feats, np.float32)
+    feats = np.array(feats, np.float32)
+    hand = ball_hand(poses[:last]) if with_ball else np.zeros(last)
+    feats = np.concatenate([feats, hand[:, None].astype(np.float32)], 1)
+    ph, hz = gait_phase(contact[:last])
+    return poses[:last], contact[:last], feats, np.stack([ph, hz], 1)
 
 
 def main():
@@ -213,31 +285,45 @@ def main():
     with open(os.path.join(style, "Frame_Cuts.csv")) as f:
         for row in csv.DictReader(f):
             cuts[row["STYLE_NAME"]] = row
-    sources = []
+    sources = []    # name, loader, tags
     for c in STYLE_CLIPS:
         t0, t1 = int(cuts["Neutral"][c + "_START"]), int(cuts["Neutral"][c + "_STOP"])
-        sources.append(("100style:Neutral_" + c, os.path.join(style, "Neutral", "Neutral_%s.bvh" % c), STYLE_MAP, t0, t1))
+        path = os.path.join(style, "Neutral", "Neutral_%s.bvh" % c)
+        sources.append(("100style:Neutral_" + c, lambda path=path, t0=t0, t1=t1: to_stick(path, STYLE_MAP, t0, t1), FREE | BALL | DEF))
     for c in CMU_CLIPS:
-        sources.append(("cmu:" + c, os.path.join(cmu, c + ".bvh"), CMU_MAP, 0, None))
-    P, C, F, clips = [], [], [], []
+        path = os.path.join(cmu, c + ".bvh")
+        sources.append(("cmu:" + c, lambda path=path: to_stick(path, CMU_MAP), FREE | BALL | DEF))
+    for c in BALL_CMU:
+        path = os.path.join(cmu, c + ".bvh")
+        sources.append(("cmu:" + c, lambda path=path: to_stick(path, CMU_MAP), BALL))
+    for c in BALL_SM:
+        path = os.path.join(REPO, "assets/mocap/skillmimic", c + ".json")
+        sources.append(("sm:" + c, lambda path=path: from_points(path), BALL))
+    for c in DEF_CMU:
+        path = os.path.join(cmu, c + ".bvh")
+        sources.append(("cmu:" + c, lambda path=path: to_stick(path, CMU_MAP), DEF))
+    P, C, F, PH, clips = [], [], [], [], []
     at = 0
-    for name, path, jm, t0, t1 in sources:
-        poses, contact, feats = process(to_stick(path, jm, t0, t1))
-        poses, contact, feats = poses[::OUT_STEP], contact[::OUT_STEP], feats[::OUT_STEP]
+    for name, loader, tags in sources:
+        poses, contact, feats, ph = process(loader(), tags == BALL)
+        poses, contact, feats, ph = poses[::OUT_STEP], contact[::OUT_STEP], feats[::OUT_STEP], ph[::OUT_STEP]
         speed = np.median(np.linalg.norm(feats[:, 24:27] * [1, 0, 1], axis=1))
-        clips.append({"name": name, "start": at, "end": at + len(poses)})
-        print("%-22s %5d frames  %4.1f s  median hip speed %.2f m/s" % (name, len(poses), len(poses) / 30, speed))
+        clips.append({"name": name, "start": at, "end": at + len(poses), "tags": tags})
+        print("%-22s %5d frames  %4.1f s  hip %.2f m/s  steps %.2f Hz  hand %+.2f" % (name, len(poses), len(poses) / 30,
+              speed, np.median(ph[:, 1]), np.mean(feats[:, 27])))
         at += len(poses)
         P.append(poses)
         C.append(contact)
         F.append(feats)
+        PH.append(ph)
     P = np.concatenate(P).astype(np.float32)
     C = np.concatenate(C).astype(np.float32)
     F = np.concatenate(F).astype(np.float32)
-    head = {"version": 1, "fps": FPS // OUT_STEP, "joints": JOINTS, "frames": len(P), "dims": F.shape[1],
+    PH = np.concatenate(PH).astype(np.float32)
+    head = {"version": 2, "fps": FPS // OUT_STEP, "joints": JOINTS, "frames": len(P), "dims": F.shape[1],
             "traj": [t / FPS for t in TRAJ], "clips": clips,
-            "credit": "100STYLE (Mason, Starke, Komura 2022, CC BY 4.0) and the CMU Graphics Lab Motion Capture Database"}
-    body = np.concatenate([P.reshape(-1), C.reshape(-1), F.reshape(-1)]).tobytes()
+            "credit": "100STYLE (Mason, Starke, Komura 2022, CC BY 4.0), the CMU Graphics Lab Motion Capture Database, SkillMimic BallPlay (Apache 2.0)"}
+    body = np.concatenate([P.reshape(-1), C.reshape(-1), F.reshape(-1), PH.reshape(-1)]).tobytes()
     hj = json.dumps(head).encode()
     z = zlib.compress(body, 9)
     with open(out, "wb") as f:

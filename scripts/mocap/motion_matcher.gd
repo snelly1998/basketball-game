@@ -1,7 +1,7 @@
 extends RefCounted
-## Motion matching: the body's pose comes from about twelve minutes of real
-## locomotion capture (walks, runs, backpedals, side steps, starts, stops,
-## cuts), not from blended loops. A few times a second each player searches
+## Motion matching: the body's pose comes from about fifteen minutes of real
+## capture (walks, runs, backpedals, side steps, starts, stops, cuts,
+## dribbling, defensive slides), not from blended loops. A few times a second each player searches
 ## the capture for the frame whose next second of travel and facing best
 ## matches where the game is taking him, and whose feet and hips are moving
 ## the way his are now, then plays on from there. Jumps between frames are
@@ -17,27 +17,37 @@ extends RefCounted
 ##   12-17 left and right ankle positions
 ##   18-23 left and right ankle velocities
 ##   24-26 hip velocity
+##   27    which hand dribbles (-1 left, +1 right, 0 none): with the ball,
+##         takes with the right hand bouncing it match first
+## Each take is tagged for who may use it (TAG_FREE off the ball, TAG_BALL
+## with it, TAG_DEF guarding it); every frame also has its gait phase (whole
+## numbers at a left landing, halves at a right one) and cadence, so the
+## dribble can keep time with the feet.
 ## Mirror images are made here: rows n..2n-1 are rows 0..n-1 mirrored.
 
 const MotionMatcher = preload("res://scripts/mocap/motion_matcher.gd")
 const PATH := "res://assets/mocap/mm_db.bin"
-const DIMS := 27
+const DIMS := 28
+const TAG_FREE := 1
+const TAG_BALL := 2
+const TAG_DEF := 4
 const BOX := 16
 const BIG := 128              # rows per outer box (8 inner boxes)
 ## how much each feature group counts, after scaling each to unit spread
 const WEIGHTS := [[0, 6, 1.0], [6, 12, 1.5], [12, 18, 0.75], [18, 24, 1.0], [24, 27, 1.0]]
+const HAND_W := 1.4           # the dribbling hand: not scaled by spread (it's -1, 0 or 1)
 const SEARCH_EVERY := 0.1     # s between searches
 const HALFLIFE := 0.1         # s, inertialization offset decay
 const SWITCH_GAIN := 0.15     # share of the current frame's cost a new one must save
 const SWITCH_MIN := 0.05
-const SAME_CLIP := 0.25
-const END_ROOM := 12          # frames: a match needs this much of its take left to play       # s: a match this close ahead in the same clip is just carrying on
+const SAME_CLIP := 0.25       # s: a match this close ahead in the same take is just carrying on
+const END_ROOM := 12          # frames: a match needs this much of its take left to play
 
 static var _db = null
 static var stat_searches := 0
 static var stat_us := 0
 static var stat_jumps := 0
-static var stat_why := [0, 0, 0, 0]   # fresh, end of take, forced, timer
+static var stat_why := [0, 0, 0]   # fresh, end of take (or off its tags), timer
 static var _debug := OS.get_environment("MM_DEBUG") != ""
 
 var ok := false
@@ -53,6 +63,11 @@ var mean := PackedFloat32Array()
 var scale := PackedFloat32Array()      # multiply a raw feature minus mean by this
 var clip_end := PackedInt32Array()     # per frame: one past its clip's last frame
 var hip_speed := PackedFloat32Array()  # per frame: m/s over the floor
+var phase := PackedFloat32Array()      # per frame: gait phase in [0, 1)
+var cadence := PackedFloat32Array()    # per frame: gait cycles a second
+var tags := PackedByteArray()          # per frame: TAG_* bits of its take
+var box_tags := PackedByteArray()
+var big_tags := PackedByteArray()
 var box_lo := PackedFloat32Array()
 var box_hi := PackedFloat32Array()
 var big_lo := PackedFloat32Array()
@@ -91,10 +106,20 @@ func _load() -> void:
 	poses = all.slice(0, a)
 	contact = all.slice(a, a + n * 2)
 	var rawf := all.slice(a + n * 2, a + n * 2 + n * DIMS)
+	var ph := all.slice(a + n * 2 + n * DIMS, a + n * 2 + n * DIMS + n * 2)
+	if int(head.get("dims", 0)) != DIMS or ph.size() != n * 2:
+		return
+	phase.resize(n)
+	cadence.resize(n)
+	for i in n:
+		phase[i] = ph[i * 2]
+		cadence[i] = ph[i * 2 + 1]
 	clip_end.resize(n)
+	tags.resize(n)
 	for c in head["clips"]:
 		for i in range(int(c["start"]), int(c["end"])):
 			clip_end[i] = int(c["end"])
+			tags[i] = int(c["tags"])
 	swap.resize(nj)
 	for j in nj:
 		var nm: String = joints[j]
@@ -133,6 +158,8 @@ func _load() -> void:
 		var sd := sqrt(v / (2 * n * (g[1] - g[0])))
 		for d in range(g[0], g[1]):
 			scale[d] = g[2] / maxf(sd, 0.0001)
+	mean[27] = 0.0
+	scale[27] = HAND_W
 	feats.resize(2 * n * DIMS)
 	for i in 2 * n:
 		for d in DIMS:
@@ -141,7 +168,12 @@ func _load() -> void:
 	var nb := (2 * n + BOX - 1) / BOX
 	box_lo.resize(nb * DIMS)
 	box_hi.resize(nb * DIMS)
+	box_tags.resize(nb)
 	for b in nb:
+		var bt := 0
+		for i in range(b * BOX, mini(2 * n, (b + 1) * BOX)):
+			bt |= tags[i if i < n else i - n]
+		box_tags[b] = bt
 		for d in DIMS:
 			var lo := INF
 			var hi := -INF
@@ -155,7 +187,12 @@ func _load() -> void:
 	big_lo.resize(ng * DIMS)
 	big_hi.resize(ng * DIMS)
 	var per := BIG / BOX
+	big_tags.resize(ng)
 	for g in ng:
+		var gt := 0
+		for b in range(g * per, mini(nb, (g + 1) * per)):
+			gt |= box_tags[b]
+		big_tags[g] = gt
 		for d in DIMS:
 			var lo := INF
 			var hi := -INF
@@ -169,7 +206,7 @@ func _load() -> void:
 
 static func mirror_row(r: PackedFloat32Array) -> PackedFloat32Array:
 	var m := r.duplicate()
-	for d in [0, 2, 4, 6, 8, 10, 24]:
+	for d in [0, 2, 4, 6, 8, 10, 24, 27]:
 		m[d] = -r[d]
 	for base in [12, 18]:
 		m[base] = -r[base + 3]
@@ -199,20 +236,21 @@ func cost(q: PackedFloat32Array, row: int) -> float:
 	return c
 
 
-## The best row for a query, skipping the frames of one clip near its end.
-func search(q: PackedFloat32Array, best_cost: float) -> Array:
+## The best row for a query among the takes tagged in mask, skipping frames
+## too near the end of their take.
+func search(q: PackedFloat32Array, best_cost: float, mask: int) -> Array:
 	var best := -1
 	var nb := box_lo.size() / DIMS
 	var per := BIG / BOX
 	for g in big_lo.size() / DIMS:
-		if _bound(q, big_lo, big_hi, g * DIMS, best_cost) >= best_cost:
+		if big_tags[g] & mask == 0 or _bound(q, big_lo, big_hi, g * DIMS, best_cost) >= best_cost:
 			continue
 		for b in range(g * per, mini(nb, (g + 1) * per)):
-			if _bound(q, box_lo, box_hi, b * DIMS, best_cost) >= best_cost:
+			if box_tags[b] & mask == 0 or _bound(q, box_lo, box_hi, b * DIMS, best_cost) >= best_cost:
 				continue
 			for i in range(b * BOX, mini(2 * n, (b + 1) * BOX)):
 				var fi := i if i < n else i - n
-				if clip_end[fi] - fi < END_ROOM:
+				if tags[fi] & mask == 0 or clip_end[fi] - fi < END_ROOM:
 					continue          # too near the end of a take to play on
 				var o := i * DIMS
 				var c := 0.0
@@ -291,7 +329,7 @@ class Player:
 	## The query from the game: where the player will be and face (in his
 	## frame now, rig units) at the database's trajectory times, plus the
 	## current frame's own feet and hips.
-	func step(dt: float, traj_pos: Array, traj_dir: Array, speed: float, force: bool) -> Dictionary:
+	func step(dt: float, traj_pos: Array, traj_dir: Array, speed: float, hand: float, mask: int) -> Dictionary:
 		var raw := PackedFloat32Array()
 		raw.resize(DIMS)
 		for k in 3:
@@ -299,26 +337,29 @@ class Player:
 			raw[k * 2 + 1] = traj_pos[k].z
 			raw[6 + k * 2] = traj_dir[k].x
 			raw[6 + k * 2 + 1] = traj_dir[k].z
+		raw[27] = hand
 		var q: PackedFloat32Array = db.normalize(raw)
 		search_t -= dt
-		var near_end: bool = f >= 0.0 and db.clip_end[int(f)] - f < 3.0
-		if f < 0.0 or force or near_end or search_t <= 0.0:
+		# a take this player may no longer use (he caught the ball, or lost
+		# it) has to go at once, like the end of one
+		var near_end: bool = f >= 0.0 and (db.clip_end[int(f)] - f < 3.0 or db.tags[int(f)] & mask == 0)
+		if f < 0.0 or near_end or search_t <= 0.0:
 			search_t = SEARCH_EVERY
 			if MotionMatcher._debug:
-				MotionMatcher.stat_why[0 if f < 0.0 else (1 if near_end else (2 if force else 3))] += 1
+				MotionMatcher.stat_why[0 if f < 0.0 else (1 if near_end else 2)] += 1
 			var cur_cost := INF
 			if f >= 0.0 and not near_end:
 				# pose part of the query: the frame playing now
 				var o: int = row() * DIMS
-				for d in range(12, DIMS):
+				for d in range(12, 27):
 					q[d] = db.feats[o + d]
 				cur_cost = db.cost(q, row())
 			else:
-				for d in range(12, DIMS):
+				for d in range(12, 27):
 					q[d] = 0.0 if f < 0.0 else db.feats[row() * DIMS + d]
 			var t0 := Time.get_ticks_usec()
 			# carrying on is free: another frame has to be clearly better
-			var res: Array = db.search(q, cur_cost * (1.0 - SWITCH_GAIN) - SWITCH_MIN)
+			var res: Array = db.search(q, cur_cost * (1.0 - SWITCH_GAIN) - SWITCH_MIN, mask)
 			MotionMatcher.stat_us += Time.get_ticks_usec() - t0
 			MotionMatcher.stat_searches += 1
 			if MotionMatcher._debug and MotionMatcher.stat_searches % 1000 == 0:
@@ -370,3 +411,14 @@ class Player:
 
 	func clip_speed() -> float:
 		return db.hip_speed[int(f)]
+
+	## Gait phase now: a mirror image swaps the feet, so it is half a cycle on.
+	func gait_phase() -> float:
+		return fmod(db.phase[int(f)] + (0.5 if mirrored else 0.0), 1.0)
+
+	func gait_hz() -> float:
+		return db.cadence[int(f)]
+
+	## The dribbling hand of the frame playing (-1, 0 or 1), mirrored too.
+	func frame_hand() -> float:
+		return db.feats[row() * DIMS + 27] / HAND_W

@@ -45,8 +45,15 @@ func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, 
 	# guarding the ball: a real defender's stance and slides
 	var def_mode: bool = defending and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5 \
 		and not lib.sets["def"].is_empty()
-	if StickFigure.use_mm and not with_ball and not def_mode:
-		var mm := _matched(dt, want, speed, not was_mm)
+	if StickFigure.use_mm:
+		var mask := MotionMatcher.TAG_FREE
+		var hand := 0.0
+		if def_mode:
+			mask = MotionMatcher.TAG_DEF
+		elif with_ball:
+			mask = MotionMatcher.TAG_BALL
+			hand = p.dribble_hand()
+		var mm := _matched(dt, want, speed, not was_mm, mask, hand, with_ball)
 		if not mm.is_empty():
 			return _handover(mm, true, dt)
 	if not with_ball and not def_mode:
@@ -176,10 +183,13 @@ func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, 
 	return _handover(out, false, dt)
 
 
-## Off the ball: the pose from motion matching (scripts/mocap/motion_matcher.gd).
-## The query is the path the game is taking the player on: his speed closing
-## on the stick's, his facing turning toward where update_facing wants it.
-func _matched(dt: float, want: float, speed: float, fresh: bool) -> Dictionary:
+## The pose from motion matching (scripts/mocap/motion_matcher.gd), from the
+## takes this player may use (off the ball, with it, guarding it). The query
+## is the path the game is taking him on: his speed closing on the stick's,
+## his facing turning toward where update_facing wants it; with the ball, the
+## hand he dribbles with too.
+func _matched(dt: float, want: float, speed: float, fresh: bool, mask: int, hand: float,
+		with_ball: bool) -> Dictionary:
 	var db = MotionMatcher.get_db()
 	if not db.ok:
 		return {}
@@ -199,15 +209,26 @@ func _matched(dt: float, want: float, speed: float, fresh: bool) -> Dictionary:
 		pos.append(inv * (vd * t + (v - vd) * (1.0 - e) / TRAJ_LAMBDA))
 		var a: float = p.facing + turn * (1.0 - exp(-FACE_RATE * t))
 		dirs.append((inv * Vector3(sin(a), 0.0, cos(a))).normalized())
-	var out: Dictionary = rig._mm.step(dt, pos, dirs, speed, false)
-	if rig._w_def > 0.01:
-		# the capture is people walking about: a defender sits lower and
-		# leans in, so sink everything above the knees and let the legs bend
-		var sink := 0.12 * rig._w_def
-		var lean := 0.06 * rig._w_def
+	var out: Dictionary = rig._mm.step(dt, pos, dirs, speed, hand, mask)
+	# a defender sits lower and leans in, and so does a dribbler playing a
+	# take without the ball in it: sink everything above the knees and let
+	# the legs bend
+	var sink_to := 0.12 * rig._w_def
+	if with_ball:
+		sink_to = maxf(sink_to, 0.08 * (1.0 - absf(rig._mm.frame_hand())))
+	rig._mm_sink = RigMath.approach(rig._mm_sink, sink_to, 6.0, dt)
+	if rig._mm_sink > 0.002:
+		var lean := rig._mm_sink * 0.5
 		for j in UPPER_JOINTS:
 			var u: Vector3 = out[j]
-			out[j] = Vector3(u.x, u.y - sink, u.z + lean * maxf(u.y - 0.9, 0.0) / 0.6)
+			out[j] = Vector3(u.x, u.y - rig._mm_sink, u.z + lean * maxf(u.y - 0.9, 0.0) / 0.6)
+	# the dribble keeps time with the capture's steps
+	var gp: float = rig._mm.gait_phase()
+	rig._gphase = fposmod(rig._gphase + wrapf(gp - fposmod(rig._gphase, 1.0), -0.5, 0.5), 64.0)
+	rig._gait = rig._gphase * TAU
+	rig.gait_hz = maxf(rig._mm.gait_hz(), 0.6)
+	if with_ball:
+		rig._ds_w = (1.0 - smoothstep(0.3, 1.0, speed)) * rig._mo_w
 	rig._mo_w = RigMath.approach(rig._mo_w, want, 6.0, dt)
 	rig._mo_contact = [1.0 if rig._mm.contact(0) else 0.0, 1.0 if rig._mm.contact(1) else 0.0]
 	rig._mo_gait_w = 1.0

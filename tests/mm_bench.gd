@@ -22,7 +22,7 @@ func _init() -> void:
 		for d in MM.DIMS:
 			q[d] = db.feats[(r2 if d < 12 else r) * MM.DIMS + d] + rng.randfn(0.0, 0.05)
 		var t := Time.get_ticks_usec()
-		var res: Array = db.search(q, INF)
+		var res: Array = db.search(q, INF, 7)
 		tot += Time.get_ticks_usec() - t
 		if k % 2 == 0 and abs(res[0] - r) < 4:
 			hits += 1

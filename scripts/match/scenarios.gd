@@ -63,8 +63,8 @@ func start_scenario(name: String) -> void:
 	if name == "one_on_one":
 		_one_on_one_setup()
 		return
-	if name == "off_ball":
-		_off_ball_setup()
+	if name == "off_ball" or name == "on_ball":
+		_off_ball_setup(name == "on_ball")
 		return
 	if not name in ["block_layup", "solo_layup", "solo_dunk", "solo_jumper", "contest_jumper", "foul_layup", "foul_jumper"]:
 		return
@@ -126,6 +126,7 @@ func start_scenario(name: String) -> void:
 ## facing the ball (so he slides and backpedals). The ball handler stands
 ## with it far off; everyone else waits at the other end. For looking at the
 ## motion matching (--mm=off shows the old loop blends on the same route).
+## on_ball: the same route with the ball, his man guarding it.
 const OFF_BALL_ROUTE := [
 	# seconds, stick (court x, z), sprint
 	[1.5, Vector2.ZERO, false],
@@ -141,7 +142,7 @@ const OFF_BALL_ROUTE := [
 ]
 
 
-func _off_ball_setup() -> void:
+func _off_ball_setup(with_ball: bool) -> void:
 	g.possession.reset_positions(0)
 	var holder = g.teams[0][0]
 	var runner = g.teams[0][1]
@@ -161,6 +162,11 @@ func _off_ball_setup() -> void:
 	shadow.facing = -PI * 0.5
 	shadow.sync_transform()
 	g.possession.inbound(0, holder.pos)
+	if with_ball:
+		holder.pos = Vector3(-11.0, 0.0, 6.0)
+		holder.sync_transform()
+		g.possession.inbound(0, runner.pos)
+		holder = runner
 	g.grace = 99.0
 	g._sc = {"off_ball": true, "t": 0.0, "holder": holder, "runner": runner, "shadow": shadow}
 
@@ -194,6 +200,10 @@ func _scenario_off_ball(inputs: Dictionary, dt: float) -> void:
 	var r = g._sc["runner"]
 	var hp: Vector3 = g._sc["holder"].pos
 	var spot: Vector3 = r.pos + (hp - r.pos).normalized() * 1.3
+	if g._sc["holder"] == r:
+		# on the ball: between him and the rim, a step and a half off
+		var hoop := g.hoop_of(0)
+		spot = r.pos + (Vector3(hoop.x, 0.0, hoop.z) - r.pos).normalized() * 1.5
 	var sh = g._sc["shadow"]
 	var to := Vector2(spot.x - sh.pos.x, spot.z - sh.pos.z)
 	inputs[sh].move = to.normalized() * clampf(to.length() * 1.5, 0.0, 1.0) if to.length() > 0.1 else Vector2.ZERO
