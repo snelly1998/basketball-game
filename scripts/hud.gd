@@ -65,7 +65,7 @@ func _draw_scoreboard() -> void:
 	var mins := int(clock) / 60
 	var secs := int(clock) % 60
 	var ctext := "%d:%02d" % [mins, secs] if clock >= 10.0 else "%.1f" % clock
-	_text(Vector2(x + w * 0.5 - 60, 38), game._period_name(), 15, C_DIM, HORIZONTAL_ALIGNMENT_CENTER, 120)
+	_text(Vector2(x + w * 0.5 - 60, 38), game.period_name(), 15, C_DIM, HORIZONTAL_ALIGNMENT_CENTER, 120)
 	_text(Vector2(x + w * 0.5 - 60, 62), ctext, 24, C_TEXT, HORIZONTAL_ALIGNMENT_CENTER, 120)
 	# shot clock
 	var sc_rect := Rect2(x + w * 0.5 - 28, 78, 56, 30)

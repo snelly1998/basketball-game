@@ -154,7 +154,7 @@ func _shots() -> void:
 		p.pos = Vector3(game.hoop_of(0).x - (6.0 if kind in ["JUMPER", "HOP SHOT"] else 2.4), 0.0, 0.0)
 		for i in 20:
 			_step(Vector2(1, 0), true)
-		p._begin_shot(kind, false)
+		p.begin_shot(kind, false)
 		var t := 0.0
 		var top := 0.0
 		var leave := -1.0
