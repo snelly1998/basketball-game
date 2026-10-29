@@ -5,6 +5,7 @@ extends RefCounted
 const AIBrain = preload("res://scripts/ai.gd")
 const Formations = preload("res://scripts/ai/formations.gd")
 const Geom = preload("res://scripts/util/geom.gd")
+const Court = preload("res://scripts/court.gd")
 
 var brain: AIBrain
 
@@ -31,7 +32,9 @@ func loose_ball(p, g, inp, m: Dictionary) -> void:
 	var crashers := 3 if g.coaching[p.team]["crash"] else 2
 	if rank < crashers or my_d < 2.5:
 		brain.seek(p, land, inp, 0.1, 2.0)
-		if bp.y > 1.9 and bp.y < 3.4 and bv.y < 0.5 and Geom.flat_dist(p.pos, bp) < 1.1 and p.on_ground():
+		# a shot that hasn't hit the rim is left alone above the ring (goaltending)
+		var top := Court.RIM_H - 0.1 if ball.in_shot and not ball.rim_touched else 3.4
+		if bp.y > 1.9 and bp.y < top and bv.y < 0.5 and Geom.flat_dist(p.pos, bp) < 1.1 and p.on_ground():
 			inp.jump_pressed = true
 		return
 	# everyone else holds shape for the last possession

@@ -135,6 +135,7 @@ var screen_t := 0.0         # > 0 while this player is setting a screen
 var screen_set := false
 var screen_spot := Vector3.ZERO
 var roll_t := 0.0           # rolling to the rim after the screen
+var lane_t := 0.0           # seconds in the lane on offence (three seconds)
 var alley_t := 0.0          # > 0 while running to catch an alley-oop lob
 var alley_spot := Vector3.ZERO
 

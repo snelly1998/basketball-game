@@ -58,10 +58,19 @@ camera.
   8 seconds to get the ball over half court, and no going back over it once
   the offence has brought it into the frontcourt (a defensive touch or a shot
   ends that).
+- Three seconds: an attacker can't stay in the lane longer than 3 seconds
+  while his team has the ball in the frontcourt. A shot clears the count, a
+  pass in the air pauses it, and the shooter is let off while he shoots. The
+  other team throws it in from the sideline at the free-throw line extended.
 - Goaltending: a defender touching a shot on its way down above the rim near
   the basket counts the basket.
-- The backboard is solid glass, front, back and edges, and the CPU won't shoot
-  from under it.
+- The backboard is solid glass, front, back and edges.
+- The CPU plays by the rules: it never shoots from behind the backboard, under
+  it, or round the baseline behind the rim (it steps back out in front or
+  kicks it out), and alley-oop lobs come down in front of the rim. It clears
+  out of the lane before three seconds, never passes back over half court once
+  it's in the frontcourt, doesn't jump at a shot above the rim before it hits
+  the ring (goaltending), and keeps the handler off the lines.
 - Shooting fouls come from the bodies. A defender who runs into a shooter, or
   flies into him sideways on a contest or block, from any side, is called for
   the foul; one who goes straight up keeps his verticality and isn't. The hit
@@ -426,7 +435,7 @@ match, ready to send to network peers later.
 | `scripts/match/bodies.gd` | Players never overlapping, nobody under the rim, bumps between opponents |
 | `scripts/match/fouls.gd` | Shooting fouls, charges, the and-one, free throws |
 | `scripts/match/possession.gd` | Catches and rebounds, changes of possession, dead balls, throw-ins |
-| `scripts/match/court_rules.gd` | Out of bounds, 8 seconds, over-and-back, the shot clock, quarters |
+| `scripts/match/court_rules.gd` | Out of bounds, 8 seconds, over-and-back, three seconds, the shot clock, quarters |
 | `scripts/match/scoring.gd` | Baskets, goaltending, the ball hitting the floor |
 | `scripts/match/shot_model.gd` | The green window, the contest and the make chance |
 | `scripts/match/passing.gd` | Chest, bounce, lob, no-look and alley-oop passes; calling for a screen |
