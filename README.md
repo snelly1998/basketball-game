@@ -228,11 +228,16 @@ slides come from the CMU Graphics Lab Motion Capture Database (see
   the clip's footsteps.
 - Jumpers, stepbacks, fades and hop shots play SkillMimic's jump shot, and
   layups its layup, the ball following the captured ball's path out of the
-  hands, timed to the game's jump.
+  hands, timed to the game's jump. The clips play in place over the player
+  (their travel is taken out when the library is baked) and are crossfaded
+  in over the running clips; the game moves the body through the last steps
+  and carries the run up into the air.
 - Guarding the ball uses the CMU basketball player's defensive stance and
   slides (102_24, 102_27, 102_28), mirrored for sliding the other way.
-- Backpedalling, posting up and screens still use hand-built poses, and
-  passes and bumps are layered on top of the clips.
+- Backpedalling plays the walking and jogging clips in reverse, with the
+  legs toward the way he goes; a defender shuffling sideways anywhere on the
+  floor uses the slides. Posting up and screens still use hand-built poses,
+  and passes and bumps are layered on top of the clips.
 - No motion capture with a dunk has been found yet, so the dunk comes from
   video of a real player turned into 3D with an open pose tracker (see
   `assets/mocap/video/README.md`). Dunks then grab the rim and hang (a damped
@@ -306,14 +311,18 @@ The motion is tuned to measurements of real players rather than to feel alone.
   about a quarter at a sprint, so both feet leave the floor between sprint
   steps. Planted feet never slide. When braking or cutting outruns the
   rhythm, the next step comes early instead of the leg stretching.
-- **Dribble.** On the move the ball bounces once every two steps (1.4 to 1.65
+- **Dribble.** On the move the ball bounces once every two steps (1.5 to 2.1
   bounces a second) and hits the floor as the ball-side foot lands. A control
   dribble standing still is about 1.7 a second. Each bounce is real physics:
   the palm pushes the ball down, it falls under gravity, comes off the floor
   with 80% of its speed and rises back into the palm, which meets it still on
-  its way up. The push is solved so the bounce fits the rhythm. Out of the
-  hand, the palm stops just after the push and comes back up to meet the
-  ball. A crossover is one quick, harder dribble of about 0.35 s; it, the
+  its way up. The push is solved so the bounce fits the rhythm; a rhythm too
+  slow for the height sends the ball higher (waist to chest high at a jog)
+  rather than holding it in the hand. Out of the hand the ball is on its own
+  in the world, pushed toward where the hand will be and flying straight
+  however the body cuts or turns meanwhile; the palm follows it down toward
+  the knee and comes back up to take it. A crossover is one quick, harder
+  dribble of about 0.35 s; it, the
   between the legs and the behind the back all carry the body across to the
   new hand, square to the play. Behind the back, the palm wraps the ball round
   the hip before letting it go.

@@ -65,6 +65,10 @@ func _run() -> void:
 	var slip_ticks := 0
 	var slip_max := 0.0
 	var no_clip := 0        # running on the built gait with no clip body (should be rare)
+	var moving := 0
+	var torso_overlap := 0   # opponents' chests or heads drawn through each other
+	var torso_min := 9.0
+	var off_clip := {}      # moving faster than 1.5 m/s with no clip body, by direction against facing
 	var examples := {}
 	var prev_pos := {}
 	for f in n:
@@ -120,6 +124,19 @@ func _run() -> void:
 				if verbose:
 					print("  teleport @%.2f loose d=%.2f" % [game.sim_time, (ball.position - prev_ball).length()])
 		prev_ball = ball.position
+		# ---- bodies drawn through each other
+		for a in game.teams[0]:
+			for b in game.teams[1]:
+				if Vector2(a.pos.x - b.pos.x, a.pos.z - b.pos.z).length() > 1.2:
+					continue
+				var ca: Vector3 = a.rig._knobs["chest"].global_position
+				var cb: Vector3 = b.rig._knobs["chest"].global_position
+				var ha: Vector3 = a.rig._head.global_position
+				var hb: Vector3 = b.rig._head.global_position
+				var dd := minf(ca.distance_to(cb), ha.distance_to(hb) - 0.15)
+				torso_min = minf(torso_min, dd)
+				if dd < 0.2:
+					torso_overlap += 1
 		# ---- limbs snapping between ticks: a jump in speed no body part really
 		# makes in a sixtieth of a second (a planted foot excepted: it stops dead)
 		for p in game.players:
@@ -140,6 +157,12 @@ func _run() -> void:
 			if p.state == 0 and p.jump_y < 0.02 and Vector2(p.vel.x, p.vel.z).length() > 2.0 and rig._mo_w < 0.2 \
 					and not p.posting and not p.protecting and not p.screen_set and absf(rig._mo_angle) < 0.6:
 				no_clip += 1
+			if p.state == 0 and p.jump_y < 0.02 and Vector2(p.vel.x, p.vel.z).length() > 1.5:
+				moving += 1
+				if rig._mo_w < 0.3:
+					var ang := absf(rig._mo_angle)
+					var bucket := "forward" if ang < 0.8 else ("sideways" if ang < 2.3 else "backwards")
+					off_clip[bucket] = off_clip.get(bucket, 0) + 1
 			for i in 2:
 				if rig._foot_swing[i] == -1.0 and rig._foot_mode[i] != 3 and rig._foot_mode[i] != 0:
 					var sl: float = Vector2(rig.ankle_world[i].x - rig._foot_lock[i].x, rig.ankle_world[i].z - rig._foot_lock[i].z).length()
@@ -188,6 +211,8 @@ func _run() -> void:
 	print("  %5d player-ticks  body put somewhere (resets, lineups; limb checks skipped)" % resets)
 	print("  %5d player-ticks  planted foot drawn over 2 cm off its spot (leg over-stretched), worst %.2f m" % [slip_ticks, slip_max])
 	print("  %5d player-ticks  running straight with no motion-capture body" % no_clip)
+	print("  %5d player-ticks  moving over 1.5 m/s; of those with no clip body: %s" % [moving, off_clip])
+	print("  %5d pair-ticks  opponents' chests or heads drawn through each other (closest %.2f m)" % [torso_overlap, torso_min])
 	var lk := limb_jumps.keys()
 	lk.sort()
 	for k in lk:

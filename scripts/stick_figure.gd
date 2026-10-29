@@ -106,6 +106,7 @@ var _mo_wts := {}           # clip entry name -> blend weight
 var _mo_gait_w := 0.0       # share of the blend that runs on a gait rhythm
 var _mo_stand_f := 0.0      # frame in the standing clip
 var _mo_angle := 0.0        # run direction against facing (radians)
+var _mo_reverse := false    # backpedalling: the clips run backwards
 var _mo_feet := false       # feet planted from the clips' foot contacts
 var _mo_down: Array[bool] = [true, true]
 var _mo_lift: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # foot offset from the clip at lift-off
@@ -1259,8 +1260,10 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 	if p.posting or p.screen_set or p.protecting:
 		want = 0.0
 	# guarding the ball: a real defender's stance and slides
-	var def_mode: bool = defending and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5 \
-		and not lib.sets["def"].is_empty()
+	var side_step: bool = speed > 0.3 and speed < 3.2 and absf(wrapf(atan2(v_local.x, v_local.z), -PI, PI)) > 0.9 \
+		and absf(wrapf(atan2(v_local.x, v_local.z), -PI, PI)) < 2.3
+	var def_mode: bool = defending and not lib.sets["def"].is_empty() \
+		and (Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5 or side_step)
 	if not with_ball and not def_mode:
 		want *= smoothstep(0.5, 1.3, speed)    # there's no standing clip without the ball
 	# the clips run one way (forward, or sideways for slides): other
@@ -1278,11 +1281,23 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 	var ang := 0.0
 	if speed > 0.3:
 		ang = wrapf(atan2(v_local.x, v_local.z) - atan2(travel_dir.x, travel_dir.z), -PI, PI)
+	# backpedalling (a defender dropping back): the walking and jogging
+	# clips run backwards, legs toward the way he goes, instead of the
+	# built steps. With some give, so it doesn't flicker on the edge.
+	if not def_mode and speed > 0.6 and absf(ang) > (2.0 if _mo_reverse else 2.4):
+		if not _mo_reverse:
+			_mo_reverse = true
+			_mo_angle = wrapf(_mo_angle - PI, -PI, PI)
+	elif _mo_reverse:
+		_mo_reverse = false
+		_mo_angle = wrapf(_mo_angle + PI, -PI, PI)
+	if _mo_reverse:
+		ang = wrapf(ang - PI, -PI, PI)
 	# kept in -PI..PI: lerp_angle drifts by whole turns otherwise, and a
 	# player who had turned round a few times lost the clips for good
 	_mo_angle = wrapf(lerp_angle(_mo_angle, ang, 1.0 - exp(-10.0 * dt)), -PI, PI)
 	if speed > 0.6:
-		want *= 1.0 - smoothstep(0.8, 1.25, absf(_mo_angle))
+		want *= 1.0 - smoothstep(1.1, 1.7, absf(_mo_angle))
 	_mo_w = _approach(_mo_w, want, 6.0, dt)
 
 	# target weights: the two entries either side of the speed
@@ -1311,8 +1326,11 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 					var u := (speed - a) / maxf(b - a, 0.01)
 					if cands[k]["stand"]:
 						# a standing clip and a stepping one don't average: a
-						# mix is neither, so hand over to the steps by a slow walk
-						u = clampf((speed - 0.2) / 0.35, 0.0, 1.0)
+						# mix is neither, so hand over to the steps by a slow walk.
+						# A defender shuffling under 0.6 m/s stays in his stance
+						# (small steps come from the game), not a slide at half
+						# speed with its long strides and bob
+						u = clampf((speed - 0.6) / 0.6, 0.0, 1.0) if def_mode else clampf((speed - 0.3) / 0.45, 0.0, 1.0)
 					target[cands[k]["name"]] = 1.0 - u
 					target[cands[k + 1]["name"]] = u
 	var wts := {}
@@ -1336,7 +1354,9 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 	for n in _mo_wts:
 		var e: Dictionary = lib.entries[n]
 		if e["cycles"] > 0:
-			var rate := clampf(pow(speed / maxf(e["speed"], 0.1), 0.6), 0.55, 1.6)
+			# faster than the clip is mostly a longer stride, a little quicker
+			# cadence: a sprint at 6.3 m/s is about 3.6 steps a second
+			var rate := clampf(pow(speed / maxf(e["speed"], 0.1), 0.4), 0.55, 1.6)
 			hz += _mo_wts[n] * MotionLib.cycle_hz(e) * rate
 			gsum += _mo_wts[n]
 	_mo_gait_w = gsum / tot
@@ -1354,11 +1374,11 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 	for n in _mo_wts:
 		var e: Dictionary = lib.entries[n]
 		var w: float = _mo_wts[n] / tot
-		var f: float = MotionLib.frame_at_phase(e, _gphase) if e["cycles"] > 0 else _mo_stand_f
+		var f: float = MotionLib.frame_at_phase(e, -_gphase if _mo_reverse else _gphase) if e["cycles"] > 0 else _mo_stand_f
 		var ps := MotionLib.pose_at(e, f)
 		if e["cycles"] > 0:
 			# longer or shorter strides for speeds between and beyond the clips
-			var sf := clampf(pow(speed / maxf(e["speed"], 0.1), 0.4), 0.75, 1.4)
+			var sf := clampf(pow(speed / maxf(e["speed"], 0.1), 0.6), 0.75, 1.45)
 			var pz: float = ps["pelvis"].z
 			for j in LEG_JOINTS:
 				var k := sf if not j.begins_with("knee") else lerpf(1.0, sf, 0.5)
