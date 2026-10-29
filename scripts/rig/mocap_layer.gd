@@ -45,7 +45,10 @@ func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, 
 	# guarding the ball: a real defender's stance and slides
 	var def_mode: bool = defending and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5 \
 		and not lib.sets["def"].is_empty()
-	if StickFigure.use_mm:
+	# a dribbler nearly still keeps the standing dribble loop (SkillMimic's
+	# low, wide stance); the capture's own standing dribblers are upright
+	rig._mm_ball = with_ball and not def_mode and speed > (0.6 if rig._mm_ball else 1.0)
+	if StickFigure.use_mm and (rig._mm_ball or not with_ball):
 		var mask := MotionMatcher.TAG_FREE
 		var hand := 0.0
 		if def_mode:
@@ -210,10 +213,10 @@ func _matched(dt: float, want: float, speed: float, fresh: bool, mask: int, hand
 		var a: float = p.facing + turn * (1.0 - exp(-FACE_RATE * t))
 		dirs.append((inv * Vector3(sin(a), 0.0, cos(a))).normalized())
 	var out: Dictionary = rig._mm.step(dt, pos, dirs, speed, hand, mask)
-	# a defender sits lower and leans in, and so does a dribbler playing a
-	# take without the ball in it: sink everything above the knees and let
-	# the legs bend
-	var sink_to := 0.12 * rig._w_def
+	# a defender sits lower and leans in (half as much on the guarding
+	# takes, which are already low), and so does a dribbler playing a take without the ball
+	# in it: sink everything above the knees and let the legs bend
+	var sink_to := 0.12 * rig._w_def * (0.5 if mask == MotionMatcher.TAG_DEF else 1.0)
 	if with_ball:
 		sink_to = maxf(sink_to, 0.08 * (1.0 - absf(rig._mm.frame_hand())))
 	rig._mm_sink = RigMath.approach(rig._mm_sink, sink_to, 6.0, dt)

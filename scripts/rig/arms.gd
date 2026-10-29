@@ -71,8 +71,8 @@ func place(fr: RigFrame, dt: float) -> void:
 		if fr.mw > 0.001:
 			var ov := maxf(maxf(maxf(rig._w_up, rig._w_pass), maxf(rig._w_follow, rig._w_shoot)),
 				maxf(maxf(rig._w_reach, rig._w_screen), maxf(rig._w_intense, maxf(rig._w_post, rig._w_protect))))
-			if rig._mo_mm:
-				ov = maxf(ov, rig._w_def * 0.75)    # the capture walks with its arms down; a defender's are out
+			if rig._mo_mm and not fr.defending:
+				ov = maxf(ov, rig._w_def * 0.75)    # off-ball capture walks with its arms down; a defender's are out
 			if rig._js_on and rig._js_name != "jumper":
 				ov = 0.0      # a layup or dunk from video: the real player's arms, ball and all
 			arm_mw = fr.mw * (1.0 - ov)

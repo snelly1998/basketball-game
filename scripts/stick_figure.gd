@@ -117,6 +117,7 @@ var use_mocap := true
 static var use_mm := true   # motion matching (--mm=off for the old loop blends)
 var _mo_mm := false         # this frame's clip pose came from motion matching
 var _mm = null              # MotionMatcher.Player: where in the capture this body is
+var _mm_ball := false       # a dribbler on motion matching (moving), not the standing loop
 var _mm_sink := 0.0         # how far the matched pose is lowered (a defender's stance, a dribbler's crouch)
 var _mo_prev := {}          # last frame's clip pose, to hand between sources without a jump
 var _mo_off := {}           # joint -> [offset, offset velocity] left by a handover

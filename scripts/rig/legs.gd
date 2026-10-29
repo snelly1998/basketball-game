@@ -39,7 +39,7 @@ func place(fr: RigFrame, dt: float) -> void:
 	# feet from the clips while running forward on a clip's rhythm
 	var mo_feet_on := fr.mw > 0.6 and spd_w > 1.0 and rig._mo_gait_w > 0.6
 	var mo_feet_stay := fr.mw > 0.35 and spd_w > 0.6 and rig._mo_gait_w > 0.4
-	if rig._mo_mm:
+	if rig._mo_mm and not fr.with_ball:
 		# motion matching has real starts, stops and standing feet
 		mo_feet_on = fr.mw > 0.6
 		mo_feet_stay = fr.mw > 0.35

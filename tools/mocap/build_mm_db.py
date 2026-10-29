@@ -289,10 +289,10 @@ def main():
     for c in STYLE_CLIPS:
         t0, t1 = int(cuts["Neutral"][c + "_START"]), int(cuts["Neutral"][c + "_STOP"])
         path = os.path.join(style, "Neutral", "Neutral_%s.bvh" % c)
-        sources.append(("100style:Neutral_" + c, lambda path=path, t0=t0, t1=t1: to_stick(path, STYLE_MAP, t0, t1), FREE | BALL | DEF))
+        sources.append(("100style:Neutral_" + c, lambda path=path, t0=t0, t1=t1: to_stick(path, STYLE_MAP, t0, t1), FREE))
     for c in CMU_CLIPS:
         path = os.path.join(cmu, c + ".bvh")
-        sources.append(("cmu:" + c, lambda path=path: to_stick(path, CMU_MAP), FREE | BALL | DEF))
+        sources.append(("cmu:" + c, lambda path=path: to_stick(path, CMU_MAP), FREE))
     for c in BALL_CMU:
         path = os.path.join(cmu, c + ".bvh")
         sources.append(("cmu:" + c, lambda path=path: to_stick(path, CMU_MAP), BALL))

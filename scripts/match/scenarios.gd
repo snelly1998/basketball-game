@@ -185,6 +185,10 @@ func _scenario_off_ball(inputs: Dictionary, dt: float) -> void:
 		q.stick_flick = Vector2.ZERO
 		q.shot_stick = Vector2.ZERO
 		q.screen = false
+	if OS.get_environment("MM_TAKES") != "" and Engine.get_physics_frames() % 15 == 0:
+		for p in [g._sc["runner"], g._sc["shadow"]]:
+			if p.rig._mm != null:
+				print("t=%.2f %s %s" % [g._sc["t"], p.name, p.rig._mm.take_name()])
 	var total := 0.0
 	for leg in OFF_BALL_ROUTE:
 		total += leg[0]

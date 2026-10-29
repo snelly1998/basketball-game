@@ -66,6 +66,7 @@ var hip_speed := PackedFloat32Array()  # per frame: m/s over the floor
 var phase := PackedFloat32Array()      # per frame: gait phase in [0, 1)
 var cadence := PackedFloat32Array()    # per frame: gait cycles a second
 var tags := PackedByteArray()          # per frame: TAG_* bits of its take
+var clips: Array = []                  # the takes: {name, start, end, tags}
 var box_tags := PackedByteArray()
 var big_tags := PackedByteArray()
 var box_lo := PackedFloat32Array()
@@ -114,6 +115,7 @@ func _load() -> void:
 	for i in n:
 		phase[i] = ph[i * 2]
 		cadence[i] = ph[i * 2 + 1]
+	clips = head["clips"]
 	clip_end.resize(n)
 	tags.resize(n)
 	for c in head["clips"]:
@@ -415,6 +417,13 @@ class Player:
 	## Gait phase now: a mirror image swaps the feet, so it is half a cycle on.
 	func gait_phase() -> float:
 		return fmod(db.phase[int(f)] + (0.5 if mirrored else 0.0), 1.0)
+
+	## Which take is playing, for debugging.
+	func take_name() -> String:
+		for c in db.clips:
+			if int(f) >= int(c["start"]) and int(f) < int(c["end"]):
+				return "%s%s@%.1f" % [c["name"], " (mirror)" if mirrored else "", (f - int(c["start"])) / db.fps]
+		return "?"
 
 	func gait_hz() -> float:
 		return db.cadence[int(f)]
