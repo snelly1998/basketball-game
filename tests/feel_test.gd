@@ -38,6 +38,7 @@ func _process(_delta: float) -> bool:
 	_cut()
 	_moves()
 	_shots()
+	_finishes()
 	_feet()
 	_gait()
 	_defence()
@@ -172,6 +173,48 @@ func _shots() -> void:
 				break
 		game.ball.holder = null
 		print("%-9s gather %.2fs, meter %.2fs, jump %.2f m, air %.2fs" % [kind, leave, p.meter_time, top, land - leave])
+
+
+## Driving finishes: a jog or a sprint at the rim, the finish started where
+## the shot button would start it. Where the ball is picked up, where the
+## feet leave the floor and how fast, how far short of the rim the ball goes,
+## and where the glide comes down.
+func _finishes() -> void:
+	for kind in ["LAYUP", "DUNK"]:
+		for sprint in [false, true]:
+			_reset()
+			var hoop: Vector3 = game.hoop_of(0)
+			p.pos = Vector3(hoop.x - 11.0, 0.0, 0.0)
+			var t := 0.0
+			while p.hoop_dist() > p.gather_dist() and t < 4.0:
+				_step(Vector2(1, 0), sprint)
+				t += DT
+			var gather: float = p.hoop_dist()
+			var v0 := _speed()
+			p._begin_shot(kind, false)
+			var off := -1.0
+			var off_v := 0.0
+			var rel := -1.0
+			var rel_h := 0.0
+			t = 0.0
+			while t < 2.5:
+				var inp = _inp(Vector2.ZERO, false)
+				inp.shoot = p.shot_fill < 0.7
+				var had: bool = game.ball.holder == p
+				_step(Vector2.ZERO, false, inp)
+				t += DT
+				if off < 0.0 and p.jump_y > 0.0:
+					off = p.hoop_dist()
+					off_v = _speed()
+				if had and game.ball.holder != p and rel < 0.0:
+					rel = Vector2(game.ball.position.x - hoop.x, game.ball.position.z - hoop.z).length()
+					rel_h = game.ball.position.y
+				if off >= 0.0 and p.on_ground() and p.hang_t <= 0.0:
+					break
+			var past: float = p.pos.x - hoop.x      # + beyond the rim's centre
+			game.ball.holder = null
+			print("%-6s %-6s at %.1f m/s: gather %.2f m out, take-off %.2f m out at %.1f m/s, ball away %.2f m from the rim at %.2f m high, lands %+.2f m past it" % [
+				kind, "sprint" if sprint else "jog", v0, gather, off, off_v, rel, rel_h, past])
 
 
 ## Foot sliding and dribble rhythm over a scripted run: jog, sprint, cut,

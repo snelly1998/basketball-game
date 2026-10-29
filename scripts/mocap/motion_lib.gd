@@ -42,10 +42,12 @@ const SPECS := [
 
 ## One-shot moves from real basketball motion capture with the ball
 ## (SkillMimic BallPlay-M, "sm:" clips in assets/mocap/skillmimic): clip, then
-## clip times (s) for the start, take-off, landing and back on balance.
+## clip times (s) for the start, take-off, landing and back on balance, and
+## whether the game supplies the travel (a layup's last steps and glide: the
+## clip's own travel is taken out, so the body stays over the player).
 const ONESHOTS := {
-	"jumper": ["sm:shot_style1", 0.13, 0.633, 1.15, 1.65],
-	"layup": ["sm:layup", 1.45, 2.017, 2.417, 2.65],
+	"jumper": ["sm:shot_style1", 0.13, 0.633, 1.15, 1.65, false],
+	"layup": ["sm:layup", 1.45, 2.017, 2.417, 2.65, true],
 }
 
 ## Moves turned into 3D from video (tools/pose, see assets/mocap/video/README.md),
@@ -60,7 +62,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 10
+const VERSION := 11
 
 
 ## The shared library: read from the baked file when it matches these specs,
@@ -369,11 +371,33 @@ func _make_oneshot(nm: String, spec: Array) -> Dictionary:
 		for d in poses:
 			for j in d:
 				d[j] = Vector3(-d[j].x, d[j].y, d[j].z)
+	# a move that travels: the game carries the player along, so the clip's
+	# own travel (its smoothed root) comes out of every frame, leaving the body
+	# over its feet; "pace" is how fast it was going into the take-off, so the
+	# last steps can be played faster on a faster drive
+	var pace := 0.0
+	if spec.size() > 5 and spec[5]:
+		var n := poses.size()
+		var root: Array[Vector3] = []
+		for i in n:
+			var s := Vector3.ZERO
+			var cnt := 0
+			for k in range(maxi(0, i - 12), mini(n, i + 13)):
+				s += Vector3(poses[k]["pelvis"].x, 0.0, poses[k]["pelvis"].z)
+				cnt += 1
+			root.append(s / cnt)
+		var tk := mini(int((spec[2] - spec[1]) * FPS), n - 1)
+		var a := maxi(0, tk - int(0.3 * FPS))
+		pace = (root[tk] - root[a]).length() / maxf((tk - a) / FPS, 0.01)
+		for i in n:
+			var d: Dictionary = poses[i]
+			for j in d.keys():
+				d[j] = (d[j] as Vector3) - root[i]
 	# which hand shoots: the one higher at the top
 	var top: Dictionary = poses[int((spec[3] - spec[1]) * FPS * 0.5 + (spec[2] - spec[1]) * FPS * 0.5)]
 	return {"name": nm, "poses": poses, "len": poses.size(), "lift": lift, "src": c.name,
 		"takeoff": (spec[2] - spec[1]) * FPS, "land": (spec[3] - spec[1]) * FPS,
-		"hand": 1.0 if top["hand_r"].y >= top["hand_l"].y else -1.0}
+		"hand": 1.0 if top["hand_r"].y >= top["hand_l"].y else -1.0, "pace": pace}
 
 
 ## A one-shot move made from video by tools/pose/to_oneshot.py.

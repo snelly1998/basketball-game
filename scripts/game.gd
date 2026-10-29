@@ -280,16 +280,27 @@ func _separate_pass(first: bool) -> void:
 
 
 func _rim_exclusion() -> void:
-	# nobody stands directly under the rim (keeps layups finishable)
+	# nobody camps directly under the rim (keeps layups finishable). A finisher
+	# in the act (the gather, the flight, the landing) goes right in under it,
+	# and anyone left inside walks out of it rather than being snapped out.
 	for p in players:
+		if p.state == Player.State.SHOOTING or not p.on_ground() or p.land_t > 0.0 or p.hang_t > 0.0:
+			continue
 		for side in [-1, 1]:
 			var hx: float = Court.RIM_X * side
 			var dx: float = p.pos.x - hx
 			var l := sqrt(dx * dx + p.pos.z * p.pos.z)
 			if l < 1.0:
 				var out: Vector2 = Vector2(-side, 0.0) if l < 0.001 else Vector2(dx, p.pos.z) / l
-				p.pos.x = hx + out.x
-				p.pos.z = out.y
+				# no further in, and back out at a walk
+				var o3 := Vector3(out.x, 0.0, out.y)
+				var inward: float = p.vel.dot(o3)
+				if inward < 0.0:
+					p.vel -= o3 * inward
+					p.pos -= o3 * inward / 60.0
+				var step := minf(1.0 - l, 2.6 / 60.0)
+				p.pos.x += out.x * step
+				p.pos.z += out.y * step
 		p.sync_transform()
 
 
@@ -1274,14 +1285,60 @@ func release_shot(p, fill: float) -> void:
 		"DUNK", "POST DUNK", "ALLEY-OOP":
 			apex = maxf(start.y + 0.05, Court.RIM_H + 0.2)
 		"LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH":
-			apex += 0.55
+			# laid in soft off the fingertips: only just up over the front of
+			# the rim from close in, a little more arc from further out
+			apex += 0.24 + 0.16 * flat_dist(start, target)
 		"FLOATER":
 			apex += 2.0 + dist * 0.05
 		"HOOK", "POST HOOK":
 			apex += 1.4
 		_:
 			apex += 1.0 + dist * 0.1
-	ball.vel = launch_velocity(start, target, apex)
+	if made:
+		ball.vel = _plan_make(kind, start, side, apex)
+	else:
+		ball.vel = launch_velocity(start, target, apex)
+
+
+const BANK_SHOTS := ["LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH", "FLOATER", "HOOK", "POST HOOK"]
+
+
+## The path a make takes in. Straight at the rim (jumpers a touch off the
+## middle now and then, so not every make is a swish), or for a layup or
+## hook from an angle, off the glass. Every path is flown with the ball's
+## own physics before it's used, so a make really drops: if the first idea
+## would catch the front of the rim, a higher arc or the glass is tried.
+func _plan_make(kind: String, start: Vector3, side: int, apex: float) -> Vector3:
+	var hoop := Court.hoop_pos(side)
+	var cands := []      # [target, apex]
+	var rel := Vector2(start.x - hoop.x, start.z - hoop.z)
+	# from the side of the rim rather than in front of it
+	var angle := atan2(absf(rel.y), absf(rel.x))
+	var bank := kind in BANK_SHOTS and rel.length() < 3.2 and angle > deg_to_rad(28.0) and rel.length() > 0.35
+	var direct := []
+	if kind in ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER", "POST FADE", "POST HOP"] and randf() < 0.45:
+		var r := randf_range(0.03, 0.075)
+		var a := randf() * TAU
+		direct.append([hoop + Vector3(cos(a) * r, 0.0, sin(a) * r), apex])
+	for up in [0.0, 0.12, 0.25, 0.4, 0.6]:
+		direct.append([hoop, apex + up])
+	var glass := []
+	if kind in BANK_SHOTS and rel.length() > 0.35:
+		# off the glass: high on the square, on the shooter's side, so it
+		# comes off toward the middle of the rim
+		var bx: float = (Court.BOARD_X - Ball.R - 0.005) * side
+		var dx: float = absf(bx - start.x)
+		var zb0: float = 0.385 * start.z / (dx + 0.385)
+		for yb in [3.28, 3.38, 3.5, 3.2]:
+			for zk in [1.0, 0.7, 1.3]:
+				for up in [0.05, 0.18, 0.32]:
+					glass.append([Vector3(bx, yb, zb0 * zk), maxf(start.y, yb) + up])
+	cands = (glass + direct) if bank and randf() < 0.8 else (direct + glass)
+	for c in cands:
+		var v := launch_velocity(start, c[0], c[1])
+		if Ball.fly(start, v, side)["in"]:
+			return v
+	return launch_velocity(start, hoop, apex)
 
 
 # ---------------------------------------------------------------- passing / steals
@@ -1854,13 +1911,13 @@ func _scenario_inputs(inputs: Dictionary, dt: float) -> void:
 			if Vector2(drv.vel.x, drv.vel.z).length() < 0.6:
 				_sc["shot"] = true
 				ind.shoot = true
-		elif not _sc["jumper"] and flat_dist(drv.pos, hoop) < 2.45:
+		elif not _sc["jumper"] and flat_dist(drv.pos, hoop) < drv.gather_dist() - 0.15:
 			_sc["shot"] = true
 			ind.shoot = true
 			ind.sprint = _sc["dunk"]
 	elif _sc["shot"] and drv.state == Player.State.SHOOTING and not drv.shot_released:
 		# hold through the gather, let it go at the top of the jump
-		ind.shoot = drv.state_t < float(drv.shot_params()["jump_at"]) + (0.34 if _sc["dunk"] else 0.16)
+		ind.shoot = drv.shot_fill < GREEN_CENTER - 0.03
 		ind.sprint = _sc["dunk"]
 	if _sc["solo"]:
 		for p in players:

@@ -140,8 +140,8 @@ basket. Either way you let go in the green.
 | Input | Shot |
 | --- | --- |
 | X while sprinting at the rim | Dunk (timed like every other shot) |
-| X close to the rim | Layup |
-| X driving from 2.6 to 4.8 m | Floater |
+| X close to the rim (from further out the faster you drive: 2.6 m walking, about 4 m at a sprint) | Layup |
+| X driving, just outside layup range (out to 4.8 m) | Floater |
 | X side-on inside 4.2 m | Hook |
 | Hold the left stick sideways (escape direction) + X | Hop shot / hop layup |
 | RT + double tap X while driving | Spin jumper |
@@ -228,7 +228,9 @@ slides come from the CMU Graphics Lab Motion Capture Database (see
   the clip's footsteps.
 - Jumpers, stepbacks, fades and hop shots play SkillMimic's jump shot, and
   layups its layup, the ball following the captured ball's path out of the
-  hands, timed to the game's jump.
+  hands, timed to the game's jump. The layup capture travels, so its own
+  travel is taken out when the library is built and the game carries the
+  body instead; on a fast drive its last step plays faster to match.
 - Guarding the ball uses the CMU basketball player's defensive stance and
   slides (102_24, 102_27, 102_28), mirrored for sliding the other way.
 - Backpedalling, posting up and screens still use hand-built poses, and
@@ -246,7 +248,10 @@ slides come from the CMU Graphics Lab Motion Capture Database (see
   shift, sink, lean and one step, timed from real players) layered on the
   dribbling motion capture. The ball takes one bounce from hand to hand
   through a spot clear of the legs, and is pushed out of any leg it would
-  touch. `--scenario=dribble_moves` runs through them on loop while walking,
+  touch. Only standing still does a move take its own step; on the move the
+  running steps carry on under it, and a move waiting for the ball to come
+  back up to the hand doesn't freeze the feet while the body walks on (that
+  used to leave a leg stretched out behind). `--scenario=dribble_moves` runs through them on loop while walking,
   `still_moves` on the spot and `guarded_moves` with a defender up on him
   (`MOVES_DEBUG=1` prints how close the ball came to the legs, and how close
   the two heads came).
@@ -329,6 +334,14 @@ The motion is tuned to measurements of real players rather than to feel alone.
   queued for up to 0.7 s and starts as soon as the first one ends.
 - **Bodies.** Players are solid. Nobody passes through anyone, in the open
   floor, in the paint or during moves.
+- **Driving finishes.** A layup or dunk is picked up earlier the faster the
+  drive (about 3.2 m out at a jog, 3.9 m at a sprint), and the two gather
+  steps brake only as much as the glide needs: the feet leave the floor
+  about 2 m out with most of the run still on, and the body glides in to let
+  the ball go two thirds of a metre short of the rim (a dunk's hand gets over
+  it) and comes down under the front of it. Nobody but a finisher in the act
+  goes under the rim, and anyone left there walks out instead of being
+  snapped out. In the air a finisher can't turn or steer.
 - **Jumps and releases.** Jumpers leave the floor about 0.45 m and release
   around 0.6 s after the gather starts. Layups take a two-step gather of about
   0.45 s and rise 0.6 m; dunks rise 0.9 m. Big jumps take a beat to land and
@@ -355,6 +368,11 @@ fill inside the green band.
   A hand 0.2 m away is a full contest, 1.1 m or more is none. Hands well below
   the ball, or behind the shooter, count for much less. The HUD reads this as
   Wide Open, Lightly Contested, Contested or Smothered.
+- **How a make goes in.** A make is flown with the ball's own physics before
+  it leaves the hand, so it really drops: layups are laid in soft, just over
+  the front of the rim; from an angle they mostly go off the glass; jumpers
+  are sometimes a touch off the middle and roll in. If the first path would
+  catch the rim, a higher arc or the glass is tried.
 - **Make chance.** A wide-open green always goes in. A contested green drops to
   as low as 40%. Off-green releases are scaled by how early or late they were,
   the shot distance and the contest. A defender who is in the air with a hand

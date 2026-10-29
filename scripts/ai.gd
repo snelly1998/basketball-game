@@ -234,7 +234,8 @@ func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
 	if m["decide"] <= 0.0:
 		m["decide"] = randf_range(0.3, 0.7)
 		_handler_decide(p, g, m, d_hoop, near_def, hoop, s)
-	if m["drive"] and d_hoop < 2.3:
+	# on a drive, pick it up early enough at speed for the two gather steps
+	if m["drive"] and d_hoop < p.gather_dist() - 0.25:
 		m["drive"] = false
 		if near_def > 0.9 or randf() < 0.3:
 			m["wants_shot"] = true
@@ -275,7 +276,7 @@ func _handler(p, g, inp, m: Dictionary, dt: float) -> void:
 		m["fake"] = near_def < 1.3 and d_hoop < 7.5 and randf() < 0.14
 		inp.shoot = true
 		# attack the rim at full speed: wings and bigs throw it down
-		inp.sprint = d_hoop < 3.0 and (p.idx >= 2 or randf() < 0.3) and Vector2(p.vel.x, p.vel.z).length() > 3.5
+		inp.sprint = d_hoop < p.gather_dist() + 0.3 and (p.idx >= 2 or randf() < 0.3) and Vector2(p.vel.x, p.vel.z).length() > 3.5
 		inp.move = Vector2(hoop.x - p.pos.x, hoop.z - p.pos.z).normalized() if inp.sprint else Vector2.ZERO
 		return
 	if m["alley"] and p.state == S_NORMAL:

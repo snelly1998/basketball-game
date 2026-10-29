@@ -100,35 +100,56 @@ func _collide_floor(h: float) -> void:
 
 
 func _collide_hoop(side: int, prev: Vector3) -> void:
+	var c := hoop_contact(position, vel, prev, side)
+	position = c["pos"]
+	vel = c["vel"]
+	var vn: float = c["rim_vn"]
+	if vn < 0.0:
+		if not rim_touched or vn < -1.0:
+			last_impact = -vn
+			hit_rim.emit(side)
+		rim_touched = true
+	if c["board"]:
+		if float(c["board_vn"]) < -0.8:
+			hit_board.emit(-float(c["board_vn"]))
+		rim_touched = true
+	if c["through"]:
+		through_hoop.emit(side)
+
+
+## The ball against one hoop: the rim (a thin ring), the glass (solid from the
+## front, the back and the edges), and the made-basket check (crossing the
+## rim plane downward inside the ring). Pure: the live ball and the shot
+## planner (fly) both use it, so a planned make flies the same physics.
+## rim_vn is the speed into the rim on a hit (negative), else 0.
+static func hoop_contact(pos: Vector3, v: Vector3, prev: Vector3, side: int) -> Dictionary:
+	var out := {"rim_vn": 0.0, "board": false, "board_vn": 0.0, "through": false}
 	var c := Court.hoop_pos(side)
 	# rim: closest point on the ring circle, then sphere vs tube
-	var rel := position - c
+	var rel := pos - c
 	var flat := Vector2(rel.x, rel.z)
 	var fl := flat.length()
 	if fl > 0.0001:
 		var ring := c + Vector3(flat.x / fl * Court.RIM_R, 0.0, flat.y / fl * Court.RIM_R)
-		var d := position - ring
+		var d := pos - ring
 		var dist := d.length()
 		var min_d := R + RIM_TUBE
 		if dist < min_d and dist > 0.0001:
 			var nrm := d / dist
-			position = ring + nrm * min_d
-			var vn := vel.dot(nrm)
+			pos = ring + nrm * min_d
+			var vn := v.dot(nrm)
 			if vn < 0.0:
-				vel -= nrm * vn * 1.55
-				vel *= 0.9
-				if not rim_touched or vn < -1.0:
-					last_impact = -vn
-					hit_rim.emit(side)
-				rim_touched = true
+				v -= nrm * vn * 1.55
+				v *= 0.9
+				out["rim_vn"] = vn
 
 	# backboard: a glass slab, solid from the front, the back and the edges
 	var x0 := Court.BOARD_X * side
 	var x1 := (Court.BOARD_X + BOARD_T) * side
-	var q := Vector3(clampf(position.x, minf(x0, x1), maxf(x0, x1)),
-		clampf(position.y, Court.BOARD_BOTTOM, Court.BOARD_TOP),
-		clampf(position.z, -Court.BOARD_HALF_W, Court.BOARD_HALF_W))
-	var bd := position - q
+	var q := Vector3(clampf(pos.x, minf(x0, x1), maxf(x0, x1)),
+		clampf(pos.y, Court.BOARD_BOTTOM, Court.BOARD_TOP),
+		clampf(pos.z, -Court.BOARD_HALF_W, Court.BOARD_HALF_W))
+	var bd := pos - q
 	var bl := bd.length()
 	if bl < R:
 		var bn: Vector3
@@ -137,17 +158,43 @@ func _collide_hoop(side: int, prev: Vector3) -> void:
 		else:
 			# centre inside the glass: back out the way it came
 			bn = Vector3(-side if prev.x * side < Court.BOARD_X + BOARD_T * 0.5 else side, 0.0, 0.0)
-		position = q + bn * R
-		var bvn := vel.dot(bn)
-		if bvn < -0.8:
-			hit_board.emit(-bvn)
+		pos = q + bn * R
+		var bvn := v.dot(bn)
 		if bvn < 0.0:
-			vel -= bn * bvn * 1.55
-			var tang := vel - bn * vel.dot(bn)
-			vel = bn * vel.dot(bn) + tang * 0.9
-		rim_touched = true
+			v -= bn * bvn * 1.55
+			var tang := v - bn * v.dot(bn)
+			v = bn * v.dot(bn) + tang * 0.9
+		out["board"] = true
+		out["board_vn"] = bvn
 
 	# made basket: crossing the rim plane downward inside the ring
-	if prev.y >= Court.RIM_H and position.y < Court.RIM_H and vel.y < 0.0:
-		if Vector2(position.x - c.x, position.z - c.z).length() < Court.RIM_R - 0.02:
-			through_hoop.emit(side)
+	if prev.y >= Court.RIM_H and pos.y < Court.RIM_H and v.y < 0.0:
+		if Vector2(pos.x - c.x, pos.z - c.z).length() < Court.RIM_R - 0.02:
+			out["through"] = true
+	out["pos"] = pos
+	out["vel"] = v
+	return out
+
+
+## Flies a free ball on its own, with nobody in the way, for up to t_max
+## seconds at the live ball's substep: whether it drops through the hoop at
+## `side`, and whether it touched the rim or glass on the way.
+static func fly(pos: Vector3, v: Vector3, side: int, t_max := 2.5) -> Dictionary:
+	var h := 1.0 / 240.0
+	var touched := false
+	var t := 0.0
+	while t < t_max:
+		var prev := pos
+		v.y -= G * h
+		pos += v * h
+		if pos.y < R:
+			break
+		var c := hoop_contact(pos, v, prev, side)
+		pos = c["pos"]
+		v = c["vel"]
+		if float(c["rim_vn"]) < 0.0 or c["board"]:
+			touched = true
+		if c["through"]:
+			return {"in": true, "touched": touched, "t": t}
+		t += h
+	return {"in": false, "touched": touched, "t": t}

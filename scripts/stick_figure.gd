@@ -122,6 +122,7 @@ var _js_on := false
 var _js_name := "jumper"    # which one-shot clip: the jumper, or the layup / dunk from video
 var video_ball := Vector3.INF   # where the layup/dunk clip's hands hold the ball (rig units), or INF
 var _js_lock: Array[Vector3] = [Vector3.INF, Vector3.INF]   # planted foot (world) on the last steps
+var _js_lead := 0.3         # seconds before take-off the video move started
 var _dm_w := 0.0            # dribble move layer weight
 var _dm_on := false
 var _dm_kind := ""          # which dribble move
@@ -341,10 +342,19 @@ func update_pose(dt: float) -> void:
 	var mo := _mocap(dt, v_local, speed, with_ball, st, defending, air, holder)
 	var mw := _mo_w if not mo.is_empty() else 0.0
 	var js := _jump_shot(dt, st, air)
-	if not js.is_empty() and _js_w > mw:
-		# a jumper: the real shooter's dip, lift and landing for body and legs
-		mo = js
-		mw = _js_w
+	if not js.is_empty() and _js_w > 0.001:
+		# a jumper, layup or dunk: the real player's dip, lift and landing for
+		# body and legs, crossfaded joint by joint from the run or stance it
+		# starts from instead of switching source in one frame
+		if mo.is_empty() or mw < 0.001:
+			mo = js
+			mw = _js_w
+		else:
+			var mix := {}
+			for j in MotionLib.JOINTS:
+				mix[j] = (mo[j] as Vector3).lerp(js[j], _js_w)
+			mo = mix
+			mw = maxf(mw, _js_w)
 	_dribble_move(dt, st, air)
 	if mw > 0.001:
 		var react := Vector3(_bump.x, 0.0, _bump.z) * 0.13
@@ -975,12 +985,19 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 	var shooting := want_name != ""
 	var video := want_name != "" and want_name != "jumper"
 	if shooting and not _js_on and not air:
-		# the video moves start on the last plant, not at the start of the gather
-		if not video or p.state_t >= p.jump_time() - VIDEO_LEAD or p.shot_jumped:
+		# the video moves start on the last plant, not at the start of the
+		# gather; a fast drive gets through that last step quicker than the
+		# capture did, so it starts later and plays faster
+		var lead := VIDEO_LEAD
+		if video and lib.entries.has(want_name) and float(lib.entries[want_name].get("pace", 0.0)) > 0.1:
+			var v: float = Vector2(p.vel.x, p.vel.z).length() / p.size
+			lead = clampf(VIDEO_LEAD * float(lib.entries[want_name]["pace"]) / maxf(v, 0.1), 0.1, VIDEO_LEAD)
+		if not video or p.state_t >= p.jump_time() - lead or p.shot_jumped:
 			_js_on = true
 			_js_vy0 = 0.0
 			_js_name = want_name
 			_js_lock = [Vector3.INF, Vector3.INF]
+			_js_lead = lead
 	var e: Dictionary = lib.entries[_js_name]
 	if _js_on:
 		var take: float = e["takeoff"]
@@ -991,8 +1008,10 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 			var u: float = 0.5 * (1.0 - p.vy / v0) if p.vy > 0.0 else 0.5 + 0.5 * minf(1.0, -p.vy / v0)
 			_js_f = lerpf(take, land, clampf(u, 0.0, 1.0))
 		elif shooting and _js_vy0 == 0.0 and _js_name != "jumper":
-			var lead := minf(VIDEO_LEAD, take / MotionLib.FPS)
-			_js_f = take - clampf(p.jump_time() - p.state_t, 0.0, lead) * MotionLib.FPS
+			# the clip's last VIDEO_LEAD seconds before take-off, over the lead
+			var span := minf(VIDEO_LEAD, take / MotionLib.FPS)
+			var left := clampf(p.jump_time() - p.state_t, 0.0, _js_lead)
+			_js_f = take - left / maxf(_js_lead, 0.01) * span * MotionLib.FPS
 		elif shooting and _js_vy0 == 0.0:
 			_js_f = take * clampf(p.state_t / maxf(p.jump_time(), 0.05), 0.0, 1.0)
 		else:
@@ -1020,8 +1039,13 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 		clip_ball.x = -clip_ball.x
 	video_ball = Vector3.INF
 	if _js_name != "jumper" and _js_on and clip_ball.is_finite():
-		# the real ball from the motion capture, where the player's hands had it
+		# the real ball from the motion capture, where the player's hands had
+		# it, kept within this body's reach (the capture's arms are longer)
 		video_ball = clip_ball
+		var shs: Vector3 = pose["shoulder_r" if p.shot_hand > 0.0 else "shoulder_l"]
+		var max_d: float = ARM_REACH * arm_k + BALL_R / p.size
+		if video_ball.distance_to(shs) > max_d:
+			video_ball = shs + (video_ball - shs).normalized() * max_d
 	elif _js_name != "jumper" and _js_on:
 		# the ball sits just past the shooting hand, or between both hands
 		var side := "r" if p.shot_hand > 0.0 else "l"
@@ -1042,10 +1066,12 @@ func _dribble_move(dt: float, st: int, air: bool) -> void:
 	var kind := ""
 	var u := 0.0
 	if st == S_NORMAL and not air and p.has_ball() and not p.posting and not p.protecting:
-		if (p.crossing or p._cross_queued) and DRIBBLE_KEYS.has(p.cross_style):
+		# a move waiting on the ball to come back up to the hand isn't under way
+		# yet: the feet keep walking until it starts, rather than freezing
+		# while the body carries on past them
+		if p.crossing and DRIBBLE_KEYS.has(p.cross_style):
 			kind = p.cross_style
-			if p.crossing:
-				u = clampf((p.dribble_phase - p._cross_start) / maxf(1.0 - p._cross_start, 0.01), 0.0, 1.0)
+			u = clampf((p.dribble_phase - p._cross_start) / maxf(1.0 - p._cross_start, 0.01), 0.0, 1.0)
 		elif p.move_kind == "HESITATION":
 			kind = "HESITATION"
 			var t: float = p.move_t
@@ -1058,7 +1084,7 @@ func _dribble_move(dt: float, st: int, air: bool) -> void:
 			_dm_u = 0.0
 			# at speed the running feet carry on; near standing the move steps
 			# (walking, the trailing foot catches up with a recovery step)
-			_dm_feet = Vector2(p.vel.x, p.vel.z).length() < 2.0 and DRIBBLE_KEYS[kind].has("step")
+			_dm_feet = Vector2(p.vel.x, p.vel.z).length() < 0.8 and DRIBBLE_KEYS[kind].has("step")
 			_dm_to = [Vector3.INF, Vector3.INF]
 			for i in 2:
 				if _foot_swing[i] != -1.0:
@@ -1125,8 +1151,11 @@ func _dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vecto
 		_foot_swing[i] = k * 0.99
 		return to_local * w
 	# the other foot: if the move carried the body away from it, it follows
-	# with a quick recovery step once the move's own step is down
-	if not mine and _dm_u > float(st["u1"]):
+	# with a quick recovery step once the move's own step is down, or
+	# straight away if the body has got so far past it the leg would stretch
+	var hip_w := xf * Vector3(s * 0.11, 0.0, 0.0)
+	var behind: bool = Vector2(_foot_lock[i].x - hip_w.x, _foot_lock[i].z - hip_w.z).length() > 0.42 * player.size
+	if not mine and (_dm_u > float(st["u1"]) or behind):
 		var home := xf * Vector3(s * 0.17, 0.07, 0.02)
 		if _dm_to[i] == Vector3.INF and Vector2(_foot_lock[i].x - home.x, _foot_lock[i].z - home.z).length() > 0.28:
 			_dm_from[i] = _foot_lock[i]
@@ -1162,8 +1191,10 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 		return {}
 	var p = player
 	var want := 1.0
+	# the run carries on through a finish's gather, until the last plant
+	# from the real layup or dunk takes over
 	var gather: bool = st == S_SHOOTING and not p.shot_jumped and not air \
-		and p.shot_type in ["LAYUP", "HOP LAYUP", "DUNK", "FLOATER"]
+		and p.shot_type in ["LAYUP", "HOP LAYUP", "DUNK", "FLOATER"] and not (_js_on and _js_name != "jumper")
 	if air or not (st == S_NORMAL or st == S_PASSING or st == S_STEAL or gather):
 		want = 0.0
 	if p.posting or p.screen_set or p.protecting:

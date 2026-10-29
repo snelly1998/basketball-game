@@ -50,6 +50,13 @@ const SHOTS := {
 	"ALLEY-OOP":    {"vy": 0.0, "jump_at": 0.0,  "hw": 0.085, "contest": 0.6,  "close": true},
 	"FREE THROW":   {"vy": 0.0, "jump_at": 0.3,  "hw": 0.06,  "contest": 0.0,  "close": false},
 }
+## Finishes at the rim: how far short of the rim's centre the body should be
+## when the ball leaves the hand. The gather steps and the take-off are
+## planned so the jump glides the player in to there.
+const FINISH := {"LAYUP": 0.9, "POST LAYUP": 0.85, "STEP THROUGH": 0.85, "DUNK": 0.42, "POST DUNK": 0.45}
+## Stepping into a finish from a standstill: the most the gather steps carry.
+const FINISH_STEP := {"LAYUP": 3.4, "POST LAYUP": 2.5, "STEP THROUGH": 3.0, "DUNK": 4.6, "POST DUNK": 2.5}
+const TAKEOFF_KEEP := 0.8    # share of the run a finishing jump carries (the rest goes into the lift)
 const ONE_HAND := ["LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH", "DUNK",
 	"POST DUNK", "ALLEY-OOP", "FLOATER", "HOOK", "POST HOOK"]
 const NO_FAKE := ["DUNK", "POST DUNK", "ALLEY-OOP", "HOP SHOT", "HOP LAYUP", "POST HOP", "SPIN JUMPER", "DROP STEP"]
@@ -102,6 +109,7 @@ var shot_contact := 0.0     # body contact taken during the gather (0..1)
 var ai_release_at := 0.72   # where the CPU will let go on the meter
 var _hop_dir := Vector3.ZERO
 var _gather_from := Vector3.ZERO
+var _shot_v0 := 0.0         # running speed when the shot started
 var _step_motion := false
 var _prev_stick := false
 
@@ -593,7 +601,8 @@ func sim(dt: float, inp) -> void:
 		free_run = false
 	if state == State.SHOOTING:
 		target = _shot_motion()
-		accel = 18.0
+		# gathering into a finish brakes like a penultimate step, not a wall
+		accel = 9.0 if (FINISH.has(shot_type) or shot_type == "FLOATER") else 18.0
 		free_run = false
 	elif state == State.STEAL:
 		target = forward_vec() * 2.5
@@ -603,8 +612,10 @@ func sim(dt: float, inp) -> void:
 			target *= 0.25       # freeze: sell it
 			accel = 16.0
 		else:
-			target = (move3 if move3.length() > 0.2 else forward_vec()) * SPRINT_SPEED * 1.12 * speed_k
-			accel = 30.0         # then explode
+			# then explode: a first step well quicker than a normal start
+			# (elite first steps peak around 1.5 g), up to full sprint, not past it
+			target = (move3 if move3.length() > 0.2 else forward_vec()) * SPRINT_SPEED * speed_k
+			accel = 15.0 * burst_k
 		free_run = false
 	elif move_kind == "SPIN":
 		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9 * speed_k
@@ -615,8 +626,9 @@ func sim(dt: float, inp) -> void:
 		accel = 30.0
 		free_run = false
 	elif move_kind == "STEPBACK":
-		target = -forward_vec() * 4.8
-		accel = 45.0
+		# one hop back, about a metre: quick, but a body has to push off
+		target = -forward_vec() * 4.0
+		accel = 30.0
 		free_run = false
 	elif move_kind == "STEP-AWAY":
 		target = -hoop_dir().rotated(Vector3.UP, dribble_side * 0.6) * 4.2
@@ -639,7 +651,9 @@ func sim(dt: float, inp) -> void:
 	if land_t > 0.0:
 		target *= 0.35
 	if not on_ground():
-		vel = vel.move_toward(target, 1.5 * dt)
+		# nothing to push off in the air; a finisher just flies on
+		if not (state == State.SHOOTING and (FINISH.has(shot_type) or shot_type == "FLOATER")):
+			vel = vel.move_toward(target, 1.5 * dt)
 	elif free_run:
 		_locomote(target, dt, defending)
 	else:
@@ -730,6 +744,8 @@ func _update_facing(dt: float) -> void:
 	var flat_vel := Vector3(vel.x, 0.0, vel.z)
 	var holder = game.ball.holder
 	var to_hoop := hoop_dir()
+	if state == State.SHOOTING and FINISH.has(shot_type) and (shot_jumped or hoop_dist() < 0.8):
+		return      # in the air (or right under it) the body is committed: no turning
 	if state == State.SHOOTING:
 		face = to_hoop
 		if shot_type == "HOOK" or shot_type == "POST HOOK":
@@ -975,11 +991,12 @@ func pick_shot_type(inp) -> String:
 	# hop: left stick held in an escape direction (sideways or away)
 	if mv != Vector3.ZERO and mv.dot(dirh) < 0.35 and absf(mv.dot(right_vec())) > 0.6 and d < 7.5:
 		return "HOP LAYUP" if d < 3.2 else "HOP SHOT"
-	if d < 2.6 and inp.sprint and toward > 2.5 and spd > 3.5:
+	var reach := gather_dist()
+	if d < reach and inp.sprint and toward > 2.5 and spd > 3.5:
 		return "DUNK"
-	if d < 2.6:
+	if d < reach:
 		return "LAYUP"
-	if d < 4.8 and toward > 2.0:
+	if d < maxf(4.8, reach + 0.8) and toward > 2.0:
 		return "FLOATER"
 	if d < 4.2 and forward_vec().dot(dirh) < 0.2:
 		return "HOOK"
@@ -1015,9 +1032,9 @@ func pick_stick_shot(inp, stick: Vector3) -> String:
 	if up > 0.7:
 		if _down_tap_t < 0.5 and d > 3.0:
 			return "RHYTHM SHOT"
-		if d < 2.6:
+		if d < gather_dist():
 			return "DUNK" if inp.sprint and Vector2(vel.x, vel.z).length() > 3.0 else "LAYUP"
-		if d < 4.8:
+		if d < maxf(4.8, gather_dist() + 0.8):
 			return "FLOATER"
 		return "JUMPER"
 	if up < -0.7:
@@ -1030,7 +1047,7 @@ func pick_stick_shot(inp, stick: Vector3) -> String:
 	if absf(lat) > 0.7:
 		_hop_dir = side * signf(lat)
 		return "HOP LAYUP" if d < 3.2 else "HOP SHOT"
-	return "LAYUP" if d < 2.6 else "FLOATER"
+	return "LAYUP" if d < gather_dist() else "FLOATER"
 
 
 func _start_shot_button(inp, move3: Vector3) -> void:
@@ -1059,6 +1076,7 @@ func _begin_shot(kind: String, by_stick: bool) -> void:
 	shot_contact = 0.0
 	ai_release_at = game.GREEN_CENTER - 0.02 + randfn(0.0, skill_sigma)
 	_gather_from = ball_local
+	_shot_v0 = Vector2(vel.x, vel.z).length()
 	crossing = false
 	_cross_queued = false
 	move_kind = ""
@@ -1073,21 +1091,61 @@ func jump_time() -> float:
 	return float(shot_params()["jump_at"]) + (0.14 if _step_motion else 0.0)
 
 
+## Seconds from take-off to the release at the green: just past the top.
+func release_after_takeoff() -> float:
+	return float(shot_params()["vy"]) / GRAVITY * GREEN_TIME_K
+
+
+## How far out a driving finish starts. The two gather steps take the same
+## time at any speed, so the faster the drive, the further out the ball is
+## picked up (a sprinter gathers around 4 m out and takes off near 2 m).
+func gather_dist() -> float:
+	var toward := vel.dot(hoop_dir())
+	return 2.6 + 1.4 * clampf((toward - 2.0) / 4.5, 0.0, 1.0)
+
+
+## Gather speed for a finish: covered in the steps left and the glide after
+## take-off (which keeps TAKEOFF_KEEP of it), the body ends up FINISH short
+## of the rim when the ball goes.
+func _finish_speed(d: float) -> float:
+	var t_left := maxf(jump_time() - state_t, 0.0)
+	var t_rel := release_after_takeoff()
+	return maxf(d - float(FINISH[shot_type]), 0.0) / (t_left + TAKEOFF_KEEP * t_rel + 0.001)
+
+
+## Take-off for a finish: the jump keeps most of the run, but no more than
+## carries the body to its release spot short of the rim.
+func _finish_takeoff() -> void:
+	var flat := Vector3(vel.x, 0.0, vel.z)
+	var need := maxf(hoop_dist() - float(FINISH[shot_type]), 0.0) / release_after_takeoff()
+	var spd := minf(flat.length(), need)
+	var dir := hoop_dir()
+	if flat.length() > 0.5:
+		dir = flat.normalized().slerp(dir, 0.7).normalized()
+	vel = dir * spd
+
+
 ## Horizontal velocity the shot wants: gather steps, hops, drifts and fades.
 func _shot_motion() -> Vector3:
 	var dirh := hoop_dir()
 	var d := hoop_dist()
 	var before_jump := not shot_jumped
 	var side := Vector3(-dirh.z, 0.0, dirh.x)
+	if FINISH.has(shot_type):
+		if not before_jump:
+			# in the air: carried by the take-off; down again: run it out
+			return Vector3(vel.x, 0.0, vel.z) if not on_ground() else Vector3.ZERO
+		# the gather steps: carry the drive in, braking only as much as the
+		# glide needs, never speeding up past the run (or a step from standing)
+		var spd := Vector2(vel.x, vel.z).length()
+		var want := minf(_finish_speed(d), maxf(spd, FINISH_STEP[shot_type]))
+		return dirh * want
 	match shot_type:
-		"LAYUP", "POST LAYUP", "POST DUNK":
-			if before_jump and d > 1.4:
-				return dirh * (3.4 if shot_type == "LAYUP" else 2.5)
-		"DUNK":
-			if d > 1.0:
-				return dirh * 4.6
 		"FLOATER":
-			return dirh * 1.4
+			# a runner: off one or two feet still on the move, not from a stop
+			if before_jump:
+				return dirh * clampf(_shot_v0 * 0.55, 1.4, 3.0)
+			return Vector3(vel.x, 0.0, vel.z) if not on_ground() else Vector3.ZERO
 		"HOP SHOT", "HOP LAYUP", "POST HOP":
 			if before_jump:
 				return _hop_dir * 4.2 + (dirh * 1.5 if shot_type == "HOP LAYUP" else Vector3.ZERO)
@@ -1132,6 +1190,8 @@ func _update_shot(inp, shoot_edge: bool, stick_on: bool) -> void:
 		vy = shot_params()["vy"]
 		if shot_type == "FADEAWAY" or shot_type == "POST FADE":
 			vel = -hoop_dir() * 2.4
+		elif FINISH.has(shot_type):
+			_finish_takeoff()
 	var holding: bool = stick_on if shot_by_stick else inp.shoot
 	var let_go := false
 	if tap_release:
@@ -1306,8 +1366,9 @@ func _update_ball_local(dt: float) -> void:
 			var hoop: Vector3 = game.hoop_of(team)
 			var lip: Vector3 = hoop - hoop_dir() * 0.1 + Vector3(0.0, 0.16, 0.0)
 			var lip_l: Vector3 = global_transform.scaled_local(Vector3.ONE * size).affine_inverse() * lip
-			if lip_l.distance_to(target_pt) < 1.1:
-				target_pt = target_pt.lerp(lip_l, clampf(jump_y / 0.6, 0.0, 1.0))
+			# eased in as the rim comes into reach, never a jump to it
+			var reach_w := 1.0 - smoothstep(0.85, 1.3, lip_l.distance_to(target_pt))
+			target_pt = target_pt.lerp(lip_l, clampf(jump_y / 0.6, 0.0, 1.0) * reach_w)
 		if shot_type == "ALLEY-OOP":
 			ball_local = ball_local.lerp(_set_point(), 1.0 - exp(-18.0 * dt))
 		else:
