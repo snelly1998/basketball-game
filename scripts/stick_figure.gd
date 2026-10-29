@@ -138,6 +138,17 @@ var _hang_w := 0.0
 var _hang_leg := 0.0        # the legs trail the swing
 var _hang_on := false
 var mo_forced := 0          # early steps forced by a stretched leg (for the tests)
+# spin move footwork: a reverse pivot, two steps round
+var _sp_on := false
+var _sp_turn := 1.0         # +1 turning right (the facing angle going up), -1 left
+var _sp_half := -1          # which half of the turn is under way
+var _sp_piv := 0            # the foot pivoted on this half
+var _sp_u := 0.0            # progress through this half
+var _sp_w := 0.0            # how much the hips are over the pivot foot
+var _sp_from: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var _sp_to: Array[Vector3] = [Vector3.INF, Vector3.INF]
+var _sp_ang: Array[float] = [0.0, 0.0]     # sweep round the pivot: start angle
+var _sp_sweep: Array[float] = [0.0, 0.0]   # and how far it goes
 
 
 func _ready() -> void:
@@ -356,6 +367,7 @@ func update_pose(dt: float) -> void:
 			mo = mix
 			mw = maxf(mw, _js_w)
 	_dribble_move(dt, st, air)
+	_spin_feet(st, air, dt)
 	if mw > 0.001:
 		var react := Vector3(_bump.x, 0.0, _bump.z) * 0.13
 		pelvis = pelvis.lerp(mo["pelvis"] + Vector3(0.0, -_w_plant * 0.07, 0.0), mw)
@@ -386,6 +398,20 @@ func update_pose(dt: float) -> void:
 		head = pelvis + rot * (head - piv)
 		for i in 2:
 			sh[i] = pelvis + rot * (sh[i] - piv)
+			hips[i] += off
+
+	# ---- spinning: the hips ride over the pivot foot and sink into the turn
+	if _sp_w > 0.01 and _sp_on:
+		var pl: Vector3 = p.global_transform.scaled_local(Vector3.ONE * p.size).affine_inverse() * _foot_lock[_sp_piv]
+		var hp: Vector3 = hips[_sp_piv]
+		var off := (Vector3(pl.x - hp.x, 0.0, pl.z - hp.z) * 0.45).limit_length(0.16) * _sp_w
+		off.y = -0.07 * _sp_w
+		pelvis += off
+		chest += off
+		neck += off
+		head += off
+		for i in 2:
+			sh[i] += off
 			hips[i] += off
 
 	# ---- two bodies up against each other: neither leans into the other's
@@ -507,6 +533,9 @@ func update_pose(dt: float) -> void:
 				# last steps into a layup or dunk: a foot the clip has down stays
 				# where it landed while the body carries on over it
 				f = _video_foot(i, s, js["ankle_l" if i == 0 else "ankle_r"], xf, to_local, hips[i], max_r)
+		elif _sp_on and not air:
+			mode = 6
+			f = _spin_foot(i, s, to_local)
 		elif _dm_on and _dm_feet and not air:
 			mode = 1
 			f = _dm_foot(i, s, xf, to_local)
@@ -1087,8 +1116,8 @@ func _dribble_move(dt: float, st: int, air: bool) -> void:
 			_dm_feet = Vector2(p.vel.x, p.vel.z).length() < 0.8 and DRIBBLE_KEYS[kind].has("step")
 			_dm_to = [Vector3.INF, Vector3.INF]
 			for i in 2:
-				if _foot_swing[i] != -1.0:
-					# a foot in the air plants where it is
+				if _dm_feet and _foot_swing[i] != -1.0:
+					# the move takes the feet: one in the air plants where it is
 					var w: Vector3 = p.global_transform.scaled_local(Vector3.ONE * p.size) * _foot_last_local[i]
 					_foot_lock[i] = Vector3(w.x, 0.07, w.z)
 					_foot_swing[i] = -1.0
@@ -1103,6 +1132,95 @@ func _dribble_move(dt: float, st: int, air: bool) -> void:
 		if not stepping:
 			_dm_on = false
 	_dm_w = _approach(_dm_w, 1.0 if _dm_on else 0.0, 9.0, dt)
+
+
+## A spin move's footwork, a reverse pivot: the foot on the inside of the
+## turn stays planted while the body comes half way round and the other leg
+## sweeps round behind it to land ahead, on the far side; then that foot is
+## the pivot and the first one comes round. Each sweep goes round its pivot
+## the way the body turns, and lands where the hip will be.
+func _spin_feet(st: int, air: bool, dt: float) -> void:
+	var p = player
+	var spinning: bool = st == S_NORMAL and not air and (p.move_kind == "SPIN" or p.move_kind == "POST SPIN") \
+		and p._spin_wait < 0.0 and p.move_t > 0.0
+	_sp_w = _approach(_sp_w, 1.0 if spinning else 0.0, 14.0, dt)
+	if not spinning:
+		if _sp_on:
+			# out of the spin: a foot still coming round plants where it is
+			for i in 2:
+				if _foot_swing[i] >= 0.0:
+					_foot_swing[i] = -2.0
+		_sp_on = false
+		_sp_half = -1
+		return
+	var xf: Transform3D = p.global_transform.scaled_local(Vector3.ONE * p.size)
+	if not _sp_on:
+		_sp_on = true
+		_sp_turn = signf(p.spin_angle) if absf(p.spin_angle) > 0.0001 else -p.dribble_side
+		_sp_half = -1
+		_sp_to = [Vector3.INF, Vector3.INF]
+		for i in 2:
+			if _foot_swing[i] != -1.0:
+				var w: Vector3 = xf * _foot_last_local[i]
+				_foot_lock[i] = Vector3(w.x, 0.07, w.z)
+				_foot_swing[i] = -1.0
+	var dur: float = p.MOVES[p.move_kind]["t"]
+	var u := clampf(p.move_t / dur, 0.0, 1.0)
+	var half := 0 if u < 0.5 else 1
+	if half != _sp_half:
+		# the last sweep is down where it was going
+		for i in 2:
+			if _sp_to[i] != Vector3.INF:
+				_foot_lock[i] = _sp_to[i]
+				_foot_swing[i] = -1.0
+				_sp_to[i] = Vector3.INF
+				_on_plant(-1.0 if i == 0 else 1.0)
+		_sp_half = half
+		# the inside foot pivots first (turning right, the right foot)
+		var first := 1 if _sp_turn > 0.0 else 0
+		_sp_piv = first if half == 0 else 1 - first
+		var sw := 1 - _sp_piv
+		# where the body will be at the end of this half, and which way it faces
+		var t_left := maxf(dur * (0.5 if half == 0 else 1.0) - p.move_t, 0.0)
+		var c_end: Vector3 = p.pos + Vector3(p.vel.x, 0.0, p.vel.z) * t_left
+		var f_end: float = p.facing + _sp_turn * TAU * (0.5 if half == 0 else 1.0)
+		var right_end := Vector3(cos(f_end), 0.0, -sin(f_end))
+		var to: Vector3 = c_end + right_end * (-1.0 if sw == 0 else 1.0) * 0.15 * p.size
+		_sp_from[sw] = _foot_lock[sw]
+		_sp_to[sw] = Vector3(to.x, 0.07, to.z)
+		var piv: Vector3 = _foot_lock[_sp_piv]
+		var a0 := atan2(_sp_from[sw].x - piv.x, _sp_from[sw].z - piv.z)
+		var a1 := atan2(_sp_to[sw].x - piv.x, _sp_to[sw].z - piv.z)
+		var d := wrapf(a1 - a0, -PI, PI)
+		if d * _sp_turn < 0.0:
+			d += TAU * _sp_turn
+		_sp_ang[sw] = a0
+		_sp_sweep[sw] = d
+	_sp_u = clampf((u - 0.5 * half) / 0.5, 0.0, 1.0)
+
+
+## A foot through a spin: the pivot stays put; the other sweeps round it.
+func _spin_foot(i: int, s: float, to_local: Transform3D) -> Vector3:
+	if _sp_to[i] == Vector3.INF:
+		_foot_swing[i] = -1.0
+		return to_local * _foot_lock[i]
+	var k := _sp_u
+	var e := k * k * (3.0 - 2.0 * k)
+	var piv: Vector3 = _foot_lock[_sp_piv]
+	var r0 := Vector2(_sp_from[i].x - piv.x, _sp_from[i].z - piv.z).length()
+	var r1 := Vector2(_sp_to[i].x - piv.x, _sp_to[i].z - piv.z).length()
+	var ang: float = _sp_ang[i] + _sp_sweep[i] * e
+	var r := lerpf(r0, r1, e)
+	var w := piv + Vector3(sin(ang) * r, 0.0, cos(ang) * r)
+	w.y = 0.07 + sin(k * PI) * 0.1
+	if k >= 1.0:
+		_foot_lock[i] = _sp_to[i]
+		_sp_to[i] = Vector3.INF
+		_foot_swing[i] = -1.0
+		_on_plant(s)
+		return to_local * _foot_lock[i]
+	_foot_swing[i] = k * 0.99
+	return to_local * w
 
 
 static func _key_at(keys: Array, u: float):

@@ -1193,6 +1193,8 @@ func release_shot(p, fill: float) -> void:
 	var three := is_three_point(p.pos, side)
 	var sp: Dictionary = p.shot_params()
 	var kind: String = p.shot_type
+	if kind in ["DUNK", "POST DUNK"] and flat_dist(start, hoop) > 0.75:
+		kind = "LAYUP"      # held up short of the rim: it goes up soft, not thrown down
 	var close: bool = sp["close"]
 	var cres := contest_at(p, start)
 	var contest: float = cres[0]
