@@ -3,3 +3,5 @@
 *.import
 export_presets.cfg
 /build/
+# Godot 4.4+ script ids (the project targets 4.3; they are regenerated on import)
+*.uid

@@ -32,6 +32,7 @@ var hand_world: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 ## a swipe or a block can be tested along the hand's whole path.
 var hand_prev: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 var hand_vel: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var hand_target: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # where each hand was sent (world), for the tests
 ## Leg joints in the world, for the ball to collide with: hip, knee, ankle,
 ## toe for the left leg, then the right. leg_prev is the frame before.
 var leg_world: Array[Vector3] = []
@@ -216,11 +217,30 @@ func _absorb(c: int, target: Vector3, dt: float, thr: float) -> Vector3:
 	var jump := target - (raw_last + _abs_vel[c] * dt)
 	if jump.length() > thr:
 		_abs_off[c] -= jump - jump.limit_length(thr)
-	else:
-		_abs_vel[c] = _abs_vel[c].lerp((target - raw_last) / dt, 0.5)
 	_abs_off[c] *= exp(-14.0 * dt)
 	var out := target + _abs_off[c]
+	# the motion carried forward is the limb's own, so a hand that stops on a
+	# still target settles on it instead of being held off it by the speed it
+	# arrived with
+	_abs_vel[c] = _abs_vel[c].lerp((out - _abs_last[c]) / dt, 0.5)
 	_abs_last[c] = out
+	return out
+
+
+## The ball goes where the hand holding it actually got to: where the arm
+## came up short of the ball, or the hand was taken elsewhere, the ball is
+## moved by the difference (while that hand is on it), so it is never held in
+## mid-air past the fingers. Returns the ball's new position (body units).
+func _ball_to_hand(i: int, hands: Array[Vector3], ball_l: Vector3, touch: float) -> Vector3:
+	var p = player
+	if _contact_w[i] <= 0.5 or touch <= 0.0:
+		return ball_l
+	var short: Vector3 = hands[i] - _contact_last[i]
+	if short.length() < 0.003:
+		return ball_l
+	var out := ball_l + short * smoothstep(0.5, 1.0, _contact_w[i]) * touch
+	p.ball_local = out
+	p.game.ball.position = p.held_ball_world()
 	return out
 
 
@@ -617,7 +637,7 @@ func update_pose(dt: float) -> void:
 		ankle_world[i] = xf * ankles[i]
 
 	# ---- arms
-	if with_ball and st == S_NORMAL:
+	if with_ball and st == S_NORMAL and not p.chest_hold:
 		# with this frame's legs, the dribble still can't pass through them
 		var toe := Vector3(0.0, -0.05, 0.15)
 		var nb: Vector3 = p._keep_ball_off_legs(p.ball_local, [hips[0], knees[0], ankles[0], ankles[0] + toe,
@@ -629,7 +649,16 @@ func update_pose(dt: float) -> void:
 	var dhand: float = p.dribble_hand()
 	var elbows: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 	var hands: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
-	for i in 2:
+	_catch_w = _approach(_catch_w, 1.0 if p.catch_target != Vector3.INF and not with_ball else 0.0, 12.0, dt)
+	# the hand holding the ball is solved first: where its arm comes up short
+	# of the ball, the ball comes to the hand (the other hand's spot on it
+	# moving with it), so the ball is never held in mid-air past the fingers
+	var primary := 1
+	if with_ball and st == S_SHOOTING:
+		primary = 1 if shot_hand > 0.0 else 0
+	elif with_ball and st == S_NORMAL and not p.chest_hold:
+		primary = 1 if dhand > 0.0 else 0
+	for i in ([1, 0] if primary == 1 else [0, 1]):
 		var s := -1.0 if i == 0 else 1.0
 		var swing := cos(_gait) * s * 0.26       # opposite arm to the forward leg
 		# arms hang loose standing; running they bend near 90 degrees and swing
@@ -676,6 +705,7 @@ func update_pose(dt: float) -> void:
 		# contact with the ball: the dribbling hand rides the top of the ball,
 		# both hands cradle it through the gather and set point
 		var want := 0.0
+		var touch := 1.0
 		if with_ball:
 			if st == S_SHOOTING and not p.shot_released:
 				if one_hand:
@@ -685,9 +715,15 @@ func update_pose(dt: float) -> void:
 				else:
 					want = 1.0
 					_contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
+			elif p.chest_hold and (st == S_NORMAL or st == S_CONTEST):
+				# held to the chest: a hand either side of it
+				want = 1.0
+				_contact_last[i] = ball_l + Vector3(s * 0.11, -0.03, -0.04)
 			elif st == S_NORMAL and is_equal_approx(dhand, s) and not p.spin_loose:
 				want = 1.0
 				_contact_last[i] = Vector3(ball_l.x, ball_l.y + p.dribble_palm_dy + BALL_R / p.size + 0.01, ball_l.z)
+				# out of the hand (the palm waiting above it) the bounce is its own
+				touch = clampf(1.0 - p.dribble_palm_dy / 0.03, 0.0, 1.0)
 		# letting go of the ball after a push or a hand switch, the arm follows
 		# through and eases off; taking it is quick
 		var om := 22.0 if want > _contact_w[i] else 10.0
@@ -706,8 +742,6 @@ func update_pose(dt: float) -> void:
 			free_now = free_now.lerp(bt.pos, bt.w)
 		# a pass or a rebound coming: both hands go out to meet the ball, either
 		# side of it, at full stretch while it's still out of reach
-		if i == 0:
-			_catch_w = _approach(_catch_w, 1.0 if p.catch_target != Vector3.INF and not with_ball else 0.0, 12.0, dt)
 		if _catch_w > 0.001 and p.catch_target != Vector3.INF:
 			var ct: Vector3 = to_local * p.catch_target
 			var side := (ct - (sh[0] + sh[1]) * 0.5)
@@ -738,13 +772,16 @@ func update_pose(dt: float) -> void:
 			_arm_pole[i] = pole.normalized()
 		else:
 			_arm_pole[i] = _turn_toward(_arm_pole[i], pole.normalized(), 1.0 - exp(-16.0 * dt), 9.0 * dt)
-		hand = _absorb(2 + i, hand, dt, 0.035)
+		hand = _absorb(2 + i, hand, dt, 0.07)
 		var arm := _ik(sh[i], hand, UPPER_ARM * arm_k, FOREARM * arm_k, _arm_pole[i], _arm_bend[i])
 		elbows[i] = arm[0]
 		hands[i] = arm[1]
+		if i == primary:
+			ball_l = _ball_to_hand(i, hands, ball_l, touch)
 		_arm_bend[i] = arm[0] - (sh[i] + arm[1]) * 0.5
 		hand_prev[i] = hand_world[i] if _feet_ready else xf * hands[i]
 		hand_world[i] = xf * hands[i]
+		hand_target[i] = xf * hand
 		hand_vel[i] = (hand_world[i] - hand_prev[i]) / dt
 	_feet_ready = true
 
@@ -807,6 +844,9 @@ func update_pose(dt: float) -> void:
 				# getting up, the feet start from where they lie
 				_foot_lock[i] = Vector3(ankle_world[i].x, 0.07, ankle_world[i].z)
 				_foot_swing[i] = -1.0
+	if with_ball and (_w_hang > 0.005 or _w_fall > 0.005):
+		# the hands went with the body: the ball goes with them
+		_ball_to_hand(primary, hands, p.ball_local, 1.0)
 
 	# ---- place meshes
 	_seg("spine", pelvis, chest, SPINE_R)

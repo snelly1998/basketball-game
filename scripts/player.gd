@@ -152,6 +152,7 @@ var bump_k := 0.0           # how hard the last hit was
 var reckless := false       # (set plays) jumps at the ball without keeping his verticality
 
 var ball_local := Vector3(0.3, DRIBBLE_TOP, 0.3)
+var chest_hold := false       # the ball is held to the chest in both hands (in the air, a throw-in)
 var _catch_local := Vector3.ZERO
 var _catch_t := 1.0
 var dribble_floor_u := 0.42   # phase of the bounce when the ball hits the floor
@@ -417,9 +418,25 @@ func dribble_hand() -> float:
 	return dribble_side
 
 
+## Where the hands can take the ball from, in body units: within an arm of
+## the shoulders and not behind the hips. A ball scooped from the floor or
+## trapped at the side starts the blend from a spot a hand can be at, so it
+## never hangs out of reach behind the legs while it comes to the pocket.
+const CATCH_CENTRE := Vector3(0.0, 1.32, 0.06)
+const CATCH_REACH := 0.72
+
+
 func on_catch(world_pos: Vector3) -> void:
-	_catch_local = to_local(world_pos) / size
+	var c := to_local(world_pos) / size
+	var off := c - CATCH_CENTRE
+	if off.length() > CATCH_REACH:
+		c = CATCH_CENTRE + off.normalized() * CATCH_REACH
+	c.z = maxf(c.z, -0.08)
+	c.y = maxf(c.y, BALL_R / size)
+	_catch_local = c
+	ball_local = c          # drawn in the hands from this frame, not where it last was
 	_catch_t = 0.0
+	chest_hold = false
 	_settle_t = 1.0
 	dribble_phase = 0.0
 	crossing = false
@@ -1177,13 +1194,14 @@ func _set_point() -> Vector3:
 	var h := shot_hand
 	match shot_type:
 		"LAYUP", "HOP LAYUP", "POST LAYUP", "DROP STEP", "STEP THROUGH":
-			return Vector3(0.18 * h, 2.08, 0.42)
+			return Vector3(0.18 * h, 2.04, 0.36)
 		"DUNK", "POST DUNK", "ALLEY-OOP":
-			return Vector3(0.1 * h, 2.32, 0.5)
+			return Vector3(0.1 * h, 2.2, 0.42)
 		"FLOATER":
 			return Vector3(0.14 * h, 2.02, 0.34)
 		"HOOK", "POST HOOK":
-			return Vector3(0.5 * h, 2.2, -0.02)
+			# the shooting hand stretched up from the far shoulder, at arm's length
+			return Vector3(0.42 * h, 2.06, 0.0)
 	return Vector3(0.1, 1.98, 0.18)
 
 
@@ -1306,8 +1324,9 @@ func _update_ball_local(dt: float) -> void:
 			var hoop: Vector3 = game.hoop_of(team)
 			var lip: Vector3 = hoop - hoop_dir() * 0.1 + Vector3(0.0, 0.16, 0.0)
 			var lip_l: Vector3 = global_transform.scaled_local(Vector3.ONE * size).affine_inverse() * lip
-			if lip_l.distance_to(target_pt) < 1.1:
-				target_pt = target_pt.lerp(lip_l, clampf(jump_y / 0.6, 0.0, 1.0))
+			# the rim takes over as the hand gets near it, never in one jump
+			var near := smoothstep(0.9, 0.3, lip_l.distance_to(target_pt))
+			target_pt = target_pt.lerp(lip_l, clampf(jump_y / 0.6, 0.0, 1.0) * near)
 		if shot_type == "ALLEY-OOP":
 			ball_local = ball_local.lerp(_set_point(), 1.0 - exp(-18.0 * dt))
 		else:
@@ -1316,10 +1335,26 @@ func _update_ball_local(dt: float) -> void:
 	if state == State.PASSING:
 		return
 
-	if game.inbounder == self:
-		# throwing it in: no dribble, the ball held in both hands at the chest
-		ball_local = ball_local.lerp(Vector3(0.0, 1.2, 0.32), 1.0 - exp(-14.0 * dt))
+	# caught in the air or still coming down from a jump (a rebound, a ball
+	# kept after a block), or throwing it in: held to the chest in both hands.
+	# The dribble only starts once he is on his feet, from the chest.
+	var hold_chest: bool = game.inbounder == self or not on_ground() or state == State.CONTEST
+	if hold_chest:
+		var at := Vector3(0.0, 1.2, 0.32)
+		if _catch_t < 1.0:
+			_catch_t = minf(1.0, _catch_t + dt / 0.2)
+			var w := _catch_t * _catch_t * (3.0 - 2.0 * _catch_t)
+			ball_local = _catch_local.lerp(at, w)
+		else:
+			ball_local = ball_local.lerp(at, 1.0 - exp(-14.0 * dt))
+		chest_hold = true
+		dribble_palm_dy = 0.0
 		return
+	if chest_hold:
+		chest_hold = false
+		_catch_local = ball_local
+		_catch_t = 0.0
+		dribble_phase = 0.0
 	var spd := Vector2(vel.x, vel.z).length()
 	var freq := 1.7 + spd * 0.05    # a control dribble standing: under two bounces a second
 	# on the move, one bounce every two steps, landing with the ball-side foot
@@ -1376,7 +1411,8 @@ func _update_ball_local(dt: float) -> void:
 		game.on_dribble_move(self, cross_style, MOVES[cross_style]["ankles"])
 
 	var lateral := dribble_side * 0.3
-	var fwd := 0.3 + spd * 0.06
+	# a speed dribble goes out ahead, but no further than the arm follows it
+	var fwd := 0.3 + spd * 0.035
 	# backpedalling: the ball is pulled back to the hip, away from the man in front
 	var back_v := clampf(-vel.dot(forward_vec()) / 2.0, 0.0, 1.0)
 	fwd = lerpf(fwd, 0.06, back_v)
