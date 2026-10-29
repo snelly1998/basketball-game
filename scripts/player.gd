@@ -19,6 +19,7 @@ const BRAKE := 11.5         # letting go of the stick
 const PLANT_BRAKE := 20.0   # planting a foot to reverse direction
 const TURN_SLOW := 16.0     # rad/s heading change when nearly still
 const TURN_FAST := 2.6      # rad/s heading change at full sprint
+const MAX_TURN := 9.0       # rad/s: fastest the body itself turns round (180 degrees in 0.35 s)
 const GRAVITY := 9.8
 const HANG_TIME := 0.55
 const DRIBBLE_TOP := 0.86   # ball centre height where the hand meets it
@@ -146,6 +147,7 @@ var _buffer_flick := Vector3.ZERO   # a move pressed during another move plays r
 var _buffer_t := 0.0
 var _sync_left := 0.0       # how far the bounce is off the footsteps
 var _pull_t := 0.0          # how long the dribbler has been pulling the ball back to turn round
+var _sprint_face := false   # a defender sprinting back faces the way he runs, not the ball
 var contact_cd := 0.0
 var bump_dir := Vector3.ZERO
 var bump_k := 0.0           # how hard the last hit was
@@ -758,9 +760,14 @@ func _update_facing(dt: float) -> void:
 		face = -to_hoop          # back to the basket
 	elif holder != null and holder.team != team:
 		# on defence: square up to the ball, unless sprinting back in transition
+		# (with some give either side, so he doesn't flip back and forth on
+		# the edge of a sprint)
 		face = game.ball.position - pos
-		if flat_vel.length() > 5.6:
+		if flat_vel.length() > (4.9 if _sprint_face else 5.6):
 			face = flat_vel
+			_sprint_face = true
+		else:
+			_sprint_face = false
 	elif flat_vel.length() > 0.4:
 		face = flat_vel
 	elif has_ball():
@@ -772,6 +779,9 @@ func _update_facing(dt: float) -> void:
 		if state == State.SHOOTING or move_kind == "FACE UP":
 			rate = 10.0
 		var nf := lerp_angle(facing, want, 1.0 - exp(-rate * dt))
+		# a body turns round in about a third of a second, not a few frames
+		var cap := MAX_TURN * (1.4 if state == State.SHOOTING else 1.0)
+		nf = facing + clampf(wrapf(nf - facing, -PI, PI), -cap * dt, cap * dt)
 		if has_ball() and state == State.NORMAL and move_kind == "" and not posting:
 			# a dribbler can't spin round on the spot: going back the way he
 			# came he first pulls the ball back and backpedals, then turns

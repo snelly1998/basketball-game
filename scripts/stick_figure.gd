@@ -75,6 +75,7 @@ var _foot_mode: Array[int] = [-1, -1]      # which source placed the foot last f
 var _foot_blend_from: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # world, where it was when the source changed
 var _foot_blend_t: Array[float] = [1.0, 1.0]
 var _feet_ready := false
+var _last_pos := Vector3.ZERO    # where the body was last frame (to notice it being moved)
 var _since_step := 0.0
 var step_interval := 0.35   # smoothed time between foot plants
 var plants := 0             # foot plant counter
@@ -109,12 +110,16 @@ var _mo_feet := false       # feet planted from the clips' foot contacts
 var _mo_down: Array[bool] = [true, true]
 var _mo_lift: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # foot offset from the clip at lift-off
 var _mo_lift_t: Array[float] = [9.0, 9.0]
+var _mo_lift_v: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # the offset's speed at lift-off (local)
+var _mo_clip_prev: Array[Vector3] = [Vector3.INF, Vector3.INF]  # the clip's foot last frame (local)
+const LIFT_T := 0.14       # seconds for a lifting foot to catch the clip's swing
 var _mo_contact: Array[float] = [1.0, 1.0]
 var _mo_wait: Array[bool] = [false, false]
 var _w_reach_lean := 0.0
 var _w_fall := 0.0        # knocked down: sitting on the floor
 var _catch_w := 0.0      # hands out for a pass or rebound
 var _reach_side := 0.0     # the hand a block or contest jump reaches with
+var _track_w := 0.0        # how far the reaching hand has gone over to the ball
 var _ds_w := 0.0     # how much of the on-the-spot dribble clip is playing: its feet are wide
 var _js_w := 0.0            # jump shot clip weight
 var _js_f := 0.0            # frame in the jump shot clip
@@ -205,6 +210,20 @@ static func _ik(a: Vector3, t: Vector3, l1: float, l2: float, pole: Vector3, fal
 	return [mid, end]
 
 
+## Forget where the feet were planted and what the limbs were doing: the
+## next frame plants under the body and eases from there.
+func _put_down() -> void:
+	_feet_ready = false
+	_foot_swing = [-1.0, -1.0]
+	_foot_blend_t = [1.0, 1.0]
+	_mo_feet = false
+	_mo_down = [true, true]
+	_mo_clip_prev = [Vector3.INF, Vector3.INF]
+	_dm_on = false
+	_dm_to = [Vector3.INF, Vector3.INF]
+	_js_lock = [Vector3.INF, Vector3.INF]
+
+
 ## A limb target that jumps (a source handing over, a lock moving) keeps
 ## its motion and bleeds the jump off over a few frames instead.
 func _absorb(c: int, target: Vector3, dt: float, thr: float) -> Vector3:
@@ -265,6 +284,13 @@ func update_pose(dt: float) -> void:
 		return
 	var p = player
 	var g = p.game
+	# the body was put somewhere (a reset, a lineup, a throw-in): the feet
+	# and the limb easing start again under it, instead of the legs reaching
+	# back for a spot on the floor a court away
+	var flat_pos := Vector3(p.pos.x, 0.0, p.pos.z)
+	if _feet_ready and flat_pos.distance_to(_last_pos) > maxf(0.4, 9.0 * dt):
+		_put_down()
+	_last_pos = flat_pos
 	# the rig works in a standard-size body; the node is scaled to the player's size
 	var inv: Basis = p.global_transform.basis.scaled(Vector3.ONE * p.size).inverse()
 	var v_local: Vector3 = inv * p.vel
@@ -496,7 +522,7 @@ func update_pose(dt: float) -> void:
 				var hip_w := xf * hips[i]
 				var from_hip := Vector2(_foot_lock[i].x - hip_w.x, _foot_lock[i].z - hip_w.z).length()
 				if from_hip > max_r * 0.85:
-					hurry = 3.0
+					hurry = 3.0 if from_hip < max_r else 6.0
 		_gphase = fmod(_gphase + dt * cad * 0.5 * hurry, 64.0)
 		_gait = _gphase * TAU
 		gait_hz = cad * 0.5
@@ -510,7 +536,7 @@ func update_pose(dt: float) -> void:
 		if _js_w > 0.01 and _js_on and not js.is_empty():
 			# jumper feet: planted through the dip, the clip's tuck in the air
 			if air:
-				f = js["ankle_l" if i == 0 else "ankle_r"]
+				f = _reach_floor(js["ankle_l" if i == 0 else "ankle_r"], s)
 				_foot_swing[i] = -2.0
 				_js_lock[i] = Vector3.INF
 			elif _js_name != "jumper":
@@ -522,7 +548,7 @@ func update_pose(dt: float) -> void:
 			f = _dm_foot(i, s, xf, to_local)
 		elif _mo_feet and not air:
 			mode = 2
-			f = _mocap_foot(i, s, mo, xf, to_local, hips[i], max_r, dt)
+			f = _mocap_foot(i, s, mo, xf, to_local, hips[i], max_r, dt, v_local)
 			var mk: Vector3 = mo["knee_l" if i == 0 else "knee_r"]
 			var mh: Vector3 = mo["hip_l" if i == 0 else "hip_r"]
 			var ma: Vector3 = mo["ankle_l" if i == 0 else "ankle_r"]
@@ -536,6 +562,7 @@ func update_pose(dt: float) -> void:
 				f = _foot_last_local[i].lerp(Vector3(s * 0.1, 0.62, 0.3), _w_air * 0.9)
 			else:
 				f = _foot_last_local[i].lerp(Vector3(s * 0.13, 0.2, -0.06), _w_air * 0.7)
+			f = _reach_floor(f, s)
 			_foot_swing[i] = -2.0
 		else:
 			mode = 4 if _rhythm else 5
@@ -940,6 +967,7 @@ func _ball_track(s: float, shoulder: Vector3, to_local: Transform3D) -> Dictiona
 	var none := {"w": 0.0, "pos": Vector3.ZERO}
 	if p.state != S_CONTEST or p.jump_y < 0.05:
 		_reach_side = 0.0
+		_track_w = 0.0
 		return none
 	var b = g.ball
 	if b.holder != null and b.holder.team == p.team:
@@ -958,7 +986,9 @@ func _ball_track(s: float, shoulder: Vector3, to_local: Transform3D) -> Dictiona
 		return none
 	# out of reach the arm still points straight at it, at full stretch
 	var tgt := at if d <= reach else shoulder + (at - shoulder) * (reach * 1.02 / d)
-	return {"w": lerpf(0.65, 1.0, smoothstep(reach + 1.2, reach * 0.6, d)), "pos": tgt}
+	# the hand goes over to the ball over a few frames, not in one
+	_track_w = _approach(_track_w, 1.0, 16.0, frame_dt)
+	return {"w": lerpf(0.65, 1.0, smoothstep(reach + 1.2, reach * 0.6, d)) * _track_w, "pos": tgt}
 const LEG_JOINTS := ["knee_l", "ankle_l", "toe_l", "knee_r", "ankle_r", "toe_r"]
 const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER",
 	"POST FADE", "POST HOP"]
@@ -1108,9 +1138,14 @@ func _dribble_move(dt: float, st: int, air: bool) -> void:
 					_foot_swing[i] = -1.0
 		_dm_u = maxf(_dm_u, u)
 	elif _dm_on:
-		# a foot still taking its step finishes it before the gait takes over
+		# a foot still taking its step finishes it before the gait takes over.
+		# The move itself is over, so the step runs on by time: left to the
+		# move's progress it never finished when the move was cut short (a
+		# pass, a catch), and the foot stayed locked to a spot on the floor the
+		# player had long run away from.
 		var stepping := false
 		if _dm_feet:
+			_dm_u = minf(1.0, _dm_u + dt / 0.2)
 			for i in 2:
 				if _foot_swing[i] >= 0.0 and _foot_swing[i] < 0.99 and _dm_to[i] != Vector3.INF:
 					stepping = true
@@ -1146,13 +1181,14 @@ func _dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vecto
 	var st: Dictionary = DRIBBLE_KEYS[_dm_kind]["step"]
 	var mine: bool = is_equal_approx(s, float(st["foot"]) * _dm_s)
 	if mine and _dm_u >= float(st["u0"]):
-		if _dm_to[i] == Vector3.INF:
-			var to: Vector3 = st["to"]
-			_dm_from[i] = _foot_lock[i]
-			_dm_to[i] = xf * Vector3(to.x * _dm_s, 0.07, to.z)
-			# the body is carried across by the move: land where it will be
-			_dm_to[i] += Vector3(player.vel.x, 0.0, player.vel.z) * 0.2
 		var k := clampf((_dm_u - float(st["u0"])) / maxf(float(st["u1"]) - float(st["u0"]), 0.01), 0.0, 1.0)
+		if _dm_to[i] == Vector3.INF:
+			_dm_from[i] = _foot_lock[i]
+		if _dm_to[i] == Vector3.INF or k < 1.0:
+			# the body is carried across by the move (and may burst out of it):
+			# while the foot is up it keeps aiming for the spot beside the body
+			var to: Vector3 = st["to"]
+			_dm_to[i] = xf * Vector3(to.x * _dm_s, 0.07, to.z) + Vector3(player.vel.x, 0.0, player.vel.z) * 0.2
 		var e := k * k * (3.0 - 2.0 * k)
 		var w: Vector3 = _dm_from[i].lerp(_dm_to[i], e)
 		w.y = 0.07 + sin(k * PI) * 0.09
@@ -1175,6 +1211,8 @@ func _dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vecto
 		if _dm_to[i] != Vector3.INF:
 			_dm_rec_u[i] += frame_dt
 			var k := clampf(_dm_rec_u[i] / 0.24, 0.0, 1.0)
+			if k < 1.0:
+				_dm_to[i] = home + Vector3(player.vel.x, 0.0, player.vel.z) * 0.12
 			var e := k * k * (3.0 - 2.0 * k)
 			var w: Vector3 = _dm_from[i].lerp(_dm_to[i], e)
 			w.y = 0.07 + sin(k * PI) * 0.07
@@ -1228,7 +1266,9 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 	var ang := 0.0
 	if speed > 0.3:
 		ang = wrapf(atan2(v_local.x, v_local.z) - atan2(travel_dir.x, travel_dir.z), -PI, PI)
-	_mo_angle = lerp_angle(_mo_angle, ang, 1.0 - exp(-10.0 * dt))
+	# kept in -PI..PI: lerp_angle drifts by whole turns otherwise, and a
+	# player who had turned round a few times lost the clips for good
+	_mo_angle = wrapf(lerp_angle(_mo_angle, ang, 1.0 - exp(-10.0 * dt)), -PI, PI)
 	if speed > 0.6:
 		want *= 1.0 - smoothstep(0.8, 1.25, absf(_mo_angle))
 	_mo_w = _approach(_mo_w, want, 6.0, dt)
@@ -1337,12 +1377,26 @@ func _mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int,
 	return out
 
 
+## Coming down from a jump the legs reach for the floor, so the feet are
+## nearly there when he lands instead of dropping from the tuck in one frame.
+func _reach_floor(f: Vector3, s: float) -> Vector3:
+	var p = player
+	if p.vy >= 0.0:
+		return f
+	var down := clampf(1.0 - p.jump_y / 0.4, 0.0, 1.0)
+	down = down * down
+	var floor_l := Vector3(s * 0.15, (0.07 - p.jump_y) / p.size, 0.04)
+	return f.lerp(floor_l, down)
+
+
 ## Where a foot goes when the clips drive the feet: locked to the floor while
 ## the clip has it down, following the clip's swing (with the offset it left
 ## the floor at fading out) while it's up.
 func _mocap_foot(i: int, s: float, mo: Dictionary, xf: Transform3D, to_local: Transform3D,
-		hip: Vector3, max_r: float, dt: float) -> Vector3:
+		hip: Vector3, max_r: float, dt: float, v_local: Vector3) -> Vector3:
 	var clip_f: Vector3 = mo["ankle_l" if i == 0 else "ankle_r"]
+	var clip_v := (clip_f - _mo_clip_prev[i]) / dt if _mo_clip_prev[i] != Vector3.INF else Vector3.ZERO
+	_mo_clip_prev[i] = clip_f
 	var down := _mo_contact[i] > 0.5
 	if not down:
 		_mo_wait[i] = false
@@ -1350,7 +1404,7 @@ func _mocap_foot(i: int, s: float, mo: Dictionary, xf: Transform3D, to_local: Tr
 		# never let a planted leg stretch past its reach: step early, and wait
 		# for the clip's next step before planting again
 		var hip_w := xf * hip
-		if hip_w.distance_to(Vector3(_foot_lock[i].x, clip_f.y, _foot_lock[i].z)) > (THIGH + SHIN) * 0.97:
+		if hip_w.distance_to(Vector3(_foot_lock[i].x, clip_f.y, _foot_lock[i].z)) > (THIGH + SHIN) * 0.9:
 			down = false
 			_mo_wait[i] = true
 			mo_forced += 1
@@ -1365,8 +1419,13 @@ func _mocap_foot(i: int, s: float, mo: Dictionary, xf: Transform3D, to_local: Tr
 		_mo_down[i] = true
 		_on_plant(s)
 	elif not down and _mo_down[i]:
+		# from where the foot was drawn (over the lock, the heel up with the clip)
 		_mo_lift[i] = (to_local * _foot_lock[i]) - clip_f
+		_mo_lift[i].y = 0.0
 		_mo_lift_t[i] = 0.0
+		# it leaves the floor from rest: the offset starts off cancelling the
+		# clip foot's speed (and the body's, which the lock moved against)
+		_mo_lift_v[i] = -(clip_v + Vector3(v_local.x, 0.0, v_local.z))
 		_mo_down[i] = false
 	if _mo_down[i]:
 		# the foot stays put over the floor; the heel still rises with the clip
@@ -1375,9 +1434,14 @@ func _mocap_foot(i: int, s: float, mo: Dictionary, xf: Transform3D, to_local: Tr
 		var l := to_local * Vector3(lw.x, 0.0, lw.z)
 		return Vector3(l.x, clip_f.y, l.z)
 	_mo_lift_t[i] += dt
-	var k2 := clampf(_mo_lift_t[i] / 0.22, 0.0, 1.0)
+	var k2 := clampf(_mo_lift_t[i] / LIFT_T, 0.0, 1.0)
 	_foot_swing[i] = k2 * 0.99
-	return clip_f + _mo_lift[i] * (1.0 - k2 * k2 * (3.0 - 2.0 * k2))
+	# a cubic from the lift-off offset (with its speed) to none: the foot
+	# picks up the swing over LIFT_T instead of jumping to it
+	var k3 := k2 * k2 * k2
+	var h00 := 2.0 * k3 - 3.0 * k2 * k2 + 1.0
+	var h10 := k3 - 2.0 * k2 * k2 + k2
+	return clip_f + _mo_lift[i] * h00 + _mo_lift_v[i] * (LIFT_T * h10)
 
 
 ## Steps per second by speed. Recreational runners land around 160-180

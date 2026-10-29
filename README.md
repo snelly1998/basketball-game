@@ -342,6 +342,15 @@ The motion is tuned to measurements of real players rather than to feel alone.
 godot --headless --path . -s tests/feel_test.gd
 ```
 
+`tests/motion_audit.gd` plays a seeded CPU-against-CPU match and counts what
+looks wrong: ticks the held ball is out of anyone's hand, a loose ball hanging
+in the air, the ball or a body part jumping between ticks, planted feet drawn
+off their spot, and running with no motion capture on the body:
+
+```
+godot --headless --path . -s tests/motion_audit.gd -- --secs=180 --seed=1 --verbose
+```
+
 ## How shooting works
 
 Hold shoot and the player gathers, rises and the meter fills. Release with the

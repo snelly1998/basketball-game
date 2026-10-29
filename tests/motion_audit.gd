@@ -64,6 +64,7 @@ func _run() -> void:
 	var resets := 0
 	var slip_ticks := 0
 	var slip_max := 0.0
+	var no_clip := 0        # running on the built gait with no clip body (should be rare)
 	var examples := {}
 	var prev_pos := {}
 	for f in n:
@@ -127,12 +128,6 @@ func _run() -> void:
 			var pk := "%d" % (p.team * 5 + p.idx)
 			var moved: bool = prev_pos.has(pk) and (p.pos - prev_pos[pk]).length() > 0.2
 			prev_pos[pk] = p.pos
-			for i in 2:
-				if rig._foot_swing[i] == -1.0 and rig._foot_mode[i] != 3 and rig._foot_mode[i] != 0:
-					var sl: float = Vector2(rig.ankle_world[i].x - rig._foot_lock[i].x, rig.ankle_world[i].z - rig._foot_lock[i].z).length()
-					if sl > 0.02:
-						slip_ticks += 1
-						slip_max = maxf(slip_max, sl)
 			var cur := {"c": chest, "h0": rig.hand_world[0], "h1": rig.hand_world[1],
 				"a0": rig.ankle_world[0], "a1": rig.ankle_world[1]}
 			if moved or not prev_hands.has(pk):
@@ -142,6 +137,17 @@ func _run() -> void:
 				prev_hands[pk] = cur
 				prev_feet[pk] = {}
 				continue
+			if p.state == 0 and p.jump_y < 0.02 and Vector2(p.vel.x, p.vel.z).length() > 2.0 and rig._mo_w < 0.2 \
+					and not p.posting and not p.protecting and not p.screen_set and absf(rig._mo_angle) < 0.6:
+				no_clip += 1
+			for i in 2:
+				if rig._foot_swing[i] == -1.0 and rig._foot_mode[i] != 3 and rig._foot_mode[i] != 0:
+					var sl: float = Vector2(rig.ankle_world[i].x - rig._foot_lock[i].x, rig.ankle_world[i].z - rig._foot_lock[i].z).length()
+					if sl > 0.02:
+						slip_ticks += 1
+						slip_max = maxf(slip_max, sl)
+						if verbose and sl > 0.25 and slip_ticks % 20 == 1:
+							print("  slip @%.2f t%d %s foot%d %.2f m mode=%d state=%d air=%s mo_feet=%s mo_down=%s js=%s dm=%s hang=%.2f fall=%.2f" % [game.sim_time, p.team, p.role, i, sl, rig._foot_mode[i], p.state, p.jump_y > 0.02, rig._mo_feet, rig._mo_down[i], rig._js_on, rig._dm_on, p.hang_t, p.fall_t])
 			var last: Dictionary = prev_hands[pk]
 			var lastv: Dictionary = prev_feet[pk]
 			var vnow := {}
@@ -154,6 +160,10 @@ func _run() -> void:
 					if dv > thr:
 						var what := "hand" if k.begins_with("h") else ("ankle" if k.begins_with("a") else "chest")
 						var t := "%s snaps > %.0f m/s per tick (state %d%s)" % [what, thr, p.state, " air" if p.jump_y > 0.02 else ""]
+						if what == "ankle":
+							var fi := int(k.substr(1))
+							var sw: float = rig._foot_swing[fi]
+							t += " mode %d %s" % [rig._foot_mode[fi], "planted" if sw < 0.0 else ("lift" if sw < 0.3 else "swing")]
 						limb_jumps[t] = limb_jumps.get(t, 0) + 1
 						if verbose and limb_jumps[t] <= 12:
 							var extra := ""
@@ -162,7 +172,7 @@ func _run() -> void:
 							if what == "ankle":
 								extra = " mode=%d swing=%.2f" % [rig._foot_mode[int(k.substr(1))], rig._foot_swing[int(k.substr(1))]]
 							if what == "hand":
-								extra = " cw=%.2f catch=%s ball=%s" % [rig._contact_w[int(k.substr(1))], p.catch_target != Vector3.INF, p.has_ball()]
+								extra = " cw=%.2f catch=%s ball=%s def=%.2f up=%.2f int=%.2f mo=%.2f wts=%s spd=%.1f" % [rig._contact_w[int(k.substr(1))], p.catch_target != Vector3.INF, p.has_ball(), rig._w_def, rig._w_up, rig._w_intense, rig._mo_w, rig._mo_wts.keys(), Vector2(p.vel.x, p.vel.z).length()]
 							print("  %s snap @%.2f t%d %s %s dv=%.1f v=%.1f state=%d%s" % [what, game.sim_time, p.team, p.role, k, dv, vnow[k].length(), p.state, extra])
 			prev_hands[pk] = cur
 			prev_feet[pk] = vnow
@@ -177,6 +187,7 @@ func _run() -> void:
 	print("  %5d ticks  ball jumped more than 0.6 m in one tick" % teleports)
 	print("  %5d player-ticks  body put somewhere (resets, lineups; limb checks skipped)" % resets)
 	print("  %5d player-ticks  planted foot drawn over 2 cm off its spot (leg over-stretched), worst %.2f m" % [slip_ticks, slip_max])
+	print("  %5d player-ticks  running straight with no motion-capture body" % no_clip)
 	var lk := limb_jumps.keys()
 	lk.sort()
 	for k in lk:
