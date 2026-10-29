@@ -287,7 +287,10 @@ hand-built, because a 2K-style player has to go exactly where the stick says.
 - **The dribble** is real too (`scripts/player/dribble.gd`). The hand holds
   the ball only while it's in the palm. At the push it lets go with the
   speed that brings it to the floor in time with the rhythm and on up to
-  where the hand will be, with roll spin so the bounce keeps its line; the
+  where the hand will be. The floor grips it at the bounce (it keeps 60% of
+  its speed along the floor), so on the run it's pushed out ahead, bounces in
+  front and comes back as the body catches up; while it's away the palm
+  waits where it will take it back. The
   engine flies and bounces it, and the hand takes it back where it really is
   (within 0.75 m of the pocket), bringing it in from there. Further away it's
   a lost handle. A crossover, between the legs or behind the back aims across

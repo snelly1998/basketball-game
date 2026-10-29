@@ -157,6 +157,7 @@ var _catch_t := 1.0
 var dribble_floor_u := 0.42   # phase of the bounce when the ball hits the floor
 var dribble_palm_dy := 0.0   # how far above the ball the dribbling palm waits while the ball is free
 var dribble_free := false    # the dribble is out of the hand, bouncing in the physics engine
+var dribble_palm_at := Vector3.ZERO   # while it's away: where the palm waits for it (body units, as the ball centre it would hold)
 var _free_kind := ""         # "dribble" or "spin": what decides when the hand takes it back
 var _catch_off := Vector3.ZERO   # caught away from the pocket: the hand brings it in (body units)
 var _free_vel := Vector3.ZERO    # body velocity when the ball left the hand

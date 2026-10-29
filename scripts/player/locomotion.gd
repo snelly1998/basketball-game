@@ -110,5 +110,9 @@ func update_facing(dt: float) -> void:
 			var max_turn := 5.0
 			if p._pull_t > 0.0:
 				max_turn = 0.0 if p._pull_t < 0.35 else 3.2
+			if p.dribble_free:
+				# the ball is away on its bounce: the turn waits for it to be
+				# back in the hand (it doesn't turn with the body)
+				max_turn = minf(max_turn, 0.6)
 			nf = p.facing + clampf(wrapf(nf - p.facing, -PI, PI), -max_turn * dt, max_turn * dt)
 		p.facing = nf

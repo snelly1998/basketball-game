@@ -90,7 +90,10 @@ func place(fr: RigFrame, dt: float) -> void:
 					rig._contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
 			elif fr.st == StickFigure.S_NORMAL and is_equal_approx(dhand, s) and not p.spin_loose:
 				want = 1.0
-				rig._contact_last[i] = Vector3(ball_l.x, ball_l.y + p.dribble_palm_dy + BALL_R / p.size + 0.01, ball_l.z)
+				# the ball away on its bounce, the palm waits where it will take it
+				# back rather than shadowing it down to the floor
+				var pb: Vector3 = p.dribble_palm_at if p.dribble_free else Vector3(ball_l.x, ball_l.y + p.dribble_palm_dy, ball_l.z)
+				rig._contact_last[i] = pb + Vector3(0.0, BALL_R / p.size + 0.01, 0.0)
 		# letting go of the ball after a push or a hand switch, the arm follows
 		# through and eases off; taking it is quick
 		var om := 22.0 if want > rig._contact_w[i] else 10.0

@@ -12,6 +12,7 @@ const Player = preload("res://scripts/player.gd")
 
 const BALL_R := 0.12
 const DRIBBLE_E := 0.8       # the ball keeps this share of its speed off the floor
+const FLOOR_KEEP := 0.6     # share of its speed along the floor a spinless ball keeps off a bounce (Jolt, measured)
 const CATCH_REACH := 0.75    # metres from the pocket a hand can still reach a bounce (leaning, arm out)
 
 var p: Player
@@ -171,8 +172,13 @@ func update_ball_local(dt: float) -> void:
 	# keep it low (knee to hip) with a defender close; a speed dribble in the
 	# open is pushed higher and further out in front
 	var top := Player.DRIBBLE_TOP
-	if p.game.nearest_opponent_dist(p) < 2.5:
+	var near: float = p.game.nearest_opponent_dist(p)
+	if near < 2.5:
 		top = 0.74
+	if near < 1.1 and not p.crossing:
+		# in traffic: a low, quick dribble, so the ball is away for less time
+		top = 0.62
+		freq = maxf(freq, 2.0)
 	if p.posting or p.protecting:
 		top = 0.62
 		freq = 1.9
@@ -326,6 +332,7 @@ func update_ball_local(dt: float) -> void:
 		if not back:
 			p.ball_local = local
 			p.dribble_palm_dy = maxf(palm_y - local.y, 0.0)
+			p.dribble_palm_at = Vector3(target.x, maxf(palm_y, local.y), target.z)
 			return
 		if off_m > CATCH_REACH:
 			if OS.has_environment("DRIBBLE_DEBUG"):
@@ -339,7 +346,7 @@ func update_ball_local(dt: float) -> void:
 		if p.spin_loose and p._catch_t >= 1.0:
 			_release_spin()
 	elif prev < rel_u and p.dribble_phase >= rel_u and p._catch_t >= 1.0 and not hold:
-		_release(target, db, lateral, fwd)
+		_release(target, db, target.x, target.z)
 	if p._catch_off.length() > 0.0005:
 		# taken back away from the pocket: the hand brings it in
 		target += p._catch_off
@@ -360,8 +367,7 @@ func update_ball_local(dt: float) -> void:
 
 ## The push: the ball leaves the palm with the speed that brings it to the
 ## floor as the rhythm says it lands and on up to where the hand will be for
-## it (moving with the body), rolling with the floor so the bounce keeps its
-## line. A crossover or one between the legs or behind the back aims across
+## it (moving with the body), allowing for the floor's grip at the bounce. A crossover or one between the legs or behind the back aims across
 ## to the other hand, so the floor spot falls on the way.
 func _release(pocket: Vector3, db: Dictionary, lateral: float, fwd: float) -> void:
 	var ball = p.game.ball
@@ -371,7 +377,10 @@ func _release(pocket: Vector3, db: Dictionary, lateral: float, fwd: float) -> vo
 	var xf := Transform3D(p.global_basis, p.global_position + _body_travel(tf))
 	var catch_w: Vector3 = xf * (Vector3(spot.x, 0.0, spot.y) * p.size)
 	var from: Vector3 = ball.position
-	var vh := (catch_w - from) / maxf(tf, 0.1)
+	# the floor's grip takes FLOOR_KEEP of the ball's speed along the floor
+	# at the bounce (it comes off rolling): pushed out ahead faster than the
+	# body, it bounces in front and comes back to the hand as he catches up
+	var vh := (catch_w - from) / maxf(t1 + FLOOR_KEEP * (tf - t1), 0.1)
 	vh.y = 0.0
 	var vy := -(from.y - BALL_R - 4.905 * t1 * t1) / maxf(t1, 0.05)
 	if OS.has_environment("DRIBBLE_DEBUG") and p.crossing:
@@ -384,7 +393,7 @@ func _release(pocket: Vector3, db: Dictionary, lateral: float, fwd: float) -> vo
 ## legs, so it never comes up between the thighs).
 func _catch_spot(lateral: float, fwd: float) -> Vector2:
 	if not p.crossing:
-		return Vector2(lateral, fwd)
+		return Vector2(lateral, fwd)     # the pocket, already kept clear of a close defender
 	var back_z := 0.3
 	if p.cross_style == "BETWEEN THE LEGS":
 		var lg := legs_local()
@@ -401,9 +410,11 @@ func _release_spin() -> void:
 	var end_xf := Transform3D(Basis(Vector3.UP, p.facing), p.pos + _body_travel(T) + Vector3(0.0, p.jump_y, 0.0))
 	var catch_w: Vector3 = end_xf * (Vector3(p.dribble_side * 0.3, Player.DRIBBLE_TOP, 0.32) * p.size)
 	var from: Vector3 = ball.position
-	var vh := (catch_w - from) / T
+	var v0 := _bounce_v0(from.y, catch_w.y, T)
+	var t_floor := (sqrt(v0 * v0 + 2.0 * 9.81 * maxf(from.y - BALL_R, 0.0)) - v0) / 9.81
+	var vh := (catch_w - from) / maxf(t_floor + FLOOR_KEEP * (T - t_floor), 0.1)
 	vh.y = 0.0
-	_launch(Vector3(vh.x, -_bounce_v0(from.y, catch_w.y, T), vh.z), "spin")
+	_launch(Vector3(vh.x, -v0, vh.z), "spin")
 
 
 ## How far the body goes in t: from its speed now toward where the stick
@@ -418,8 +429,7 @@ func _launch(v: Vector3, kind: String) -> void:
 	p._free_t = 0.0
 	var ball = p.game.ball
 	ball.vel = v
-	var vh := Vector3(v.x, 0.0, v.z)
-	ball.spin = Vector3.UP.cross(vh) / BALL_R if vh.length() > 0.05 else Vector3(0.001, 0.0, 0.0)
+	ball.spin = Vector3(0.0001, 0.0, 0.0)     # the palm leaves it with next to no spin
 	ball.dribble_free = true
 	p.dribble_free = true
 	p._free_kind = kind
