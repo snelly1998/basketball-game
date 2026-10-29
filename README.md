@@ -325,6 +325,11 @@ The motion is tuned to measurements of real players rather than to feel alone.
 - **Turning round with the ball.** Going back the way you came, the dribbler
   first pulls the ball back to his hip and backpedals (no faster than 2.6 m/s)
   for a beat, then turns with it, instead of spinning on the spot.
+- **Spin moves.** A reverse pivot in two steps: the foot on the inside of the
+  turn stays planted while the body comes half way round and the other leg
+  sweeps round behind it to land ahead, then that foot is the pivot and the
+  first comes round. The hips ride over the pivot foot and sink into the turn.
+  The ball is pounded down and bounces free while he turns.
 - **No snapping limbs.** A hand or foot target that jumps (one animation
   source handing over to another, a step's landing spot moving) keeps its
   motion and eases the jump off over a few frames. Planted feet still never
