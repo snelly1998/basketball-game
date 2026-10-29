@@ -60,7 +60,7 @@ var ok := false
 
 
 const BAKED := "res://assets/mocap/motion_lib.bin"
-const VERSION := 11
+const VERSION := 12
 
 
 ## The shared library: read from the baked file when it matches these specs,
@@ -372,11 +372,34 @@ func _make_oneshot(nm: String, spec: Array) -> Dictionary:
 		for d in poses:
 			for j in d:
 				d[j] = Vector3(-d[j].x, d[j].y, d[j].z)
+	_in_place(poses)
 	# which hand shoots: the one higher at the top
 	var top: Dictionary = poses[int((spec[3] - spec[1]) * FPS * 0.5 + (spec[2] - spec[1]) * FPS * 0.5)]
 	return {"name": nm, "poses": poses, "len": poses.size(), "lift": lift, "src": c.name,
 		"takeoff": (spec[2] - spec[1]) * FPS, "land": (spec[3] - spec[1]) * FPS,
 		"hand": 1.0 if top["hand_r"].y >= top["hand_l"].y else -1.0}
+
+
+## A one-shot's travel over the floor is taken out, so the body plays in
+## place over the player and the game moves the player (the last steps of a
+## layup, the drift of a dunk): otherwise the drawn body ran off ahead of
+## where the game had him. The root is the pelvis over the floor, smoothed
+## over a fifth of a second so the hips still sway with the steps.
+static func _in_place(poses: Array) -> void:
+	var n := poses.size()
+	var half := int(0.1 * FPS)
+	var root: Array[Vector3] = []
+	for i in n:
+		var acc := Vector3.ZERO
+		var cnt := 0
+		for k in range(maxi(0, i - half), mini(n, i + half + 1)):
+			acc += Vector3(poses[k]["pelvis"].x, 0.0, poses[k]["pelvis"].z)
+			cnt += 1
+		root.append(acc / cnt)
+	for i in n:
+		var d: Dictionary = poses[i]
+		for j in d:
+			d[j] = (d[j] as Vector3) - root[i]
 
 
 ## A one-shot move made from video by tools/pose/to_oneshot.py.
@@ -397,6 +420,7 @@ func _load_video_move(nm: String) -> Dictionary:
 	var lift := PackedFloat32Array()
 	for v in d["lift"]:
 		lift.append(v)     # the flight arc added between take-off and landing
+	_in_place(poses)
 	return {"name": nm, "poses": poses, "len": poses.size(), "lift": lift, "src": "video:" + nm,
 		"takeoff": float(d["takeoff"]), "land": float(d["land"]), "hand": float(d["hand"])}
 

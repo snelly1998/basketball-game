@@ -1117,11 +1117,17 @@ func _shot_motion() -> Vector3:
 	var side := Vector3(-dirh.z, 0.0, dirh.x)
 	match shot_type:
 		"LAYUP", "POST LAYUP", "POST DUNK":
-			if before_jump and d > 1.4:
-				return dirh * (3.4 if shot_type == "LAYUP" else 2.5)
+			# the last steps carry on to the take-off, and the momentum goes
+			# up with him, rather than stopping dead and jumping straight up
+			if before_jump:
+				return dirh * ((3.4 if d > 1.4 else 2.2) if shot_type == "LAYUP" else (2.5 if d > 1.4 else 1.6))
 		"DUNK":
+			# full tilt to the gather, then the last two steps plant for the
+			# two-foot take-off with the run carried up into the air
+			if before_jump:
+				return dirh * (4.6 if d > 2.2 else 2.8)
 			if d > 1.0:
-				return dirh * 4.6
+				return dirh * 2.8
 		"FLOATER":
 			return dirh * 1.4
 		"HOP SHOT", "HOP LAYUP", "POST HOP":

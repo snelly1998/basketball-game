@@ -127,7 +127,9 @@ var _js_vy0 := 0.0          # take-off speed of this jump
 var _js_on := false
 var _js_name := "jumper"    # which one-shot clip: the jumper, or the layup / dunk from video
 var video_ball := Vector3.INF   # where the layup/dunk clip's hands hold the ball (rig units), or INF
-var _js_lock: Array[Vector3] = [Vector3.INF, Vector3.INF]   # planted foot (world) on the last steps
+var _js_down: Array[int] = [0, 0]   # per foot: 0 up, 1 planted at _foot_lock while the clip has it down, 2 let go early (out of reach)
+var _js_lift: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # offset from the clip's foot when it left its lock
+var _js_lift_t: Array[float] = [9.0, 9.0]
 var _dm_w := 0.0            # dribble move layer weight
 var _dm_on := false
 var _dm_kind := ""          # which dribble move
@@ -221,7 +223,7 @@ func _put_down() -> void:
 	_mo_clip_prev = [Vector3.INF, Vector3.INF]
 	_dm_on = false
 	_dm_to = [Vector3.INF, Vector3.INF]
-	_js_lock = [Vector3.INF, Vector3.INF]
+	_js_down = [0, 0]
 
 
 ## A limb target that jumps (a source handing over, a lock moving) keeps
@@ -387,10 +389,19 @@ func update_pose(dt: float) -> void:
 	var mo := _mocap(dt, v_local, speed, with_ball, st, defending, air, holder)
 	var mw := _mo_w if not mo.is_empty() else 0.0
 	var js := _jump_shot(dt, st, air)
-	if not js.is_empty() and _js_w > mw:
-		# a jumper: the real shooter's dip, lift and landing for body and legs
-		mo = js
-		mw = _js_w
+	if not js.is_empty():
+		# a jumper, layup or dunk: the real shooter's dip, lift and landing
+		# for body and legs, crossfaded with the running clips rather than
+		# switched in, so the take-off doesn't jump between the two
+		if mo.is_empty() or mw < 0.001:
+			mo = js
+		else:
+			var s := _js_w / maxf(maxf(mw, _js_w), 0.001)
+			var mixed := {}
+			for j in mo:
+				mixed[j] = (mo[j] as Vector3).lerp(js[j], s)
+			mo = mixed
+		mw = maxf(mw, _js_w)
 	_dribble_move(dt, st, air)
 	if mw > 0.001:
 		var react := Vector3(_bump.x, 0.0, _bump.z) * 0.13
@@ -538,11 +549,12 @@ func update_pose(dt: float) -> void:
 			if air:
 				f = _reach_floor(js["ankle_l" if i == 0 else "ankle_r"], s)
 				_foot_swing[i] = -2.0
-				_js_lock[i] = Vector3.INF
-			elif _js_name != "jumper":
-				# last steps into a layup or dunk: a foot the clip has down stays
-				# where it landed while the body carries on over it
-				f = _video_foot(i, s, js["ankle_l" if i == 0 else "ankle_r"], xf, to_local, hips[i], max_r)
+				_js_down[i] = 0
+			else:
+				# the dip of a jumper, the last steps into a layup or dunk: a
+				# foot the clip has down stays where it landed while the body
+				# carries on over it
+				f = _video_foot(i, s, js["ankle_l" if i == 0 else "ankle_r"], xf, to_local, hips[i], max_r, dt)
 		elif _dm_on and _dm_feet and not air:
 			mode = 1
 			f = _dm_foot(i, s, xf, to_local)
@@ -641,7 +653,7 @@ func update_pose(dt: float) -> void:
 				# eased plants where it actually is
 				_foot_lock[i] = Vector3(fw_out.x, 0.07, fw_out.z)
 			else:
-				fw_out = Vector3(_foot_lock[i].x, raw_w.y, _foot_lock[i].z) if mode != 0 else raw_w
+				fw_out = Vector3(_foot_lock[i].x, raw_w.y, _foot_lock[i].z)
 			# planted feet hold still: nothing left to ease
 			_foot_blend_t[i] = 1.0
 			_abs_off[i] = Vector3.ZERO
@@ -1050,7 +1062,7 @@ func _jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 			_js_on = true
 			_js_vy0 = 0.0
 			_js_name = want_name
-			_js_lock = [Vector3.INF, Vector3.INF]
+			_js_down = [0, 0]
 	var e: Dictionary = lib.entries[_js_name]
 	if _js_on:
 		var take: float = e["takeoff"]
@@ -1468,18 +1480,39 @@ static func _duty(v: float) -> float:
 ## has it down (unless the body has moved too far off it), following the clip
 ## while it's up.
 func _video_foot(i: int, s: float, cf: Vector3, xf: Transform3D, to_local: Transform3D,
-		hip: Vector3, max_r: float) -> Vector3:
+		hip: Vector3, max_r: float, dt: float) -> Vector3:
 	if cf.y < 0.13:
-		if _js_lock[i] == Vector3.INF:
-			_js_lock[i] = xf * Vector3(cf.x, 0.07, cf.z)
-			_on_plant(s)
-		var lk: Vector3 = to_local * _js_lock[i]
-		if Vector2(lk.x - hip.x, lk.z - hip.z).length() < max_r * 0.97:
-			_foot_swing[i] = -1.0
-			return lk
-	_js_lock[i] = Vector3.INF
+		if _js_down[i] == 0:
+			if not (_foot_swing[i] == -1.0 and _feet_ready):
+				# a foot in the air comes down where the clip has it
+				_foot_lock[i] = xf * Vector3(cf.x, 0.07, cf.z)
+				_on_plant(s)
+			# already planted when the clip takes over: it stays put
+			_js_down[i] = 1
+		if _js_down[i] == 1:
+			var lk: Vector3 = to_local * _foot_lock[i]
+			if Vector2(lk.x - hip.x, lk.z - hip.z).length() < max_r * 0.97:
+				_foot_swing[i] = -1.0
+				_js_lift_t[i] = 9.0
+				return Vector3(lk.x, cf.y, lk.z)
+			# the body has run past it: it comes off the floor early, and
+			# only plants again once the clip has lifted it
+			_js_down[i] = 2
+			_js_lift[i] = Vector3(lk.x - cf.x, 0.0, lk.z - cf.z)
+			_js_lift_t[i] = 0.0
+	elif _js_down[i] == 1:
+		# off the lock: carry the offset from the clip and bleed it off, so
+		# the foot leaves from where it stood instead of jumping to the clip
+		var lk: Vector3 = to_local * _foot_lock[i]
+		_js_lift[i] = Vector3(lk.x - cf.x, 0.0, lk.z - cf.z)
+		_js_lift_t[i] = 0.0
+		_js_down[i] = 0
+	else:
+		_js_down[i] = 0
+	_js_lift_t[i] += dt
+	var k := clampf(_js_lift_t[i] / 0.18, 0.0, 1.0)
 	_foot_swing[i] = 0.5
-	return cf
+	return cf + _js_lift[i] * (1.0 - k * k * (3.0 - 2.0 * k))
 
 
 func _on_plant(side: float) -> void:
