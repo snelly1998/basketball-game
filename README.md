@@ -284,6 +284,17 @@ hand-built, because a 2K-style player has to go exactly where the stick says.
   whatever the match changed at the end of it (a shot, a pass, a deflection).
   The engine's step-by-step gravity is corrected at both ends so the shot
   model's arcs land where it aims.
+- **The dribble** is real too (`scripts/player/dribble.gd`). The hand holds
+  the ball only while it's in the palm. At the push it lets go with the
+  speed that brings it to the floor in time with the rhythm and on up to
+  where the hand will be, with roll spin so the bounce keeps its line; the
+  engine flies and bounces it, and the hand takes it back where it really is
+  (within 0.75 m of the pocket), bringing it in from there. Further away it's
+  a lost handle. A crossover, between the legs or behind the back aims across
+  to the other hand; a spin pounds it down for one free bounce. While the
+  ball is away the body can't change its velocity by more than 1.3 m/s (you
+  can't cut away from your own dribble), and a shot or pass called mid-bounce
+  picks it up from wherever it is.
 - **Ragdolls** (`scripts/physics/ragdoll.gd`, `ragdolls.gd`): a player
   knocked off his feet (a hard shooting foul, a charge, a hit in the air)
   goes limp as ten bodies (torso, head, upper and lower arms and legs) on
