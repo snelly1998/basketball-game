@@ -331,7 +331,10 @@ class Player:
 	## The query from the game: where the player will be and face (in his
 	## frame now, rig units) at the database's trajectory times, plus the
 	## current frame's own feet and hips.
-	func step(dt: float, traj_pos: Array, traj_dir: Array, speed: float, hand: float, mask: int) -> Dictionary:
+	## With sync_phase (0..1) the take is played faster or slower to keep its
+	## steps on that gait phase, for when someone else's legs set the beat.
+	func step(dt: float, traj_pos: Array, traj_dir: Array, speed: float, hand: float, mask: int,
+			sync_phase := -1.0) -> Dictionary:
 		var raw := PackedFloat32Array()
 		raw.resize(DIMS)
 		for k in 3:
@@ -379,6 +382,8 @@ class Player:
 		var rate := 1.0
 		if cs > 0.5 and speed > 0.5:
 			rate = clampf(speed / cs, 0.8, 1.3)
+		if sync_phase >= 0.0:
+			rate = clampf(rate * (1.0 + 2.5 * wrapf(sync_phase - gait_phase(), -0.5, 0.5)), 0.6, 1.5)
 		f = minf(f + dt * db.fps * rate, db.clip_end[int(f)] - 1.001)
 		# the pose, with the transition offsets decaying away
 		var y := 2.0 * 0.6931 / HALFLIFE

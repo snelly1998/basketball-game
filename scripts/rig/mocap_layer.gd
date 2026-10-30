@@ -8,6 +8,8 @@ const MotionMatcher = preload("res://scripts/mocap/motion_matcher.gd")
 const RigMath = preload("res://scripts/rig/rig_math.gd")
 
 const LEG_JOINTS := ["knee_l", "ankle_l", "toe_l", "knee_r", "ankle_r", "toe_r"]
+const ARM_JOINTS := ["chest", "neck", "head", "shoulder_l", "elbow_l", "hand_l",
+	"shoulder_r", "elbow_r", "hand_r"]
 const UPPER_JOINTS := ["pelvis", "chest", "neck", "head", "shoulder_l", "elbow_l", "hand_l",
 	"shoulder_r", "elbow_r", "hand_r", "hip_l", "hip_r"]
 const TRAJ_LAMBDA := 4.0      # 1/s: how fast the body's speed closes on the stick's, for the predicted path
@@ -45,18 +47,13 @@ func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, 
 	# guarding the ball: a real defender's stance and slides
 	var def_mode: bool = defending and Vector2(p.pos.x - holder.pos.x, p.pos.z - holder.pos.z).length() < 4.5 \
 		and not lib.sets["def"].is_empty()
-	# a dribbler nearly still keeps the standing dribble loop (SkillMimic's
-	# low, wide stance); the capture's own standing dribblers are upright
-	rig._mm_ball = with_ball and not def_mode and speed > (0.6 if rig._mm_ball else 1.0)
-	if StickFigure.use_mm and (rig._mm_ball or not with_ball):
-		var mask := MotionMatcher.TAG_FREE
-		var hand := 0.0
-		if def_mode:
-			mask = MotionMatcher.TAG_DEF
-		elif with_ball:
-			mask = MotionMatcher.TAG_BALL
-			hand = p.dribble_hand()
-		var mm := _matched(dt, want, speed, not was_mm, mask, hand, with_ball)
+	# the dribbler's legs stay on the loop blends (SkillMimic's low, wide
+	# stance): the capture's dribblers are upright. Moving, his upper body
+	# comes from motion matching (see _upper_from_mm)
+	rig._mm_ball = StickFigure.use_mm and with_ball and not def_mode
+	if StickFigure.use_mm and not with_ball:
+		var mask := MotionMatcher.TAG_DEF if def_mode else MotionMatcher.TAG_FREE
+		var mm := _matched(dt, want, speed, not was_mm, mask)
 		if not mm.is_empty():
 			return _handover(mm, true, dt)
 	if not with_ball and not def_mode:
@@ -183,24 +180,41 @@ func mocap(dt: float, v_local: Vector3, speed: float, with_ball: bool, st: int, 
 			if lib.entries[n]["stand"]:
 				rig._ds_w += rig._mo_wts[n] / tot
 		rig._ds_w *= rig._mo_w
+	if rig._mm_ball:
+		_upper_from_mm(dt, speed, out, p.dribble_hand())
+	else:
+		rig._mm_up_w = 0.0
 	return _handover(out, false, dt)
 
 
-## The pose from motion matching (scripts/mocap/motion_matcher.gd), from the
-## takes this player may use (off the ball, with it, guarding it). The query
-## is the path the game is taking him on: his speed closing on the stick's,
-## his facing turning toward where update_facing wants it; with the ball, the
-## hand he dribbles with too.
-func _matched(dt: float, want: float, speed: float, fresh: bool, mask: int, hand: float,
-		with_ball: bool) -> Dictionary:
+## A moving dribbler: chest, head and arms from the basketball takes in the
+## motion matching database, on top of the loop blends' hips and legs. The
+## take is kept in step with the legs, so the free arm swings against them.
+func _upper_from_mm(dt: float, speed: float, out: Dictionary, hand: float) -> void:
+	rig._mm_up_w = RigMath.approach(rig._mm_up_w, smoothstep(0.5, 1.2, speed), 4.0, dt)
+	if rig._mm_up_w < 0.01:
+		rig._mm_up_w = 0.0
+		if rig._mm != null:
+			rig._mm.f = -1.0
+		return
 	var db = MotionMatcher.get_db()
 	if not db.ok:
-		return {}
+		return
+	var mm: Dictionary = _query(dt, speed, MotionMatcher.TAG_BALL, hand, fposmod(rig._gphase, 1.0))
+	var piv: Vector3 = out["pelvis"]
+	var mp: Vector3 = mm["pelvis"]
+	for j in ARM_JOINTS:
+		out[j] = out[j].lerp(piv + (mm[j] - mp), rig._mm_up_w)
+
+
+## Runs this player's motion matching on the path the game is taking him:
+## his speed closing on the stick's, his facing turning toward where
+## update_facing wants it.
+func _query(dt: float, speed: float, mask: int, hand: float, sync_phase := -1.0) -> Dictionary:
+	var db = MotionMatcher.get_db()
 	var p = rig.player
 	if rig._mm == null:
 		rig._mm = MotionMatcher.Player.new(db, fposmod(p.get_instance_id() * 0.0137, MotionMatcher.SEARCH_EVERY))
-	if fresh:
-		rig._mm.f = -1.0
 	var inv: Basis = p.global_transform.basis.scaled(Vector3.ONE * p.size).inverse()
 	var v := Vector3(p.vel.x, 0.0, p.vel.z)
 	var vd := Vector3(p.want_vel.x, 0.0, p.want_vel.z)
@@ -212,13 +226,24 @@ func _matched(dt: float, want: float, speed: float, fresh: bool, mask: int, hand
 		pos.append(inv * (vd * t + (v - vd) * (1.0 - e) / TRAJ_LAMBDA))
 		var a: float = p.facing + turn * (1.0 - exp(-FACE_RATE * t))
 		dirs.append((inv * Vector3(sin(a), 0.0, cos(a))).normalized())
-	var out: Dictionary = rig._mm.step(dt, pos, dirs, speed, hand, mask)
+	return rig._mm.step(dt, pos, dirs, speed, hand, mask, sync_phase)
+
+
+## The pose from motion matching (scripts/mocap/motion_matcher.gd), from the
+## takes this player may use (off the ball, with it, guarding it). The query
+## is the path the game is taking him on: his speed closing on the stick's,
+## his facing turning toward where update_facing wants it; with the ball, the
+## hand he dribbles with too.
+func _matched(dt: float, want: float, speed: float, fresh: bool, mask: int) -> Dictionary:
+	var db = MotionMatcher.get_db()
+	if not db.ok:
+		return {}
+	if fresh and rig._mm != null:
+		rig._mm.f = -1.0
+	var out: Dictionary = _query(dt, speed, mask, 0.0)
 	# a defender sits lower and leans in (half as much on the guarding
-	# takes, which are already low), and so does a dribbler playing a take without the ball
-	# in it: sink everything above the knees and let the legs bend
+	# takes, which are already low): sink everything above the knees and let the legs bend
 	var sink_to := 0.12 * rig._w_def * (0.5 if mask == MotionMatcher.TAG_DEF else 1.0)
-	if with_ball:
-		sink_to = maxf(sink_to, 0.08 * (1.0 - absf(rig._mm.frame_hand())))
 	rig._mm_sink = RigMath.approach(rig._mm_sink, sink_to, 6.0, dt)
 	if rig._mm_sink > 0.002:
 		var lean := rig._mm_sink * 0.5
@@ -230,8 +255,6 @@ func _matched(dt: float, want: float, speed: float, fresh: bool, mask: int, hand
 	rig._gphase = fposmod(rig._gphase + wrapf(gp - fposmod(rig._gphase, 1.0), -0.5, 0.5), 64.0)
 	rig._gait = rig._gphase * TAU
 	rig.gait_hz = maxf(rig._mm.gait_hz(), 0.6)
-	if with_ball:
-		rig._ds_w = (1.0 - smoothstep(0.3, 1.0, speed)) * rig._mo_w
 	rig._mo_w = RigMath.approach(rig._mo_w, want, 6.0, dt)
 	rig._mo_contact = [1.0 if rig._mm.contact(0) else 0.0, 1.0 if rig._mm.contact(1) else 0.0]
 	rig._mo_gait_w = 1.0
