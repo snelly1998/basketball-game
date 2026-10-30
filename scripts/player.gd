@@ -178,6 +178,7 @@ var steal_cd := 0.0
 var custom_moves := {}
 var custom_shot := {}
 var _custom_params := {}    # shot type -> SHOTS entry with the created jumper's timing
+var jumper_target := Vector3.INF   # a created jumper: where the hands take the ball (the ball rides the palm)
 ## Body types you pick from before the game. size scales the whole body
 ## (height, legs, reach), arm on top of that, speed and burst the legs.
 const BODIES := {

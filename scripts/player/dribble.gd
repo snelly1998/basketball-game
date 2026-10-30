@@ -153,7 +153,10 @@ func update_ball_local(dt: float) -> void:
 		var target_pt := a.lerp(p.shooting.set_point(), clampf(k * 2.0 - 1.0, 0.0, 1.0))
 		var cj := p.custom_jumper()
 		if not cj.is_empty():
-			target_pt = _custom_jumper_ball(cj)
+			# the hands follow the created path and the ball stays on the
+			# shooting palm (the rig puts it there), so it never floats ahead
+			p.jumper_target = _custom_jumper_ball(cj)
+			target_pt = p.ball_local if p.rig != null and p.rig._feet_ready else p.jumper_target
 		if p.rig != null and p.rig.video_ball.is_finite():
 			target_pt = target_pt.lerp(p.rig.video_ball, p.rig._js_w)    # the real player's hands
 		if p.shot_type in Player.DUNKS and p.jump_y > 0.05:

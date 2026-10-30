@@ -9,6 +9,7 @@ const RigMath = preload("res://scripts/rig/rig_math.gd")
 
 const BALL_R := 0.12
 const ARM_REACH := StickFigure.UPPER_ARM + StickFigure.FOREARM
+const PALM_HOLD := Vector3(0.02, -0.11, -0.07)    # the shooting hand under the ball on a jumper
 
 var rig: StickFigure
 
@@ -29,6 +30,10 @@ func place(fr: RigFrame, dt: float) -> void:
 			p.ball_local = nb
 			g.ball.position = p.held_ball_world()
 	var ball_l: Vector3 = p.ball_local
+	# a created jumper: the shooting hand goes where its path is, the ball
+	# sits on that palm and the guide hand stays on the ball
+	var on_palm: bool = fr.with_ball and fr.st == StickFigure.S_SHOOTING and not p.shot_released \
+		and not p.custom_jumper().is_empty() and p.jumper_target.is_finite()
 	var dhand: float = p.dribble_hand()
 	fr.elbows = [Vector3.ZERO, Vector3.ZERO]
 	fr.hands = [Vector3.ZERO, Vector3.ZERO]
@@ -90,7 +95,10 @@ func place(fr: RigFrame, dt: float) -> void:
 						rig._contact_last[i] = ball_l + Vector3(0.0, -0.12, -0.04)
 				else:
 					want = 1.0
-					rig._contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
+					if s > 0.0:
+						rig._contact_last[i] = (p.jumper_target if on_palm else ball_l) + PALM_HOLD
+					else:
+						rig._contact_last[i] = ball_l + Vector3(-0.12, -0.01, -0.01)
 			elif fr.st == StickFigure.S_NORMAL and is_equal_approx(dhand, s) and not p.spin_loose:
 				want = 1.0
 				# the ball away on its bounce, the palm waits where it will take it
@@ -156,6 +164,11 @@ func place(fr: RigFrame, dt: float) -> void:
 		var arm := RigMath.ik(fr.sh[i], hand, StickFigure.UPPER_ARM * rig.arm_k, StickFigure.FOREARM * rig.arm_k, rig._arm_pole[i], rig._arm_bend[i])
 		fr.elbows[i] = arm[0]
 		fr.hands[i] = arm[1]
+		if on_palm and i == 1:
+			# where the shooting hand really got to (the reach, the snap
+			# absorber) is where the ball is
+			p.ball_local = p.jumper_target.lerp(arm[1] - PALM_HOLD, rig._contact_w[1])
+			g.ball.position = p.held_ball_world()
 		rig._arm_bend[i] = arm[0] - (fr.sh[i] + arm[1]) * 0.5
 		rig.hand_prev[i] = rig.hand_world[i] if rig._feet_ready else fr.xf * fr.hands[i]
 		rig.hand_world[i] = fr.xf * fr.hands[i]
