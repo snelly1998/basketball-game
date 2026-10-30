@@ -206,6 +206,8 @@ func place(fr: RigFrame, dt: float) -> void:
 			rig._abs_last[i] = fw_out
 			rig._abs_vel[i] = Vector3.ZERO
 		rig._foot_was_planted[i] = planted
+		# whatever placed it, the ankle never goes into the floor
+		fw_out.y = maxf(fw_out.y, StickFigure.LIMB_R * p.size)
 		f = fr.to_local * fw_out
 		rig._foot_last_local[i] = f
 		# knees bend forward of the hips, and turn over a few frames when the

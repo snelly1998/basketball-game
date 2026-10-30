@@ -262,7 +262,24 @@ func update_pose(dt: float) -> void:
 	hang_fall.fall(fr, dt)
 	ragdoll_layer.apply(fr, dt)
 	_smooth_snaps(fr, dt)
+	_feet_over_floor(fr)
 	_place_meshes(fr, dt)
+
+
+## Last word on the legs: an ankle the layers above left in the floor (the
+## snap guard easing a step down, a fall's feet) is lifted onto it, the knee
+## bending the way it was.
+func _feet_over_floor(fr: RigFrame) -> void:
+	var lo: float = LIMB_R * player.size
+	for i in 2:
+		var aw := fr.xf * fr.ankles[i]
+		if aw.y >= lo:
+			continue
+		var t := fr.to_local * Vector3(aw.x, lo, aw.z)
+		var leg := RigMath.ik(fr.hips[i], t, THIGH, SHIN, fr.knees[i] - (fr.hips[i] + fr.ankles[i]) * 0.5)
+		fr.knees[i] = leg[0]
+		fr.ankles[i] = leg[1]
+		ankle_world[i] = fr.xf * fr.ankles[i]
 
 
 ## Every joint through the snap guard, in the world (so the body's own
@@ -500,6 +517,8 @@ func _place_meshes(fr: RigFrame, dt: float) -> void:
 	if _mo_feet and not fr.mo.is_empty():
 		toe_l = toe_l.lerp(fr.mo["toe_l"] - fr.mo["ankle_l"], fr.mw)
 		toe_r = toe_r.lerp(fr.mo["toe_r"] - fr.mo["ankle_r"], fr.mw)
+	toe_l = _toe_over_floor(fr, fr.ankles[0], toe_l)
+	toe_r = _toe_over_floor(fr, fr.ankles[1], toe_r)
 	_seg("foot_l", fr.ankles[0], fr.ankles[0] + toe_l, LIMB_R * 0.9)
 	_seg("foot_r", fr.ankles[1], fr.ankles[1] + toe_r, LIMB_R * 0.9)
 	var lw: Array[Vector3] = [fr.xf * fr.hips[0], fr.xf * fr.knees[0], fr.xf * fr.ankles[0], fr.xf * (fr.ankles[0] + toe_l),
@@ -522,6 +541,25 @@ func _place_meshes(fr: RigFrame, dt: float) -> void:
 	_knob("pelvis", fr.pelvis, SPINE_R)
 	_knob("chest", fr.chest, SPINE_R)
 	_head.transform = Transform3D(Basis.from_scale(Vector3.ONE * HEAD_R), fr.head)
+
+
+## The foot from the ankle, tipped up about the ankle as far as it takes to
+## keep the toe on top of the floor (a clip's toes, or a heel lifted
+## low over it, would go through).
+func _toe_over_floor(fr: RigFrame, ankle: Vector3, toe: Vector3) -> Vector3:
+	var r: float = LIMB_R * 0.9 * player.size
+	var aw := fr.xf * ankle
+	var tw := fr.xf * (ankle + toe)
+	if tw.y >= r:
+		return toe
+	var d := tw - aw
+	var l := d.length()
+	var flat := Vector3(d.x, 0.0, d.z)
+	if l < 0.001 or flat.length() < 0.001:
+		return toe
+	var dy := clampf(r - aw.y, -l, l)
+	tw = aw + flat.normalized() * sqrt(l * l - dy * dy) + Vector3(0.0, dy, 0.0)
+	return fr.to_local * tw - ankle
 
 
 const JUMP_DIP := 0.18
