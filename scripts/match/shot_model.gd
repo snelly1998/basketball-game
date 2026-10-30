@@ -189,3 +189,10 @@ func release_shot(p, fill: float) -> void:
 		_:
 			apex += 1.0 + dist * 0.1
 	g.ball.vel = Geom.launch_velocity(start, target, apex)
+	# backspin off the fingertips (about 2.5 turns a second on a jumper), which
+	# the physics engine turns into a soft touch on the rim and the glass
+	var spin_rate: float = {"DUNK": 0.0, "POST DUNK": 0.0, "ALLEY-OOP": 0.0, "LAYUP": 8.0, "HOP LAYUP": 8.0,
+		"POST LAYUP": 8.0, "DROP STEP": 6.0, "STEP THROUGH": 8.0, "HOOK": 10.0, "POST HOOK": 10.0}.get(kind, 16.0)
+	var flat_v := Vector3(g.ball.vel.x, 0.0, g.ball.vel.z)
+	if flat_v.length() > 0.1:
+		g.ball.spin = flat_v.normalized().cross(Vector3.UP) * spin_rate

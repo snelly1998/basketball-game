@@ -40,6 +40,8 @@ const Coaching = preload("res://scripts/match/coaching.gd")
 const Scenarios = preload("res://scripts/match/scenarios.gd")
 const Geom = preload("res://scripts/util/geom.gd")
 const AnimStore = preload("res://scripts/creator/anim_store.gd")
+const PhysWorld = preload("res://scripts/physics/phys_world.gd")
+const Ragdolls = preload("res://scripts/physics/ragdolls.gd")
 
 const QUARTER_LEN := 180.0
 const SHOT_CLOCK := 24.0
@@ -110,6 +112,8 @@ var passing: Passing
 var defense: Defense
 var coach: Coaching
 var scenarios: Scenarios
+var ragdolls: Ragdolls
+var phys_world: PhysWorld            # the solid court for the physics engine
 
 
 func _init() -> void:
@@ -123,6 +127,7 @@ func _init() -> void:
 	defense = Defense.new(self)
 	coach = Coaching.new(self)
 	scenarios = Scenarios.new(self)
+	ragdolls = Ragdolls.new(self)
 
 
 ## body_types: [home, away], each five body type names (empty = all Malcolms).
@@ -131,7 +136,10 @@ func setup(cam: Camera3D, p_autoplay := false, body_types := [[], []]) -> void:
 	autoplay = p_autoplay
 	court = Court.new()
 	add_child(court)
+	phys_world = PhysWorld.new()
+	add_child(phys_world)
 	ball = Ball.new()
+	ball.world = phys_world
 	add_child(ball)
 	court.ball = ball
 	sfx = Sfx.new()
@@ -206,6 +214,7 @@ func tick(dt: float) -> void:
 	if phase == "final":
 		return
 	sim_time += dt
+	ball.pull(dt)             # where the physics engine's last step left the ball
 	banner_t = maxf(0.0, banner_t - dt)
 	grace = maxf(0.0, grace - dt)
 	if not last_shot.is_empty():
@@ -240,13 +249,14 @@ func tick(dt: float) -> void:
 	bodies.separate()
 
 	if ball.holder != null:
-		var was: Vector3 = ball.position
-		ball.position = ball.holder.held_ball_world()
-		ball.vel = (ball.position - was) / dt if (ball.position - was).length() < 0.5 else ball.holder.vel
+		if not ball.dribble_free:
+			var was: Vector3 = ball.position
+			ball.position = ball.holder.held_ball_world()
+			ball.vel = (ball.position - was) / dt if (ball.position - was).length() < 0.5 else ball.holder.vel
 		if phase_is_live():
 			defense.hand_contacts()
 	else:
-		ball.step(dt)
+		# free, the ball flies in the physics engine between ticks (ball.pull / push)
 		if phase_is_live() and ball.in_shot and not ball.rim_touched:
 			defense.block_contacts()
 		if phase_is_live():
@@ -266,6 +276,8 @@ func tick(dt: float) -> void:
 		user_player = ball.holder
 	if user_player != null and user_player.state == Player.State.SHOOTING and not user_player.shot_released and ball.holder == user_player:
 		live_contest = shot_model.contest_at(user_player, user_player.held_ball_world())[0]
+	ragdolls.step(dt)
+	ball.push(dt)             # what the match did to the ball, for the engine's next step
 
 
 # ---------------------------------------------------------------- queries

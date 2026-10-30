@@ -110,25 +110,28 @@ func _initialize() -> void:
 
 var _eq := {}
 var game
-var _done := false
+var _f := 0
+var shots := 0
+var moves := 0
 
 
-func _process(_d: float) -> bool:
-	if _done:
+func _physics_process(_d: float) -> bool:
+	if _f == 0:
+		game.apply_custom(0, _eq)
+	if _f >= 60 * 120:
+		print("120 s match with created moves equipped: %d home jumpers, %d dribble move frames starting, score %s" % [shots, moves, str(game.score)])
+		if shots + moves == 0:
+			fails += 1
+			print("FAIL nothing was played in the match")
+		print("FAILURES: %d" % fails)
+		quit(1 if fails > 0 else 0)
 		return true
-	_done = true
-	game.apply_custom(0, _eq)
-	var shots := 0
-	var moves := 0
-	for f in 60 * 120:
-		game.tick(1.0 / 60.0)
-		for p in game.players:
-			p.rig.update_pose(1.0 / 60.0)
-			if p.team == 0 and p.state == 1 and p.state_t < 0.017 and p.shot_type in Store.JUMP_SHOTS:
-				shots += 1
-			if p.team == 0 and p.rig._dm_on and p.rig._dm_w < 0.2:
-				moves += 1
-	print("120 s match with created moves equipped: %d home jumpers, %d dribble move frames starting, score %s" % [shots, moves, str(game.score)])
-	print("FAILURES: %d" % fails)
-	quit(1 if fails > 0 else 0)
-	return true
+	_f += 1
+	game.tick(1.0 / 60.0)
+	for p in game.players:
+		p.rig.update_pose(1.0 / 60.0)
+		if p.team == 0 and p.state == 1 and p.state_t < 0.017 and p.shot_type in Store.JUMP_SHOTS:
+			shots += 1
+		if p.team == 0 and p.rig._dm_on and p.rig._dm_w < 0.2:
+			moves += 1
+	return false
