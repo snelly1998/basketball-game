@@ -342,6 +342,42 @@ The motion is tuned to measurements of real players rather than to feel alone.
 godot --headless --path . -s tests/feel_test.gd
 ```
 
+## Create a move / create a jumpshot
+
+On the team picker press **C** (or **Y** on a pad) to open the creator.
+
+- **Create a move** starts from the game's own crossover, between the legs,
+  behind the back or hesitation. You key the hips (across, sink, forward), the
+  forward and side lean at up to six keyframes, and the one step the move
+  takes (when the foot lifts and lands, and where). A hesitation also sets its
+  length; the hand switches run at the dribble's own speed.
+- **Create a jumpshot** sets the shooting arm (how far the shoulder raises it,
+  the elbow bend and flare) at four frames: the dip, the set point, the
+  release and the follow-through. Then the gather time, the jump height, the
+  release point (100% is the top of the jump), the knee dip, how far apart the
+  feet are and the off leg's kick.
+
+The stick figure plays it from behind, the side and above as you edit, with
+the feet's support and the balance point drawn from above. Every change is
+checked for realism (`scripts/creator/realism.gd`), and anything a real body
+can't do is listed with the reason and can't be saved: knees past 120 degrees,
+hips thrown faster than 2.2 m/s, a spine folded or bent sideways too far, the
+weight outside the feet, legs that scissor or a lunge further than they reach,
+a step faster than a foot moves, between the legs without the feet split far
+enough for the ball, a move that doesn't end in a dribble stance, an elbow
+bent backwards or past 150 degrees, a chicken wing, a set point below the
+shoulder or behind the head, a release that doesn't extend the elbow or comes
+on the way down, a dunk-height jump, or a dip too deep for the gather.
+
+Saving equips it for your team (one move per base move, one jumpshot); the
+list on the first screen equips (E) and deletes (X) saved ones. They're kept in
+`user://custom_anims.json`. A created jumpshot changes the shot a little in
+both directions: a higher release point is harder to contest (up to 15%), and
+a quicker shot has a smaller green window (up to 12%), a slower one a bigger
+one. To watch them with the CPU playing, run with `-- --autoplay --custom`.
+
+![Create a move](docs/screenshots/create-a-move.png)
+
 ## How shooting works
 
 Hold shoot and the player gathers, rises and the meter fills. Release with the
@@ -403,6 +439,8 @@ match, ready to send to network peers later.
 | `scripts/human_input.gd` | Keyboard and gamepad mapping |
 | `scripts/player_input.gd` | The input struct shared by humans, CPU and (later) network peers |
 | `scripts/hud.gd` | Scoreboard, shot meter, contest readout, banners |
+| `scripts/team_menu.gd` | Picking your five before tip-off |
+| `scripts/creator/` | Create a move / create a jumpshot: the editor (`creator_menu.gd`), the realism checks and preview poses (`realism.gd`), saving and equipping (`anim_store.gd`) |
 
 Tuning lives at the top of each file: top speeds in `player.gd`, momentum in
 `player/locomotion.gd`, the green window and make chances in
@@ -417,6 +455,10 @@ same lines mean the same game, frame for frame.
 ```
 godot --headless --path . -s tests/regress_trace.gd -- --seed=1 --frames=3600 [--scenario=foul_layup]
 ```
+
+`tests/creator_test.gd` checks that every creator template passes the
+realism checks, that each kind of unrealistic edit is caught, and plays two
+minutes with created moves and a jumpshot equipped.
 
 ## Online play
 
