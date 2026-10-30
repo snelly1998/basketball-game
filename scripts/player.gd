@@ -156,6 +156,14 @@ var _catch_local := Vector3.ZERO
 var _catch_t := 1.0
 var dribble_floor_u := 0.42   # phase of the bounce when the ball hits the floor
 var dribble_palm_dy := 0.0   # how far above the ball the dribbling palm waits while the ball is free
+var dribble_free := false    # the dribble is out of the hand, bouncing in the physics engine
+var dribble_palm_at := Vector3.ZERO   # while it's away: where the palm waits for it (body units, as the ball centre it would hold)
+var _free_kind := ""         # "dribble" or "spin": what decides when the hand takes it back
+var _catch_off := Vector3.ZERO   # caught away from the pocket: the hand brings it in (body units)
+var _free_vel := Vector3.ZERO    # body velocity when the ball left the hand
+var _free_t := 0.0               # seconds the ball has been out of the hand
+var want_vel := Vector3.ZERO     # where the stick is taking the body this tick
+const FREE_DV := 1.3             # the most the body's velocity changes while the dribble is away
 var _settle_from := Vector2.ZERO   # where a move left the ball (lateral, forward), easing back to the pocket
 var _settle_t := 1.0
 var _db_key := Vector4.INF
@@ -181,7 +189,10 @@ var catch_target := Vector3.INF   # where the hands are going to take the ball (
 var stumble_t := 0.0
 var fall_t := 0.0            # knocked to the floor: sitting there, then getting up
 var fall_dir := Vector3.ZERO # which way the hit sent him
-var _fall_on_land := 0.0     # a hard hit in the air: how long he goes down for when he lands
+var fall_on_land := 0.0      # a hard hit in the air: how long he goes down for when he lands
+var ragdoll = null           # the physics engine's ragdoll while knocked down (scripts/physics/)
+var ragdoll_req := false     # knocked off his feet: go limp as soon as the shot is away
+var ragdoll_push := Vector3.ZERO
 var _steal_done := false
 var steal_aim := Vector3.ZERO     # where this swipe goes for the ball (world)
 var steal_hand := 1.0             # swiping hand: +1 right, -1 left
@@ -320,11 +331,15 @@ func knock(dir: Vector3, strength: float) -> void:
 	bump(d, strength)
 	bump_t = 0.45
 	if not on_ground() and strength > 0.45:
-		_fall_on_land = 0.9 + strength * 0.6
+		fall_on_land = 0.9 + strength * 0.6
 		fall_dir = d
+		ragdoll_req = true
+		ragdoll_push = d * strength * 2.2
 	elif strength > 0.75:
 		fall_t = 0.8 + strength * 0.5
 		fall_dir = d
+		ragdoll_req = true
+		ragdoll_push = d * strength * 2.2
 
 
 func bump(dir: Vector3, strength: float) -> void:
@@ -505,6 +520,7 @@ func sim(dt: float, inp) -> void:
 		free_run = false
 	if land_t > 0.0:
 		target *= 0.35
+	want_vel = target
 	if not on_ground():
 		vel = vel.move_toward(target, 1.5 * dt)
 	elif free_run:
@@ -512,6 +528,10 @@ func sim(dt: float, inp) -> void:
 	else:
 		plant_t = 0.0
 		vel = vel.move_toward(target, accel * dt)
+	if dribble_free and has_ball():
+		# the ball is on its way to the floor and back: the body can't cut or
+		# stop away from it until it's back in the hand
+		vel = _free_vel + (vel - _free_vel).limit_length(FREE_DV)
 	pos += vel * dt
 	pos.x = clampf(pos.x, -Court.HALF_L - 0.8, Court.HALF_L + 0.8)
 	pos.z = clampf(pos.z, -Court.HALF_W - 0.8, Court.HALF_W + 0.8)
@@ -529,9 +549,9 @@ func sim(dt: float, inp) -> void:
 		if jump_y <= 0.0:
 			jump_y = 0.0
 			vy = 0.0
-			if _fall_on_land > 0.0:
-				fall_t = _fall_on_land       # knocked out of the air: down he goes
-				_fall_on_land = 0.0
+			if fall_on_land > 0.0:
+				fall_t = fall_on_land       # knocked out of the air: down he goes
+				fall_on_land = 0.0
 			# a big jump takes a beat to recover from
 			if _air_peak > 0.25:
 				land_t = 0.08 + 0.14 * minf(_air_peak, 1.0)

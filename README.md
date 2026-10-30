@@ -10,7 +10,8 @@ are no art assets to import.
 
 ## Run it
 
-1. Install **Godot 4.3 or newer**, the standard build (the .NET build isn't needed).
+1. Install **Godot 4.4 or newer**, the standard build (the .NET build isn't needed).
+   The ball and the knockdowns run in Jolt, the physics engine built into 4.4+.
 2. Open Godot, click **Import**, and pick `project.godot` in this folder.
 3. Press **F5** (or the Play button).
 
@@ -262,6 +263,56 @@ slides come from the CMU Graphics Lab Motion Capture Database (see
 - `godot --path . res://mocap_demo.tscn -- --clips=06_02,102_28` plays raw
   clips side by side on the court.
 
+### Physics engine (Jolt)
+
+The free ball and knocked-down bodies run in Jolt, Godot's built-in physics
+engine (`project.godot` picks it). Everything a player does on purpose stays
+hand-built, because a 2K-style player has to go exactly where the stick says.
+
+- **The ball** is a rigid body (`scripts/physics/ball_body.gd`): 0.62 kg, a
+  hollow-shell spin inertia, no air drag. The rim is a ring of 32 thin
+  capsules with the bracket to the glass, the glass is a solid slab, and the
+  stanchion and its arm are solid too (`scripts/physics/phys_world.gd`).
+  Bounce: floor 0.74, rim and glass 0.55. Continuous collision keeps a fast
+  shot from tunnelling through the thin rim.
+- **Spin**: a jumper leaves the hand with about 2.5 turns a second of
+  backspin (layups and hooks less, dunks none), so it checks up off the
+  glass and gets a softer roll on the rim.
+- The match still reads and writes `ball.position` and `ball.vel`:
+  `ball.pull()` reads the body at the start of a tick (turning the engine's
+  contacts into the rim, glass and floor events) and `ball.push()` hands back
+  whatever the match changed at the end of it (a shot, a pass, a deflection).
+  The engine's step-by-step gravity is corrected at both ends so the shot
+  model's arcs land where it aims.
+- **The dribble** is real too (`scripts/player/dribble.gd`). The hand holds
+  the ball only while it's in the palm. At the push it lets go with the
+  speed that brings it to the floor in time with the rhythm and on up to
+  where the hand will be. The floor grips it at the bounce (it keeps 60% of
+  its speed along the floor), so on the run it's pushed out ahead, bounces in
+  front and comes back as the body catches up; while it's away the palm
+  waits where it will take it back. The
+  engine flies and bounces it, and the hand takes it back where it really is
+  (within 0.75 m of the pocket), bringing it in from there. Further away it's
+  a lost handle. A crossover, between the legs or behind the back aims across
+  to the other hand; a spin pounds it down for one free bounce. While the
+  ball is away the body can't change its velocity by more than 1.3 m/s (you
+  can't cut away from your own dribble), and a shot or pass called mid-bounce
+  picks it up from wherever it is.
+- **Ragdolls** (`scripts/physics/ragdoll.gd`, `ragdolls.gd`): a player
+  knocked off his feet (a hard shooting foul, a charge, a hit in the air)
+  goes limp as ten bodies (torso, head, upper and lower arms and legs) on
+  joints with limits: cone joints at the neck, shoulders and hips, hinges at
+  the elbows and knees. A shooter hit before the release gets the shot away
+  first. The match follows his body where it lands, and when it settles the
+  pose blends back into the get-up (`scripts/rig/ragdoll_layer.gd`). The ball
+  bounces off a body lying on the floor.
+- The match ticks in `_physics_process`, once per engine step at 60 Hz.
+  Slow motion and `--skip` change how many steps run per real second, never
+  the step, so seeded games and replays are still the same play (Jolt is
+  deterministic on one machine). `tests/physics_compare.gd` plays a seeded
+  match and counts makes, rim-ins, rim-outs, rim and glass hits, stuck balls
+  and ragdolls.
+
 ### Contact physics
 
 Steals, deflections and blocks are decided by real contact, not dice:
@@ -397,7 +448,8 @@ match, ready to send to network peers later.
 | `scripts/ai.gd` | The CPU brain: what each player is doing, and its memory between ticks |
 | `scripts/ai/` | `formations.gd` (the 1-3-1 set, the 2-3 zone), `offense.gd` (handler decisions, cuts, screens), `defense.gd`, `rebounding.gd` |
 | `scripts/util/geom.gd` | Shared geometry and ballistics helpers |
-| `scripts/ball.gd` | Ball physics: rim torus, backboard, floor, made-basket detection |
+| `scripts/ball.gd` | The ball: hands it to and from the physics engine, rim / glass / floor events, made-basket detection |
+| `scripts/physics/` | Jolt: the solid court (`phys_world.gd`), the ball's rigid body, the ragdolls |
 | `scripts/court.gd` | NBA-sized court texture, hoops, the cloth nets, arena |
 | `scripts/sfx.gd` | Swish, rim, glass and bounce sounds generated in code |
 | `scripts/human_input.gd` | Keyboard and gamepad mapping |
@@ -415,7 +467,7 @@ second. Run it before and after a change that shouldn't change the game: the
 same lines mean the same game, frame for frame.
 
 ```
-godot --headless --path . -s tests/regress_trace.gd -- --seed=1 --frames=3600 [--scenario=foul_layup]
+godot --headless --fixed-fps 60 --path . -s tests/regress_trace.gd -- --seed=1 --frames=3600 [--scenario=foul_layup]
 ```
 
 ## Online play

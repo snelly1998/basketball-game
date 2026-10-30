@@ -37,6 +37,9 @@ const SHOWCASE_CUT := 15.0
 # --slowmo=F@A-B: slow motion by F between match times A and B (s). The match
 # still steps at 60 Hz exactly as at full speed, so a replay is the same play;
 # the frames in between are drawn by blending every body part between steps.
+# The match ticks in _physics_process, once per physics engine step, so the
+# engine and the match always move together: slow motion and --skip change
+# how many engine steps run per real second, never the step itself.
 var slow_f := 1.0
 var slow_a := INF
 var slow_b := INF
@@ -51,6 +54,8 @@ func _ready() -> void:
 	for a in args:
 		if a.begins_with("--seed="):
 			seed(int(a.substr(7)))        # same seed, same game (with --fixed-fps 60)
+	Engine.physics_ticks_per_second = int(SIM_HZ)
+	Engine.max_physics_steps_per_frame = 64
 	_build_environment()
 	cam = Camera3D.new()
 	cam.fov = 46.0
@@ -206,25 +211,51 @@ func _build_environment() -> void:
 
 ## --skip=S plays the first S seconds of the match before the first frame is
 ## drawn, frame by frame at 60 Hz exactly as a --fixed-fps 60 run would, so a
-## seeded game can be recorded from the middle.
-func _skip_ahead() -> void:
-	var frames := int(_skip * 60.0)
-	_skip = 0.0
-	for f in frames:
-		game.tick(1.0 / 60.0)
-		for p in game.players:
-			p.rig.update_pose(1.0 / 60.0)
-		if game.phase == "final":
-			break
-	for i in 30:
-		_update_camera(0.2)
+## seeded game can be recorded from the middle. The engine runs up to 50
+## steps a frame meanwhile (a recording shows a second or so of fast forward).
+func _set_rate(steps_per_tick: float) -> void:
+	Engine.time_scale = steps_per_tick
+	Engine.physics_ticks_per_second = maxi(1, int(round(SIM_HZ * steps_per_tick)))
+
+
+func _step_match() -> void:
+	game.tick(1.0 / SIM_HZ)
+	for p in game.players:
+		p.rig.update_pose(1.0 / SIM_HZ)
+
+
+func _physics_process(_delta: float) -> void:
+	if game == null:
+		return
+	if _skip > 0.0:
+		_step_match()
+		if game.sim_time >= _skip or game.phase == "final":
+			_skip = 0.0
+			_set_rate(1.0)
+			for i in 30:
+				_update_camera(0.2)
+		return
+	if paused:
+		return
+	var slow: bool = slow_f < 0.999 and game.sim_time >= slow_a and game.sim_time < slow_b
+	if slow:
+		_apply_snap(_snap_next)     # back to the true state before stepping
+		_snap_prev = _take_snap()
+		_step_match()
+		_snap_next = _take_snap()
+		_slow_c = 0
+	else:
+		if _slow_c >= 0 and not _snap_next.is_empty():
+			_apply_snap(_snap_next)
+			_snap_next = {}
+		_step_match()
+	var n := maxi(1, int(round(1.0 / slow_f)))
+	_set_rate(1.0 / n if slow else 1.0)
 
 
 func _process(delta: float) -> void:
 	if game == null:
 		return          # still picking teams
-	if _skip > 0.0:
-		_skip_ahead()
 	var pause_down := Input.is_physical_key_pressed(KEY_P) or Input.is_physical_key_pressed(KEY_ESCAPE)
 	if pause_down and not _prev_pause:
 		paused = not paused
@@ -244,19 +275,13 @@ func _process(delta: float) -> void:
 		var want: int = (int(_showcase_t / SHOWCASE_CUT) + CamMode.CLOSE) % 3
 		if want != cam_mode:
 			cam_mode = want
-	var slow: bool = slow_f < 0.999 and game.sim_time >= slow_a and game.sim_time < slow_b
-	if not paused and (slow or _slow_c != 0):
-		_slow_step(delta)
-		delta *= slow_f
-	elif not paused:
-		var dt := minf(delta, 0.05)
-		var steps := maxi(1, int(ceil(dt * SIM_HZ)))
-		for i in steps:
-			game.tick(dt / steps)
-		for p in game.players:
-			p.rig.update_pose(dt)
-	game.court.time_mult = slow_f if slow else 1.0
-	_update_camera(delta)
+	if _skip > 0.0:
+		_set_rate(clampf((_skip - game.sim_time) * SIM_HZ, 1.0, 50.0))
+		return
+	PhysicsServer3D.set_active(not paused)
+	if Engine.time_scale < 0.999 and not paused:
+		_slow_blend()
+	_update_camera(delta)       # delta is already slowed by Engine.time_scale
 
 	var up = game.user_player
 	ring.visible = up != null
@@ -275,19 +300,12 @@ func _process(delta: float) -> void:
 
 
 ## One frame of slow motion: every n-th frame the match takes its normal
-## 1/60 s step (from the true positions); the frames between show every body
-## part blended from the last step to the next.
-func _slow_step(delta: float) -> void:
+## 1/60 s step (from the true positions, in _physics_process); the frames
+## between show every body part blended from the last step to the next.
+func _slow_blend() -> void:
 	var n := maxi(1, int(round(1.0 / slow_f)))
-	if _slow_c == 0:
-		_apply_snap(_snap_next)     # back to the true state before stepping
-		_snap_prev = _take_snap()
-		game.tick(1.0 / SIM_HZ)
-		for p in game.players:
-			p.rig.update_pose(1.0 / SIM_HZ)
-		_snap_next = _take_snap()
-	_slow_c = (_slow_c + 1) % n
-	var k := 1.0 if _slow_c == 0 else float(_slow_c) / n
+	_slow_c += 1
+	var k := minf(float(_slow_c) / n, 1.0)
 	for node in _snap_next:
 		if _snap_prev.has(node) and is_instance_valid(node):
 			var a: Transform3D = _snap_prev[node]
@@ -305,6 +323,8 @@ func _take_snap() -> Dictionary:
 		stack.append(p)
 	while not stack.is_empty():
 		var n = stack.pop_back()
+		if n is CollisionObject3D:
+			continue           # the engine's bodies move themselves
 		if n is Node3D:
 			d[n] = n.transform
 		for c in n.get_children():

@@ -2,11 +2,18 @@ extends RefCounted
 ## The dribble as real physics: the bounce solved for the rhythm, the ball in
 ## the body's frame through crossovers, between the legs, behind the back and
 ## spins, kept off the dribbler's own legs and away from a close defender.
+## The hand holds the ball only while it's in the palm. At the push it lets
+## go with the speed that sends it to the floor spot the move wants, in time
+## with the rhythm, and from there the ball is a free body in the physics
+## engine: it hits the floor, comes back up and the hand takes it again where
+## it really is. One too far from the hand is a lost handle.
 
 const Player = preload("res://scripts/player.gd")
 
 const BALL_R := 0.12
 const DRIBBLE_E := 0.8       # the ball keeps this share of its speed off the floor
+const FLOOR_KEEP := 0.6     # share of its speed along the floor a spinless ball keeps off a bounce (Jolt, measured)
+const CATCH_REACH := 0.75    # metres from the pocket a hand can still reach a bounce (leaning, arm out)
 
 var p: Player
 
@@ -109,7 +116,13 @@ static func _hermite(p0: float, p1: float, m0: float, m1: float, k: float) -> fl
 
 func update_ball_local(dt: float) -> void:
 	if not p.has_ball():
+		if p.dribble_free:
+			p.dribble_free = false
 		return
+	if p.dribble_free and (p.state != Player.State.NORMAL or p.game.inbounder == p):
+		# picked up mid-bounce for a shot or a pass: the hands take it from
+		# wherever it is (the gather starts there)
+		take_back(Vector3.ZERO)
 	if p.state == Player.State.SHOOTING:
 		if p.shot_released:
 			return
@@ -130,8 +143,9 @@ func update_ball_local(dt: float) -> void:
 			var hoop: Vector3 = p.game.hoop_of(p.team)
 			var lip: Vector3 = hoop - p.hoop_dir() * 0.1 + Vector3(0.0, 0.16, 0.0)
 			var lip_l: Vector3 = p.global_transform.scaled_local(Vector3.ONE * p.size).affine_inverse() * lip
-			if lip_l.distance_to(target_pt) < 1.1:
-				target_pt = target_pt.lerp(lip_l, clampf(p.jump_y / 0.6, 0.0, 1.0))
+			# fading in with the height of the jump and as the rim comes in reach
+			var reach := 1.0 - smoothstep(0.7, 1.3, lip_l.distance_to(target_pt))
+			target_pt = target_pt.lerp(lip_l, clampf(p.jump_y / 0.6, 0.0, 1.0) * reach)
 		if p.shot_type == "ALLEY-OOP":
 			p.ball_local = p.ball_local.lerp(p.shooting.set_point(), 1.0 - exp(-18.0 * dt))
 		else:
@@ -159,8 +173,13 @@ func update_ball_local(dt: float) -> void:
 	# keep it low (knee to hip) with a defender close; a speed dribble in the
 	# open is pushed higher and further out in front
 	var top := Player.DRIBBLE_TOP
-	if p.game.nearest_opponent_dist(p) < 2.5:
+	var near: float = p.game.nearest_opponent_dist(p)
+	if near < 2.5:
 		top = 0.74
+	if near < 1.1 and not p.crossing:
+		# in traffic: a low, quick dribble, so the ball is away for less time
+		top = 0.62
+		freq = maxf(freq, 2.0)
 	if p.posting or p.protecting:
 		top = 0.62
 		freq = 1.9
@@ -181,8 +200,8 @@ func update_ball_local(dt: float) -> void:
 		if not p.crossing and absf(p._sync_left) > 0.001:
 			var nudge := p._sync_left * minf(1.0, dt * 4.0)
 			p.dribble_phase = maxf(0.0, p.dribble_phase + nudge)
-	if prev < p.dribble_floor_u and p.dribble_phase >= p.dribble_floor_u and p.game.sfx != null:
-		p.game.sfx.bounce(0.35)
+	if prev < p.dribble_floor_u and p.dribble_phase >= p.dribble_floor_u and p.game.sfx != null and not p.dribble_free:
+		p.game.sfx.bounce(0.35)     # (a free ball makes its own sound off the floor)
 	if p.dribble_phase >= 1.0:
 		p.dribble_phase -= 1.0
 		if p.crossing:
@@ -193,7 +212,7 @@ func update_ball_local(dt: float) -> void:
 	# start a queued hand switch only while the ball is on its way down
 	if p._cross_queued and not p.crossing and p.dribble_phase > 0.9:
 		p.dribble_phase = 0.0       # ball is back in the palm: push it across now
-	if p._cross_queued and not p.crossing and (p.dribble_phase < 0.3 or p.dribble_phase < prev):
+	if p._cross_queued and not p.crossing and not p.dribble_free and (p.dribble_phase < 0.3 or p.dribble_phase < prev):
 		p._cross_queued = false
 		p.crossing = true
 		p._cross_start = p.dribble_phase
@@ -296,6 +315,44 @@ func update_ball_local(dt: float) -> void:
 	target = _keep_ball_clear(target)
 	target = keep_ball_off_legs(target)
 
+	# out of the hand: the engine has it until the hand takes it back
+	var rel_u := (float(db["h"]) + float(db["tau"])) / float(db["period"])
+	var catch_u := (float(db["h"]) + float(db["tau"]) + float(db["tf"])) / float(db["period"])
+	if p.dribble_free:
+		p._free_t += dt
+		var local := _ball_now_local()
+		var back: bool = p.dribble_phase >= catch_u or p.dribble_phase < prev
+		if p._free_kind == "spin":
+			back = p.move_kind == "" or p.move_t >= float(Player.MOVES[p.move_kind]["t"]) * 0.92
+		var off_m := (local - target).length() * p.size
+		if back and off_m > CATCH_REACH and p._free_t < float(db["tf"]) + 0.3 and off_m < 1.4:
+			# not there yet: the rhythm waits for the ball and the hand reaches for it
+			back = false
+			if p._free_kind == "dribble":
+				p.dribble_phase = minf(p.dribble_phase, catch_u)
+		if not back:
+			p.ball_local = local
+			p.dribble_palm_dy = maxf(palm_y - local.y, 0.0)
+			p.dribble_palm_at = Vector3(target.x, maxf(palm_y, local.y), target.z)
+			return
+		if off_m > CATCH_REACH:
+			if OS.has_environment("DRIBBLE_DEBUG"):
+				print("lose %s off %.3f m d=%s spd %.2f %s" % [p._free_kind, off_m, ((local - target) * p.size).snapped(Vector3.ONE * 0.01), p.vel.length(), p.cross_style if p.crossing else ""])
+			_lose_handle()
+			return
+		if OS.has_environment("DRIBBLE_DEBUG"):
+			print("catch %s off %.3f m d=%s spd %.2f" % [p._free_kind, off_m, ((local - target) * p.size).snapped(Vector3.ONE * 0.01), p.vel.length()])
+		take_back(local - target)
+	elif p.move_kind == "SPIN" or p.move_kind == "POST SPIN":
+		if p.spin_loose and p._catch_t >= 1.0:
+			_release_spin()
+	elif prev < rel_u and p.dribble_phase >= rel_u and p._catch_t >= 1.0 and not hold:
+		_release(target, db, target.x, target.z)
+	if p._catch_off.length() > 0.0005:
+		# taken back away from the pocket: the hand brings it in
+		target += p._catch_off
+		p._catch_off *= exp(-16.0 * dt)
+
 	# blend in from wherever the ball was caught
 	if p._catch_t < 1.0:
 		p._catch_t = minf(1.0, p._catch_t + dt / 0.2)
@@ -307,6 +364,105 @@ func update_ball_local(dt: float) -> void:
 		p.dribble_palm_dy = palm_y - y
 	# ball spin follows the bounce
 	p.game.ball.spin_visual(p.right_vec(), 9.0, dt)
+
+
+## The push: the ball leaves the palm with the speed that brings it to the
+## floor as the rhythm says it lands and on up to where the hand will be for
+## it (moving with the body), allowing for the floor's grip at the bounce. A crossover or one between the legs or behind the back aims across
+## to the other hand, so the floor spot falls on the way.
+func _release(pocket: Vector3, db: Dictionary, lateral: float, fwd: float) -> void:
+	var ball = p.game.ball
+	var t1: float = db["t1"]
+	var tf: float = db["tf"]
+	var spot := _catch_spot(lateral, fwd)
+	var xf := Transform3D(p.global_basis, p.global_position + _body_travel(tf))
+	var catch_w: Vector3 = xf * (Vector3(spot.x, 0.0, spot.y) * p.size)
+	var from: Vector3 = ball.position
+	# the floor's grip takes FLOOR_KEEP of the ball's speed along the floor
+	# at the bounce (it comes off rolling): pushed out ahead faster than the
+	# body, it bounces in front and comes back to the hand as he catches up
+	var vh := (catch_w - from) / maxf(t1 + FLOOR_KEEP * (tf - t1), 0.1)
+	vh.y = 0.0
+	var vy := -(from.y - BALL_R - 4.905 * t1 * t1) / maxf(t1, 0.05)
+	if OS.has_environment("DRIBBLE_DEBUG") and p.crossing:
+		print("release %s from %s spot %s vel %s want %s tf %.2f" % [p.cross_style, _ball_now_local().snapped(Vector3.ONE * 0.01), spot, p.vel.snapped(Vector3.ONE * 0.01), p.want_vel.snapped(Vector3.ONE * 0.01), tf])
+	_launch(Vector3(vh.x, minf(vy, -0.3), vh.z), "dribble")
+
+
+## Where the hand takes the bounce back (body units, x and z): the pocket, or
+## the other hand's for a crossing move (behind the hips for one between the
+## legs, so it never comes up between the thighs).
+func _catch_spot(lateral: float, fwd: float) -> Vector2:
+	if not p.crossing:
+		return Vector2(lateral, fwd)     # the pocket, already kept clear of a close defender
+	var back_z := 0.3
+	if p.cross_style == "BETWEEN THE LEGS":
+		var lg := legs_local()
+		back_z = minf((lg[2].z + lg[6].z) * 0.5 - 0.12, minf(lg[0].z, lg[4].z) - 0.14)
+	return Vector2(-p.dribble_side * 0.32, back_z)
+
+
+## A spin: pounded down beside him as the turn starts, to bounce once on its
+## own up to where the same hand comes round to take it.
+func _release_spin() -> void:
+	var ball = p.game.ball
+	var dur: float = Player.MOVES[p.move_kind]["t"]
+	var T := maxf(dur * 0.92 - p.move_t, 0.15)
+	var end_xf := Transform3D(Basis(Vector3.UP, p.facing), p.pos + _body_travel(T) + Vector3(0.0, p.jump_y, 0.0))
+	var catch_w: Vector3 = end_xf * (Vector3(p.dribble_side * 0.3, Player.DRIBBLE_TOP, 0.32) * p.size)
+	var from: Vector3 = ball.position
+	var v0 := _bounce_v0(from.y, catch_w.y, T)
+	var t_floor := (sqrt(v0 * v0 + 2.0 * 9.81 * maxf(from.y - BALL_R, 0.0)) - v0) / 9.81
+	var vh := (catch_w - from) / maxf(t_floor + FLOOR_KEEP * (T - t_floor), 0.1)
+	vh.y = 0.0
+	_launch(Vector3(vh.x, -v0, vh.z), "spin")
+
+
+## How far the body goes in t: from its speed now toward where the stick
+## takes it, as far as it can change with the ball away (Player.FREE_DV).
+func _body_travel(t: float) -> Vector3:
+	var v_end: Vector3 = p.vel + (p.want_vel - p.vel).limit_length(Player.FREE_DV)
+	return (p.vel + v_end) * 0.5 * t
+
+
+func _launch(v: Vector3, kind: String) -> void:
+	p._free_vel = p.vel
+	p._free_t = 0.0
+	var ball = p.game.ball
+	ball.vel = v
+	ball.spin = Vector3(0.0001, 0.0, 0.0)     # the palm leaves it with next to no spin
+	ball.dribble_free = true
+	p.dribble_free = true
+	p._free_kind = kind
+
+
+## The hand has it again. off: how far from the pocket it was taken (body
+## units), which the hand then brings in.
+func take_back(off: Vector3) -> void:
+	p.dribble_free = false
+	p.game.ball.dribble_free = false
+	p._catch_off = off
+
+
+## The bounce came up out of reach (cut away from it, stopped dead, or a leg
+## or a defender sent it off): it's anybody's ball.
+func _lose_handle() -> void:
+	var g = p.game
+	p.dribble_free = false
+	g.ball.dribble_free = false
+	g.ball.holder = null
+	g.ball.is_pass = false
+	g.ball.in_shot = false
+	g.ball.last_touch_team = p.team
+	p.catch_cd = 0.35
+	g.stats["lost_handle"] = g.stats.get("lost_handle", 0) + 1
+	g.show_banner("LOST THE HANDLE", 1.0)
+	if g.autoplay:
+		print("  lost handle t%d %s" % [p.team, p.role])
+
+
+func _ball_now_local() -> Vector3:
+	return p.global_transform.affine_inverse() * p.game.ball.position / p.size
 
 
 ## A spin, as it's really done: the hand pounds the ball down beside him as
@@ -335,6 +491,26 @@ func _spin_ball(pocket: Vector3, top: float) -> Vector3:
 	w.y = _bounce_y(p._spin_rel.y, catch_w.y, T, t)
 	p.spin_loose = k < 0.84      # the hand comes back to meet it
 	return xf.affine_inverse() * w / p.size
+
+
+## Downward speed that sends a ball from h0 off the floor once and up to h1
+## at time T (metres, seconds).
+static func _bounce_v0(h0: float, h1: float, T: float) -> float:
+	const G := 9.81
+	var lo := 0.0
+	var hi := 20.0
+	var v0 := 0.0
+	for _i in 40:
+		v0 = (lo + hi) * 0.5
+		var vi := sqrt(v0 * v0 + 2.0 * G * maxf(h0 - BALL_R, 0.0))
+		var vu := vi * DRIBBLE_E
+		var disc := vu * vu - 2.0 * G * maxf(h1 - BALL_R, 0.0)
+		var tr := (vu - sqrt(maxf(disc, 0.0))) / G if disc >= 0.0 else 9.0
+		if (vi - v0) / G + tr > T:
+			lo = v0
+		else:
+			hi = v0
+	return v0
 
 
 ## Height of a ball pushed down from h0 that bounces once and rises to h1 at
