@@ -490,7 +490,10 @@ func sim(dt: float, inp) -> void:
 			accel = 30.0         # then explode
 		free_run = false
 	elif move_kind == "SPIN":
-		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9 * speed_k
+		# round the planted foot first, then out the new way
+		var k := clampf(move_t / float(MOVES["SPIN"]["t"]), 0.0, 1.0)
+		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9 * speed_k \
+			* lerpf(0.3, 1.0, smoothstep(0.4, 0.8, k))
 		accel = 14.0
 		free_run = false
 	elif move_kind == "POST SPIN":
