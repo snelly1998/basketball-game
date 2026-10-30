@@ -222,7 +222,7 @@ slides come from the CMU Graphics Lab Motion Capture Database (see
   run and sprint without the ball; standing, walking, jogging and running
   dribbles with it, in both hands), fits it to the stick figure, and marks
   when each foot is on the floor.
-- `scripts/stick_figure.gd` blends the two clips nearest the player's speed,
+- `scripts/rig/mocap_layer.gd` blends the two clips nearest the player's speed,
   kept in step on one shared footstep rhythm, and plants each foot on the floor
   while the clip has it down, so feet don't slide. The dribble bounce follows
   the clip's footsteps.
@@ -365,14 +365,38 @@ make chance that was rolled.
 
 ## Project layout
 
+The four big pieces (the match, a player, the stick figure and the CPU) each
+keep all their state in one node or object and hand the work to small
+components in a folder of the same name. A component holds a reference back to
+its owner and works on the owner's state, so one place always has the whole
+match, ready to send to network peers later.
+
 | File | What it does |
 | --- | --- |
-| `scripts/main.gd` | Entry point: lighting, cameras, HUD, fixed 60 Hz sim steps |
+| `scripts/main.gd` | Entry point: lighting, cameras, HUD, fixed 60 Hz sim steps, slow-mo replays |
+| `scripts/game.gd` | The match: score, clocks, possession and phase, and the order of each tick |
+| `scripts/match/bodies.gd` | Players never overlapping, nobody under the rim, bumps between opponents |
+| `scripts/match/fouls.gd` | Shooting fouls, charges, the and-one, free throws |
+| `scripts/match/possession.gd` | Catches and rebounds, changes of possession, dead balls, throw-ins |
+| `scripts/match/court_rules.gd` | Out of bounds, 8 seconds, over-and-back, the shot clock, quarters |
+| `scripts/match/scoring.gd` | Baskets, goaltending, the ball hitting the floor |
+| `scripts/match/shot_model.gd` | The green window, the contest and the make chance |
+| `scripts/match/passing.gd` | Chest, bounce, lob, no-look and alley-oop passes; calling for a screen |
+| `scripts/match/defense.gd` | Swipes, legs and blocks touching the ball; defenders biting on fakes and moves |
+| `scripts/match/coaching.gd` | D-pad coaching |
+| `scripts/match/scenarios.gd` | Set plays for testing and recording (`--scenario=NAME`) |
+| `scripts/player.gd` | One player: state, the per-tick sim, body types, contact reactions |
+| `scripts/player/locomotion.gd` | Running with momentum, braking, plants, facing |
+| `scripts/player/moves.gd` | Right-stick dribble moves and post moves |
+| `scripts/player/dribble.gd` | The bounce as real physics, the ball through every move |
+| `scripts/player/shooting.gd` | Picking the shot, the gather, the jump, the release, pump fakes, rim hangs |
+| `scripts/player/guarding.gd` | Swipes for the ball, block and contest jumps |
+| `scripts/stick_figure.gd` | The rig: state, the stages of `update_pose`, torso, meshes |
+| `scripts/rig/` | Legs and arms (feet, plants, IK), the mocap, jump shot and dribble move layers, the rim hang and knockdown, `rig_math.gd` (IK) |
 | `scripts/mocap/` | Motion capture: BVH reader, clip fitting, the in-game motion library, the clip demo |
-| `scripts/game.gd` | Rules, possession, clocks, passing, steals, the shot and contest model |
-| `scripts/player.gd` | Movement, dribble cycle and crossovers, the jump shot, defensive actions |
-| `scripts/stick_figure.gd` | Procedural rig: two-bone IK arms and legs, blended poses |
-| `scripts/ai.gd` | CPU offence (a 1-3-1 set: point, two wings, a baseline runner on the ball side, high post; cuts, drives, kick-outs), a 2-3 zone on defence, rebounding |
+| `scripts/ai.gd` | The CPU brain: what each player is doing, and its memory between ticks |
+| `scripts/ai/` | `formations.gd` (the 1-3-1 set, the 2-3 zone), `offense.gd` (handler decisions, cuts, screens), `defense.gd`, `rebounding.gd` |
+| `scripts/util/geom.gd` | Shared geometry and ballistics helpers |
 | `scripts/ball.gd` | Ball physics: rim torus, backboard, floor, made-basket detection |
 | `scripts/court.gd` | NBA-sized court texture, hoops, the cloth nets, arena |
 | `scripts/sfx.gd` | Swish, rim, glass and bounce sounds generated in code |
@@ -380,9 +404,19 @@ make chance that was rolled.
 | `scripts/player_input.gd` | The input struct shared by humans, CPU and (later) network peers |
 | `scripts/hud.gd` | Scoreboard, shot meter, contest readout, banners |
 
-Tuning lives at the top of each file: speeds in `player.gd`, the green window
-and make chances in `game.gd` (`green_half_width`, `release_shot`), CPU shot
-selection in `ai.gd` (`_handler_decide`).
+Tuning lives at the top of each file: top speeds in `player.gd`, momentum in
+`player/locomotion.gd`, the green window and make chances in
+`match/shot_model.gd` (`green_half_width`, `release_shot`), CPU shot selection
+in `ai/offense.gd` (`_handler_decide`).
+
+`tests/regress_trace.gd` plays a seeded match (or a scenario) at a fixed 60 Hz
+and prints a running hash of every body part, the ball and the score each
+second. Run it before and after a change that shouldn't change the game: the
+same lines mean the same game, frame for frame.
+
+```
+godot --headless --path . -s tests/regress_trace.gd -- --seed=1 --frames=3600 [--scenario=foul_layup]
+```
 
 ## Online play
 

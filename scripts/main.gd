@@ -232,7 +232,7 @@ func _process(delta: float) -> void:
 	var cam_key := Input.is_physical_key_pressed(KEY_V) or Input.is_joy_button_pressed(0, JOY_BUTTON_BACK)
 	if cam_key and not _prev_cam_key:
 		cam_mode = (cam_mode + 1) % 3
-		game._show_banner("CAMERA: %s" % CAM_NAMES[cam_mode], 1.0)
+		game.show_banner("CAMERA: %s" % CAM_NAMES[cam_mode], 1.0)
 	_prev_cam_key = cam_key
 	if game.phase == "final" and Input.is_physical_key_pressed(KEY_R):
 		get_tree().reload_current_scene()
