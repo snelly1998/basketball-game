@@ -38,6 +38,12 @@ const DRIBBLE_KEYS := {
 var rig: StickFigure
 
 
+## The move's keys: a created one equipped for it, else the stock keys.
+func keys_for(kind: String) -> Dictionary:
+	var cm: Dictionary = rig.player.custom_moves
+	return cm[kind] if cm.has(kind) else DRIBBLE_KEYS[kind]
+
+
 func _init(owner_node: StickFigure) -> void:
 	rig = owner_node
 
@@ -55,7 +61,10 @@ func dribble_move(dt: float, st: int, air: bool) -> void:
 				u = clampf((p.dribble_phase - p._cross_start) / maxf(1.0 - p._cross_start, 0.01), 0.0, 1.0)
 		elif p.move_kind == "HESITATION":
 			kind = "HESITATION"
+			# the stop takes 0.35 s of the stock 0.85, the burst the rest
 			var t: float = p.move_t
+			if p.custom_moves.has("HESITATION"):
+				t *= 0.85 / p.move_duration("HESITATION")
 			u = 0.4 * t / 0.35 if t < 0.35 else lerpf(0.4, 1.0, clampf((t - 0.35) / 0.5, 0.0, 1.0))
 	if kind != "":
 		if not rig._dm_on or rig._dm_kind != kind:
@@ -65,7 +74,7 @@ func dribble_move(dt: float, st: int, air: bool) -> void:
 			rig._dm_u = 0.0
 			# at speed the running feet carry on; near standing the move steps
 			# (walking, the trailing foot catches up with a recovery step)
-			rig._dm_feet = Vector2(p.vel.x, p.vel.z).length() < 2.0 and DRIBBLE_KEYS[kind].has("step")
+			rig._dm_feet = Vector2(p.vel.x, p.vel.z).length() < 2.0 and keys_for(kind).has("step")
 			rig._dm_to = [Vector3.INF, Vector3.INF]
 			for i in 2:
 				if rig._foot_swing[i] != -1.0:
@@ -88,7 +97,7 @@ func dribble_move(dt: float, st: int, air: bool) -> void:
 
 ## The move's pelvis shift and lean right now, sided to the start hand.
 func dm_layer() -> Dictionary:
-	var d: Dictionary = DRIBBLE_KEYS.get(rig._dm_kind, DRIBBLE_KEYS["HESITATION"])
+	var d: Dictionary = keys_for(rig._dm_kind) if DRIBBLE_KEYS.has(rig._dm_kind) else DRIBBLE_KEYS["HESITATION"]
 	var pv: Vector3 = RigMath.key_at(d["pelvis"], rig._dm_u)
 	return {"pelvis": Vector3(pv.x * rig._dm_s, pv.y, pv.z), "pitch": float(RigMath.key_at(d["pitch"], rig._dm_u)),
 		"roll": float(RigMath.key_at(d["roll"], rig._dm_u)) * rig._dm_s}
@@ -97,7 +106,7 @@ func dm_layer() -> Dictionary:
 ## A foot during a dribble move near standing: planted, or taking the move's
 ## one step (lifted in an arc) to its spot beside or ahead of the body.
 func dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vector3:
-	var st: Dictionary = DRIBBLE_KEYS[rig._dm_kind]["step"]
+	var st: Dictionary = keys_for(rig._dm_kind)["step"]
 	var mine: bool = is_equal_approx(s, float(st["foot"]) * rig._dm_s)
 	if mine and rig._dm_u >= float(st["u0"]):
 		if rig._dm_to[i] == Vector3.INF:

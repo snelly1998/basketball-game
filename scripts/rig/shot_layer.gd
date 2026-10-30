@@ -81,6 +81,8 @@ func jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 	if not is_equal_approx(p.shot_hand, e["hand"]):
 		pose = MotionLib.mirror_pose(pose)
 		clip_ball.x = -clip_ball.x
+	if rig._js_name == "jumper" and not p.custom_jumper().is_empty():
+		_custom_legs(pose, p.custom_jumper(), e, p.shot_hand)
 	rig.video_ball = Vector3.INF
 	if rig._js_name != "jumper" and rig._js_on and clip_ball.is_finite():
 		# the real ball from the motion capture, where the player's hands had it
@@ -96,6 +98,31 @@ func jump_shot(dt: float, st: int, air: bool) -> Dictionary:
 			palm = (hs + ho) * 0.5 + ((hs - es).normalized() + (ho - pose["elbow_" + ("l" if side == "r" else "r")]).normalized()) * 0.05
 		rig.video_ball = palm
 	return pose
+
+
+## A created jumper on the clip: its base (feet wider or narrower), a deeper
+## or shallower dip before the take-off, and the off leg's kick in the air.
+func _custom_legs(pose: Dictionary, cj: Dictionary, e: Dictionary, hand: float) -> void:
+	var half := clampf((float(cj["base_width"]) - 0.34) * 0.5, -0.12, 0.14)
+	for j in ["ankle", "toe", "knee"]:
+		var k := 0.5 if j == "knee" else 1.0
+		pose[j + "_l"].x -= half * k
+		pose[j + "_r"].x += half * k
+	var take: float = e["takeoff"]
+	var land: float = e["land"]
+	var f := rig._js_f
+	if f < take:
+		var dy: float = float(cj["dip_dy"]) * sin(clampf(f / maxf(take, 1.0), 0.0, 1.0) * PI)
+		for j in ["pelvis", "chest", "neck", "head", "shoulder_l", "elbow_l", "hand_l", "shoulder_r",
+				"elbow_r", "hand_r", "hip_l", "hip_r"]:
+			pose[j].y -= dy
+	elif f < land and float(cj["kick"]) > 0.0:
+		var w := sin(clampf((f - take) / maxf(land - take, 1.0), 0.0, 1.0) * PI)
+		var side := "_l" if hand > 0.0 else "_r"
+		var hip: Vector3 = pose["hip" + side]
+		var rot := Basis(Vector3.RIGHT, -float(cj["kick"]) * w)
+		for j in ["knee", "ankle", "toe"]:
+			pose[j + side] = hip + rot * (pose[j + side] - hip)
 
 
 ## A foot on a video move: locked to the floor where it landed while the clip

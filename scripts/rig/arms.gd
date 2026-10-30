@@ -63,6 +63,9 @@ func place(fr: RigFrame, dt: float) -> void:
 					follow = Vector3(0.0, 0.3, 0.5)
 				"HOOK", "POST HOOK":
 					follow = Vector3(s * 0.25, 0.58, 0.0)
+		var cj: Dictionary = p.custom_jumper() if fr.st == StickFigure.S_SHOOTING else {}
+		if not cj.is_empty() and s > 0.0:
+			follow = cj["follow"]         # the created jumper's follow-through
 		free = free.lerp(fr.sh[i] + follow, rig._w_follow)
 		free = free.lerp(fr.sh[i] + Vector3(-s * 0.06, -0.08, 0.56), rig._w_pass)
 		rig._hand_free[i] = rig._hand_free[i].lerp(free, 1.0 - exp(-11.0 * dt))
@@ -130,7 +133,12 @@ func place(fr: RigFrame, dt: float) -> void:
 			free_now = free_now.lerp(tgt, rig._catch_w * (1.0 - behind * far * 0.8))
 		var hand := free_now.lerp(rig._contact_last[i], rig._contact_w[i])
 		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.2, -0.3, -1.0), rig._w_gait * (1.0 - rig._w_def))
-		pole = pole.lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(rig._w_up, maxf(rig._w_shoot, rig._w_follow)))
+		var shoot_pole := Vector3(s * 0.3, -0.45, 0.6)
+		if not cj.is_empty() and s > 0.0:
+			# the created jumper's elbow: its flare and bend through the frames
+			shoot_pole = cj["pole_release"] if p.shot_released or p.state_t > p.shooting.jump_time() + 0.06 \
+				else (cj["pole_dip"] as Vector3).lerp(cj["pole_set"], clampf(p.state_t / maxf(p.shooting.jump_time(), 0.05), 0.0, 1.0))
+		pole = pole.lerp(shoot_pole, maxf(rig._w_up, maxf(rig._w_shoot, rig._w_follow)))
 		if arm_mw > 0.001:
 			var me: Vector3 = fr.mo["elbow_l" if i == 0 else "elbow_r"]
 			var out := me - (fr.sh[i] + hand) * 0.5

@@ -101,6 +101,9 @@ func _start(args: PackedStringArray, home: Array, away: Array) -> void:
 	game = Game.new()
 	add_child(game)
 	game.setup(cam, args.has("--autoplay"), [home, away])
+	if args.has("--custom") and args.has("--autoplay"):
+		# watch the created moves and jumpshot on the home team with the CPU playing
+		game.apply_custom(game.human_team, Game.AnimStore.equipped(Game.AnimStore.load_all()))
 
 	# floor ring under the player you control
 	var torus := TorusMesh.new()

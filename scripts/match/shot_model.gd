@@ -63,6 +63,9 @@ func green_half_width(p, contest: float) -> float:
 	var hw: float = sp["hw"]
 	hw *= 1.0 - 0.5 * contest * sp["contest"]
 	hw *= 1.0 - 0.3 * p.shot_contact
+	var cj: Dictionary = p.custom_jumper()
+	if not cj.is_empty():
+		hw *= cj["hw_k"]          # a created jumper: quicker shots, smaller window
 	if dist > 7.6:
 		hw *= clampf(1.0 - (dist - 7.6) * 0.2, 0.3, 1.0)
 	return hw
@@ -91,7 +94,9 @@ func release_shot(p, fill: float) -> void:
 	# how much the contest bites depends on the shot: fades, hooks, floaters
 	# and dunks are harder to bother than a set jumper
 	var contact: float = p.shot_contact
-	var eff: float = clampf(contest * sp["contest"] + contact * 0.45, 0.0, 1.0)
+	var cj: Dictionary = p.custom_jumper()
+	var ck: float = cj["contest_k"] if not cj.is_empty() else 1.0     # a higher release is harder to bother
+	var eff: float = clampf(contest * sp["contest"] * ck + contact * 0.45, 0.0, 1.0)
 	var hw := green_half_width(p, contest)
 	var diff := fill - Game.GREEN_CENTER
 	var ad := absf(diff)
