@@ -144,7 +144,9 @@ func place(fr: RigFrame, dt: float) -> void:
 			rig._arm_pole[i] = pole.normalized()
 		else:
 			rig._arm_pole[i] = RigMath.turn_toward(rig._arm_pole[i], pole.normalized(), 1.0 - exp(-16.0 * dt), 9.0 * dt)
-		hand = rig.absorb(2 + i, hand, dt, 0.035)
+		var absorbed := rig.absorb(2 + i, hand, dt, 0.035)
+		if not (p.dribble_free and fr.with_ball and is_equal_approx(dhand, s)):
+			hand = absorbed     # reaching for the bounce the hand goes straight at the ball
 		var arm := RigMath.ik(fr.sh[i], hand, StickFigure.UPPER_ARM * rig.arm_k, StickFigure.FOREARM * rig.arm_k, rig._arm_pole[i], rig._arm_bend[i])
 		fr.elbows[i] = arm[0]
 		fr.hands[i] = arm[1]

@@ -157,6 +157,10 @@ var _catch_t := 1.0
 var dribble_floor_u := 0.42   # phase of the bounce when the ball hits the floor
 var dribble_palm_dy := 0.0   # how far above the ball the dribbling palm waits while the ball is free
 var dribble_free := false    # the dribble is out of the hand, bouncing in the physics engine
+var dribble_top := DRIBBLE_TOP   # this bounce's height at the hand (ball centre, body units)
+var dribble_chase := Vector3.ZERO   # the step toward a bounce coming up away from the hand (m/s)
+var dribble_reach := 0.0            # how hard the dribbling hand is reaching for the bounce (0-1)
+var ball_act := {}          # a shot or pass called with the dribble away: done once the hand has it
 var dribble_palm_at := Vector3.ZERO   # while it's away: where the palm waits for it (body units, as the ball centre it would hold)
 var _free_kind := ""         # "dribble" or "spin": what decides when the hand takes it back
 var _catch_off := Vector3.ZERO   # caught away from the pocket: the hand brings it in (body units)
@@ -532,6 +536,8 @@ func sim(dt: float, inp) -> void:
 		# the ball is on its way to the floor and back: the body can't cut or
 		# stop away from it until it's back in the hand
 		vel = _free_vel + (vel - _free_vel).limit_length(FREE_DV)
+		# and on its way back up he goes to meet it
+		vel += dribble_chase
 	pos += vel * dt
 	pos.x = clampf(pos.x, -Court.HALF_L - 0.8, Court.HALF_L + 0.8)
 	pos.z = clampf(pos.z, -Court.HALF_W - 0.8, Court.HALF_W + 0.8)
@@ -588,6 +594,19 @@ func contest_jump() -> void:
 
 func begin_shot(kind: String, by_stick: bool) -> void:
 	shooting.begin_shot(kind, by_stick)
+
+
+## The hand has the bounce back: a shot or pass called while it was away goes now.
+func ball_acts_on_catch() -> void:
+	var a := ball_act
+	ball_act = {}
+	if a.is_empty() or game.sim_time - float(a["at"]) > 0.6 or state != State.NORMAL:
+		return
+	if a["kind"] == "shot":
+		shooting.begin_shot(a["shot"], a["stick"])
+	elif game.do_pass(self, a["target"], a["dir"], a["pass"]):
+		posting = false
+		set_state(State.PASSING)
 
 
 func jump_time() -> float:

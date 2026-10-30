@@ -17,6 +17,10 @@ func _init(owner_node: Game) -> void:
 ## (RB + right stick). target_idx picks a teammate (icon pass); -1 picks the
 ## one most in line with dir.
 func do_pass(p, target_idx: int, dir: Vector3, kind := "chest") -> bool:
+	if p.dribble_free:
+		# the ball is on its bounce: it can only be thrown once it's in his hand
+		p.ball_act = {"kind": "pass", "target": target_idx, "dir": dir, "pass": kind, "at": g.sim_time}
+		return false
 	var mates: Array = g.teams[p.team]
 	if kind == "alley":
 		return _alley_pass(p)

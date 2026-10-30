@@ -162,6 +162,7 @@ var move_clip: MoveLayer
 var hang_fall: HangAndFall
 var ragdoll_layer: RagdollLayer
 var snap_guard := SnapGuard.new()
+var _w_dribble_lean := 0.0
 ## The finished pose in the world, this frame and the one before (a ragdoll
 ## starts from them): the RigFrame point names, sides as [left, right].
 var world_pose := {}
@@ -307,6 +308,8 @@ func _blend_weights(fr: RigFrame, dt: float) -> void:
 		t_crouch = 0.5          # low with the ball: knees bent, hips back
 		if p.posting or p.protecting:
 			t_crouch = 0.7
+		# a low dribble takes him down to it, so the hand can meet the bounce
+		t_crouch = maxf(t_crouch, clampf(remap(p.dribble_top, p.DRIBBLE_TOP, 0.68, 0.5, 0.95), 0.5, 0.95))
 	if fr.st == S_SHOOTING:
 		t_def = 0.0
 		t_crouch = 0.55 if (p.state_t < JUMP_DIP and not fr.air) else 0.0
@@ -459,6 +462,21 @@ func _reach_lean(fr: RigFrame, dt: float) -> void:
 	var p = player
 	var g = p.game
 	_w_reach_lean = RigMath.approach(_w_reach_lean, 1.0 if fr.st == S_CONTEST and fr.air else 0.0, 7.0, dt)
+	_w_dribble_lean = RigMath.approach(_w_dribble_lean, p.dribble_reach if p.dribble_free else 0.0, 14.0, dt)
+	if _w_dribble_lean > 0.01:
+		# a bounce coming up out of reach: he leans and drops the shoulder to it
+		var k := 1 if p.dribble_hand() > 0.0 else 0
+		var bl2: Vector3 = fr.inv0 * g.ball.position
+		var off2 := Vector3(bl2.x - fr.sh[k].x, 0.0, bl2.z - fr.sh[k].z)
+		var past := off2.length() - 0.3
+		if past > 0.0:
+			var ang2 := clampf(past * 0.9, 0.0, 0.45) * _w_dribble_lean
+			var rot2 := Basis(Vector3.UP.cross(off2.normalized()), ang2)
+			fr.chest = fr.pelvis + rot2 * (fr.chest - fr.pelvis)
+			fr.neck = fr.pelvis + rot2 * (fr.neck - fr.pelvis)
+			fr.head = fr.pelvis + rot2 * (fr.head - fr.pelvis)
+			fr.sh[0] = fr.pelvis + rot2 * (fr.sh[0] - fr.pelvis)
+			fr.sh[1] = fr.pelvis + rot2 * (fr.sh[1] - fr.pelvis)
 	if _w_reach_lean > 0.01 and g.ball.holder != p:
 		var bl: Vector3 = fr.inv0 * p.predict_ball(0.1)
 		var off := Vector3(bl.x - fr.chest.x, 0.0, bl.z - fr.chest.z)

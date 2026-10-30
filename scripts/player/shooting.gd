@@ -111,6 +111,10 @@ func start_shot_stick(inp, _move3: Vector3, stick: Vector3) -> void:
 
 
 func begin_shot(kind: String, by_stick: bool) -> void:
+	if p.dribble_free:
+		# the ball is on its bounce: he can only go up with it once it's in his hand
+		p.ball_act = {"kind": "shot", "shot": kind, "stick": by_stick, "at": p.game.sim_time}
+		return
 	p.set_state(Player.State.SHOOTING)
 	p.shot_type = kind
 	p.shot_by_stick = by_stick

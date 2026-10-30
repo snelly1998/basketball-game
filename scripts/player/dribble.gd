@@ -13,9 +13,14 @@ const Player = preload("res://scripts/player.gd")
 const BALL_R := 0.12
 const DRIBBLE_E := 0.8       # the ball keeps this share of its speed off the floor
 const FLOOR_KEEP := 0.6     # share of its speed along the floor a spinless ball keeps off a bounce (Jolt, measured)
+const MEET_FROM := 0.45     # metres below the waiting palm the rising bounce draws the hand down to it
+const HAND_TOUCH := 0.12    # metres off the palm a ball counts as in the hand
+const CHASE_T := 0.2        # seconds ahead the dribbler aims to have the pocket under a stray bounce
+const CHASE_MAX := 1.6      # m/s of extra step he can put into it
 const CATCH_REACH := 0.75    # metres from the pocket a hand can still reach a bounce (leaning, arm out)
 
 var p: Player
+var _came_up := false      # the bounce is off the floor and on its way back up
 
 
 func _init(owner_node: Player) -> void:
@@ -119,9 +124,7 @@ func update_ball_local(dt: float) -> void:
 		if p.dribble_free:
 			p.dribble_free = false
 		return
-	if p.dribble_free and (p.state != Player.State.NORMAL or p.game.inbounder == p):
-		# picked up mid-bounce for a shot or a pass: the hands take it from
-		# wherever it is (the gather starts there)
+	if p.dribble_free and p.game.inbounder == p:
 		take_back(Vector3.ZERO)
 	if p.state == Player.State.SHOOTING:
 		if p.shot_released:
@@ -175,14 +178,15 @@ func update_ball_local(dt: float) -> void:
 	var top := Player.DRIBBLE_TOP
 	var near: float = p.game.nearest_opponent_dist(p)
 	if near < 2.5:
-		top = 0.74
+		top = 0.77
 	if near < 1.1 and not p.crossing:
 		# in traffic: a low, quick dribble, so the ball is away for less time
-		top = 0.62
+		top = 0.68
 		freq = maxf(freq, 2.0)
 	if p.posting or p.protecting:
-		top = 0.62
+		top = 0.68
 		freq = 1.9
+	p.dribble_top = top
 	var prev := p.dribble_phase
 	# hesitations, spins and stepbacks palm the ball at the top for a beat
 	var hold := p.move_kind != "" and not (p.move_kind == "HESITATION" and p.move_t > 0.3)
@@ -325,24 +329,46 @@ func update_ball_local(dt: float) -> void:
 		if p._free_kind == "spin":
 			back = p.move_kind == "" or p.move_t >= float(Player.MOVES[p.move_kind]["t"]) * 0.92
 		var off_m := (local - target).length() * p.size
-		if back and off_m > CATCH_REACH and p._free_t < float(db["tf"]) + 0.3 and off_m < 1.4:
-			# not there yet: the rhythm waits for the ball and the hand reaches for it
-			back = false
-			if p._free_kind == "dribble":
-				p.dribble_phase = minf(p.dribble_phase, catch_u)
+		# the palm waits above where it takes the ball and, as the bounce comes
+		# up within reach, comes down onto it: the ball only turns round once
+		# the hand is really on it
+		var wait := Vector3(target.x, maxf(palm_y, local.y), target.z)
+		var meet := 0.0
+		if p.game.ball.vel.y > 0.0:
+			_came_up = true
+		if _came_up and p.game.ball.vel.y > -1.5 and off_m < CATCH_REACH:
+			meet = clampf(1.0 - (wait.y - local.y) * p.size / MEET_FROM, 0.0, 1.0)
+		p.dribble_palm_at = wait.lerp(local, meet * meet * (3.0 - 2.0 * meet))
+		p.dribble_reach = meet
+		p.dribble_chase = Vector3.ZERO
+		if _came_up and off_m > 0.1:
+			# the bounce came up away from the pocket: a step to it
+			var w_ball: Vector3 = p.game.ball.position
+			var pocket_w: Vector3 = p.global_transform * (target * p.size)
+			var miss := Vector3(w_ball.x - pocket_w.x, 0.0, w_ball.z - pocket_w.z)
+			var bv: Vector3 = p.game.ball.vel
+			miss += Vector3(bv.x - p.vel.x, 0.0, bv.z - p.vel.z) * CHASE_T
+			p.dribble_chase = (miss / CHASE_T).limit_length(CHASE_MAX)
+		var on_hand := _hand_on_ball(dt)
+		if back and not on_hand:
+			if p._free_t < float(db["tf"]) + 0.3 and off_m < 1.4:
+				# not in the hand yet: the rhythm waits for the ball
+				back = false
+				if p._free_kind == "dribble":
+					p.dribble_phase = minf(p.dribble_phase, catch_u)
+			else:
+				if OS.has_environment("DRIBBLE_DEBUG"):
+					print("lose %s off %.3f m d=%s spd %.2f %s" % [p._free_kind, off_m, ((local - target) * p.size).snapped(Vector3.ONE * 0.01), p.vel.length(), p.cross_style if p.crossing else ""])
+				_lose_handle()
+				return
 		if not back:
 			p.ball_local = local
 			p.dribble_palm_dy = maxf(palm_y - local.y, 0.0)
-			p.dribble_palm_at = Vector3(target.x, maxf(palm_y, local.y), target.z)
-			return
-		if off_m > CATCH_REACH:
-			if OS.has_environment("DRIBBLE_DEBUG"):
-				print("lose %s off %.3f m d=%s spd %.2f %s" % [p._free_kind, off_m, ((local - target) * p.size).snapped(Vector3.ONE * 0.01), p.vel.length(), p.cross_style if p.crossing else ""])
-			_lose_handle()
 			return
 		if OS.has_environment("DRIBBLE_DEBUG"):
 			print("catch %s off %.3f m d=%s spd %.2f" % [p._free_kind, off_m, ((local - target) * p.size).snapped(Vector3.ONE * 0.01), p.vel.length()])
 		take_back(local - target)
+		p.ball_acts_on_catch()
 	elif p.move_kind == "SPIN" or p.move_kind == "POST SPIN":
 		if p.spin_loose and p._catch_t >= 1.0:
 			_release_spin()
@@ -426,6 +452,7 @@ func _body_travel(t: float) -> Vector3:
 
 
 func _launch(v: Vector3, kind: String) -> void:
+	_came_up = false
 	p._free_vel = p.vel
 	p._free_t = 0.0
 	var ball = p.game.ball
@@ -439,6 +466,8 @@ func _launch(v: Vector3, kind: String) -> void:
 ## The hand has it again. off: how far from the pocket it was taken (body
 ## units), which the hand then brings in.
 func take_back(off: Vector3) -> void:
+	p.dribble_chase = Vector3.ZERO
+	p.dribble_reach = 0.0
 	p.dribble_free = false
 	p.game.ball.dribble_free = false
 	p._catch_off = off
@@ -448,6 +477,8 @@ func take_back(off: Vector3) -> void:
 ## or a defender sent it off): it's anybody's ball.
 func _lose_handle() -> void:
 	var g = p.game
+	p.dribble_chase = Vector3.ZERO
+	p.dribble_reach = 0.0
 	p.dribble_free = false
 	g.ball.dribble_free = false
 	g.ball.holder = null
@@ -459,6 +490,18 @@ func _lose_handle() -> void:
 	g.show_banner("LOST THE HANDLE", 1.0)
 	if g.autoplay:
 		print("  lost handle t%d %s" % [p.team, p.role])
+
+
+## The dribbling hand is on the ball: the palm (just above the hand's centre
+## as the arms hold it) within HAND_TOUCH of the top of the ball.
+func _hand_on_ball(dt: float) -> bool:
+	if p.rig == null:
+		return true
+	var k := 1 if p.dribble_hand() > 0.0 else 0
+	# the hand as drawn last frame, carried on to now
+	var palm: Vector3 = p.rig.hand_world[k] + p.rig.hand_vel[k] * dt
+	var ball_top: Vector3 = p.game.ball.position + Vector3(0.0, BALL_R + 0.01 * p.size, 0.0)
+	return palm.distance_to(ball_top) < HAND_TOUCH * p.size
 
 
 func _ball_now_local() -> Vector3:
