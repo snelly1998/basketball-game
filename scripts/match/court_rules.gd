@@ -38,10 +38,12 @@ func cpu_line_sense(inputs: Dictionary) -> void:
 	var m := Vector2(inp.move.x, inp.move.y)
 	var lim_x := Court.HALF_L - 0.9
 	var lim_z := Court.HALF_W - 0.9
-	if absf(h.pos.x) > lim_x and m.x * signf(h.pos.x) > 0.0:
-		m.x = -signf(h.pos.x) * 0.3
-	if absf(h.pos.z) > lim_z and m.y * signf(h.pos.z) > 0.0:
-		m.y = -signf(h.pos.z) * 0.3
+	# where his momentum is taking him, not just where he is
+	var ahead: Vector3 = h.pos + Vector3(h.vel.x, 0.0, h.vel.z) * 0.3
+	if absf(ahead.x) > lim_x and m.x * signf(ahead.x) >= 0.0:
+		m.x = -signf(ahead.x) * 0.5
+	if absf(ahead.z) > lim_z and m.y * signf(ahead.z) >= 0.0:
+		m.y = -signf(ahead.z) * 0.5
 	var side := float(g.attack_side(h.team))
 	if g.frontcourt and h.team == g.offense and h.pos.x * side < 1.2 and m.x * side < 0.0:
 		m.x = side * 0.3
@@ -54,7 +56,7 @@ func check_court_rules(dt: float) -> void:
 	if h != null and h != g.inbounder and h.jump_y < 0.02:
 		if absf(h.pos.x) > Court.HALF_L - 0.05 or absf(h.pos.z) > Court.HALF_W - 0.05:
 			if g.autoplay:
-				print("  stepped out t%d %s at %.2f,%.2f state %s move %s" % [h.team, h.role, h.pos.x, h.pos.z, h.state, h.move_kind])
+				print("  stepped out t%d %s at %.2f,%.2f state %s move %s held %.2f still %s vel %s tgt %s" % [h.team, h.role, h.pos.x, h.pos.z, h.state, h.move_kind, h.held_t, h.ball_still, str(h.vel), str(g.ai.memory(h)["target"])])
 			g.possession.dead_ball(1 - h.team, h.pos, 1.0, "OUT OF BOUNDS")
 			return
 	if g.inbounder != null:

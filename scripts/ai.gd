@@ -72,6 +72,8 @@ func think(p, g, dt: float):
 			return inp
 	if holder == null and p.alley_t > 0.0:
 		offense.alley_run(p, inp)
+	elif holder == null and g.ball.is_pass and g.ball.pass_to != null and not g.ball.in_shot:
+		_pass_in_air(p, g, inp)
 	elif holder == null:
 		rebounding.loose_ball(p, g, inp, m)
 	elif holder.team == p.team:
@@ -99,7 +101,10 @@ func inbound_role(p, g) -> int:
 	return -1
 
 
-func seek(p, target: Vector3, inp, arrive := 0.35, sprint_dist := 5.0) -> void:
+## Run to target. With chop = true he gets there under control: once his
+## stopping distance reaches the target he stops pushing and chops his steps
+## (a closeout that doesn't fly past, or into, the man).
+func seek(p, target: Vector3, inp, arrive := 0.35, sprint_dist := 5.0, chop := false) -> void:
 	var d := Vector3(target.x - p.pos.x, 0.0, target.z - p.pos.z)
 	var l := d.length()
 	if l < arrive:
@@ -107,7 +112,13 @@ func seek(p, target: Vector3, inp, arrive := 0.35, sprint_dist := 5.0) -> void:
 		return
 	var mag := clampf(l / 1.2, 0.3, 1.0)
 	inp.move = Vector2(d.x, d.z) / l * mag
-	inp.sprint = l > sprint_dist
+	# tired legs pace themselves: only a long way off is worth a sprint
+	inp.sprint = l > sprint_dist * (1.0 if p.energy > 0.35 else 1.8)
+	if chop:
+		var spd := Vector2(p.vel.x, p.vel.z).length()
+		if spd * spd / (2.0 * 11.0) > l - arrive:
+			inp.sprint = false
+			inp.move *= 0.25
 
 
 func nearest_opp_dist(p, g, from := Vector3.INF) -> float:
@@ -116,3 +127,44 @@ func nearest_opp_dist(p, g, from := Vector3.INF) -> float:
 	for o in g.teams[1 - p.team]:
 		best = minf(best, Geom.flat_dist(at, o.pos))
 	return best
+
+
+## A pass in the air is not a loose ball: the man it's thrown to goes to meet
+## it where it was aimed, his teammates keep their spots, and only a defender
+## close to its path goes for it; the rest of the defence holds the zone.
+func _pass_in_air(p, g, inp) -> void:
+	var r = g.ball.pass_to
+	var ball = g.ball
+	if p == r:
+		var aim: Vector3 = ball.pass_aim if ball.pass_aim != Vector3.INF else p.pos
+		seek(p, aim, inp, 0.15, 3.0)
+		return
+	if p.team == r.team:
+		seek(p, Formations.spot_for(p.team, p.idx, g), inp, 0.5, 5.0)
+		return
+	# defence: jump the lane if the ball's path comes within reach in time
+	var a := Geom.flat(ball.position)
+	var b: Vector3 = Geom.flat(ball.pass_aim) if ball.pass_aim != Vector3.INF else Geom.flat(r.pos)
+	var ab := b - a
+	var u := 0.0 if ab.length_squared() < 0.01 else clampf((Geom.flat(p.pos) - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
+	var on_path: Vector3 = a + ab * u
+	var fv := Vector2(ball.vel.x, ball.vel.z).length()
+	var t_ball := (ab.length() * u) / maxf(fv, 1.0)
+	var gap := Geom.flat_dist(p.pos, on_path)
+	if gap < 0.6 + t_ball * 4.0 and u < 0.95:
+		seek(p, on_path, inp, 0.05, 0.5)
+		return
+	# the zone man whose area the catch is in closes out on the catch: sprint,
+	# then chop the steps at the end so he doesn't fly by
+	var closer := 0
+	var cbest := INF
+	for t in g.teams[p.team]:
+		var dz := Geom.flat_dist(Formations.zone_spot(r.team, t.idx, g), b)
+		if dz < cbest:
+			cbest = dz
+			closer = t.idx
+	if closer == p.idx and Geom.flat_dist(b, g.hoop_of(r.team)) < 10.5:
+		var dh := Geom.flat(g.hoop_of(r.team) - b).normalized()
+		seek(p, b + dh * 1.1, inp, 0.2, 2.0, true)
+		return
+	seek(p, Formations.zone_spot(r.team, p.idx, g), inp, 0.5, 4.0)

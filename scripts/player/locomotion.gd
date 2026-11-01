@@ -61,7 +61,7 @@ func locomote(target: Vector3, dt: float, defending: bool) -> void:
 	var want_spd := want * lerpf(1.0, 0.6, clampf(absf(ang) / (PI * 0.6), 0.0, 1.0))
 	var a := brake
 	if want_spd > spd:
-		a = (ACCEL_JOG if spd < Player.RUN_SPEED * p.speed_k * 0.9 else ACCEL_SPRINT) * p.burst_k
+		a = (ACCEL_JOG if spd < Player.RUN_SPEED * p.speed_k * 0.9 else ACCEL_SPRINT) * p.burst_k * p.stamina.burst_mult()
 		if defending:
 			a *= 1.2
 	spd = move_toward(spd, want_spd, a * dt)

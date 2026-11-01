@@ -188,6 +188,12 @@ func _draw_user_tag() -> void:
 	var col: Color = game.TEAM_COLORS[p.team]
 	draw_colored_polygon(PackedVector2Array([sp + Vector2(-9, -12), sp + Vector2(9, -12), sp + Vector2(0, 0)]), col.lightened(0.3))
 	_text(sp + Vector2(-40, -18), "#%d %s" % [p.number, p.role], 13, C_TEXT, HORIZONTAL_ALIGNMENT_CENTER, 80)
+	# stamina: green when fresh, yellow then red as the legs go
+	var e: float = p.energy
+	var bar := Rect2(sp + Vector2(-22, -28), Vector2(44, 4))
+	draw_rect(bar, Color(0, 0, 0, 0.55))
+	var ecol := Color(0.3, 0.9, 0.4) if e > 0.55 else (Color(1.0, 0.8, 0.2) if e > 0.3 else Color(1.0, 0.3, 0.25))
+	draw_rect(Rect2(bar.position, Vector2(44.0 * e, 4)), ecol)
 
 
 ## Dribble move names under your player, and SCREEN / ROLL over screeners.

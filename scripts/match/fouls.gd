@@ -166,6 +166,7 @@ func ft_line_up() -> void:
 	g.ball.is_pass = false
 	g.ball.rim_touched = false
 	g.ball.last_touch_team = team
+	sh.from_pass = false
 	sh.on_catch(sh.global_transform * Vector3(0.3, 1.0, 0.3))
 	g.ft["t"] = 0.0
 	g.ft["released"] = false

@@ -122,6 +122,8 @@ func begin_shot(kind: String, by_stick: bool) -> void:
 	p.shot_released = false
 	p.shot_jumped = false
 	p.shot_contact = 0.0
+	p.shot_speed = Vector2(p.vel.x, p.vel.z).length()
+	p.shot_cas = p.from_pass and p.held_t < 1.2 and p.last_move_t > p.held_t
 	p.ai_release_at = p.game.GREEN_CENTER - 0.02 + randfn(0.0, p.skill_sigma)
 	p._gather_from = p.ball_local
 	p.crossing = false
@@ -195,6 +197,8 @@ func update_shot(inp, shoot_edge: bool, stick_on: bool) -> void:
 	if not p.shot_jumped and not p.shot_released and p.state_t >= jt:
 		p.shot_jumped = true
 		p.vy = p.shot_params()["vy"]
+		if p.vy > 0.0:
+			p.stamina.spend(p.stamina.JUMP_COST)
 		if p.shot_type == "FADEAWAY" or p.shot_type == "POST FADE":
 			p.vel = -p.hoop_dir() * 2.4
 	var holding: bool = stick_on if p.shot_by_stick else inp.shoot

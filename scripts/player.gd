@@ -9,6 +9,7 @@ extends Node3D
 ##   dribble     the bounce as real physics, the ball through every move
 ##   shooting    picking the shot, the gather, the jump, the release, fakes
 ##   guarding    swipes for the ball, block and contest jumps
+##   stamina     sprinting tires you out: slower legs, a shakier release
 
 const StickFigure = preload("res://scripts/stick_figure.gd")
 const Court = preload("res://scripts/court.gd")
@@ -17,6 +18,7 @@ const Moves = preload("res://scripts/player/moves.gd")
 const Shooting = preload("res://scripts/player/shooting.gd")
 const Dribble = preload("res://scripts/player/dribble.gd")
 const Guarding = preload("res://scripts/player/guarding.gd")
+const Stamina = preload("res://scripts/player/stamina.gd")
 
 enum State { NORMAL, SHOOTING, CONTEST, STEAL, PASSING }
 
@@ -204,6 +206,12 @@ var body := "malcolm"
 var size := 1.0             # body scale against the standard figure
 var speed_k := 1.0
 var burst_k := 1.0
+var energy := 1.0           # stamina, 1 = fresh (scripts/player/stamina.gd)
+var held_t := 99.0          # seconds since this player caught the ball
+var from_pass := false      # the ball he holds came to him on a pass (catch-and-shoot)
+var ball_still := false     # caught and not put on the floor yet: both hands on it, feet set (no travel)
+var shot_speed := 0.0       # how fast he was moving when the shot started
+var shot_cas := false       # this shot is a catch-and-shoot (off a pass, no dribble move)
 
 # the components
 var locomotion: Locomotion
@@ -211,6 +219,7 @@ var moves: Moves
 var shooting: Shooting
 var dribble: Dribble
 var guarding: Guarding
+var stamina: Stamina
 
 
 func _init() -> void:
@@ -219,6 +228,7 @@ func _init() -> void:
 	shooting = Shooting.new(self)
 	dribble = Dribble.new(self)
 	guarding = Guarding.new(self)
+	stamina = Stamina.new(self)
 
 
 func setup(p_team: int, p_idx: int, p_game, color: Color) -> void:
@@ -298,6 +308,8 @@ func dribble_hand() -> float:
 func on_catch(world_pos: Vector3) -> void:
 	_catch_local = to_local(world_pos) / size
 	_catch_t = 0.0
+	held_t = 0.0
+	ball_still = true
 	_settle_t = 1.0
 	dribble_phase = 0.0
 	crossing = false
@@ -381,6 +393,7 @@ func sim(dt: float, inp) -> void:
 	_buffer_t = maxf(0.0, _buffer_t - dt)
 	last_move_t += dt
 	_down_tap_t += dt
+	held_t += dt
 	alley_t = maxf(0.0, alley_t - dt)
 	if screen_t > 0.0:
 		screen_t -= dt
@@ -446,6 +459,11 @@ func sim(dt: float, inp) -> void:
 			if state_t >= 0.28:
 				set_state(State.NORMAL)
 
+	# a caught ball stays in the hands until he puts it on the floor: moving,
+	# a dribble move or posting up starts the dribble
+	if ball_still and (not has_ball() or move3.length() > 0.2 or inp.stick_flick.length() > 0.5 \
+			or inp.cross_pressed or inp.stick_spin or posting or protecting or state == State.SHOOTING):
+		ball_still = false
 	if has_ball() and state == State.NORMAL:
 		if posting:
 			moves.read_post_moves(inp, move3)
@@ -453,7 +471,7 @@ func sim(dt: float, inp) -> void:
 			moves.read_dribble_moves(inp, move3)
 
 	# movement
-	var speed := (SPRINT_SPEED if inp.sprint else RUN_SPEED) * speed_k
+	var speed := (SPRINT_SPEED if inp.sprint else RUN_SPEED) * speed_k * stamina.speed_mult()
 	if has_ball():
 		speed *= 0.92
 	if protecting:
@@ -463,6 +481,8 @@ func sim(dt: float, inp) -> void:
 	elif hands_up:
 		speed *= 0.85
 	var target := move3 * speed
+	if ball_still and has_ball():
+		target = Vector3.ZERO      # holding it: feet stay put (pivoting only)
 	var accel := ACCEL
 	var free_run := true        # normal running uses momentum; set moves don't
 	if posting:
@@ -557,6 +577,7 @@ func sim(dt: float, inp) -> void:
 				land_t = 0.08 + 0.14 * minf(_air_peak, 1.0)
 			_air_peak = 0.0
 
+	stamina.update(dt)
 	moves.update_move_timer(dt)
 	locomotion.update_facing(dt)
 	sync_transform()

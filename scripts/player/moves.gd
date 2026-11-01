@@ -26,6 +26,7 @@ func classify_flick(flick: Vector3) -> String:
 
 func _begin_move(kind: String) -> void:
 	p.move_cd = 0.3
+	p.stamina.spend(p.stamina.MOVE_COST)
 	p.last_move = kind
 	p.last_move_t = 0.0
 	match kind:
