@@ -167,6 +167,7 @@ var _catch_off := Vector3.ZERO   # caught away from the pocket: the hand brings 
 var _free_vel := Vector3.ZERO    # body velocity when the ball left the hand
 var _free_t := 0.0               # seconds the ball has been out of the hand
 var want_vel := Vector3.ZERO     # where the stick is taking the body this tick
+var face_want := 0.0             # the yaw update_facing is turning toward
 const FREE_DV := 1.3             # the most the body's velocity changes while the dribble is away
 var _settle_from := Vector2.ZERO   # where a move left the ball (lateral, forward), easing back to the pocket
 var _settle_t := 1.0
@@ -493,7 +494,10 @@ func sim(dt: float, inp) -> void:
 			accel = 30.0         # then explode
 		free_run = false
 	elif move_kind == "SPIN":
-		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9 * speed_k
+		# round the planted foot first, then out the new way
+		var k := clampf(move_t / float(MOVES["SPIN"]["t"]), 0.0, 1.0)
+		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9 * speed_k \
+			* lerpf(0.3, 1.0, smoothstep(0.4, 0.8, k))
 		accel = 14.0
 		free_run = false
 	elif move_kind == "POST SPIN":

@@ -7,6 +7,7 @@ const Hud = preload("res://scripts/hud.gd")
 const Court = preload("res://scripts/court.gd")
 const TeamMenu = preload("res://scripts/team_menu.gd")
 const Player = preload("res://scripts/player.gd")
+const StickFigure = preload("res://scripts/stick_figure.gd")
 
 const SIM_HZ := 60.0
 
@@ -26,6 +27,7 @@ const CAM_NAMES := ["BROADCAST", "DRIVE", "CLOSE", "FOLLOW", "FIXED"]
 var fixed_at := Vector3.ZERO
 var fixed_look := Vector3.ZERO
 var follow_off := Vector3(0.0, 1.4, 6.5)   # --camera=follow: fixed offset from the player being shown
+var follow_idx := -1                       # --follow=N: follow players[N] instead of the user or the ball
 var cam_mode: int = CamMode.BROADCAST
 var _prev_cam_key := false
 var _look := Vector3.ZERO
@@ -54,6 +56,8 @@ func _ready() -> void:
 	for a in args:
 		if a.begins_with("--seed="):
 			seed(int(a.substr(7)))        # same seed, same game (with --fixed-fps 60)
+		if a == "--mm=off":
+			StickFigure.use_mm = false    # off-ball bodies from the old loop blends
 	Engine.physics_ticks_per_second = int(SIM_HZ)
 	Engine.max_physics_steps_per_frame = 64
 	_build_environment()
@@ -147,6 +151,8 @@ func _start(args: PackedStringArray, home: Array, away: Array) -> void:
 				var v: PackedFloat64Array = a.get_slice(":", 1).split_floats(",")
 				if v.size() == 3:
 					follow_off = Vector3(v[0], v[1], v[2])
+		if a.begins_with("--follow="):
+			follow_idx = int(a.substr(9))
 		if a == "--showcase":
 			showcase = true
 			hud.show_help = false
@@ -359,6 +365,8 @@ func _update_camera(delta: float) -> void:
 		look = fixed_look
 	elif cam_mode == CamMode.FOLLOW:
 		var who = game.user_player if game.user_player != null else game.ball.holder
+		if follow_idx >= 0 and follow_idx < game.players.size():
+			who = game.players[follow_idx]
 		var at: Vector3 = who.pos if who != null else _focus
 		var up: float = who.jump_y if who != null else 0.0
 		desired = Vector3(at.x, up * 0.6, at.z) + follow_off

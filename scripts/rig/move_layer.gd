@@ -28,6 +28,17 @@ const DRIBBLE_KEYS := {
 		"pitch": [[0.0, 0.0], [0.5, 0.1], [1.0, 0.07]],
 		"roll": [[0.0, 0.0], [0.5, -0.1], [1.0, -0.05]],
 		"step": {"foot": -1.0, "u0": 0.05, "u1": 0.5, "to": Vector3(-0.32, 0.0, 0.12)}},
+	# a spin, as it's done: drop low on a wide base, pivot on the ball of
+	# one foot while the other swings back round behind it (the back turned
+	# into the defender), land it, then pivot on that one while the first
+	# foot comes round and steps out the new way. The body stays low, leaned
+	# over the ball, the whole way round.
+	"SPIN": {
+		"pelvis": [[0.0, Vector3.ZERO], [0.12, Vector3(0.0, -0.11, 0.0)], [0.5, Vector3(0.0, -0.13, 0.0)],
+			[0.85, Vector3(0.0, -0.1, 0.0)], [1.0, Vector3(0.0, -0.05, 0.0)]],
+		"pitch": [[0.0, 0.0], [0.12, 0.2], [0.5, 0.24], [0.85, 0.2], [1.0, 0.1]],
+		"roll": [[0.0, 0.0], [1.0, 0.0]],
+		"swings": [[0.06, 0.5], [0.5, 0.9]]},
 	"HESITATION": {
 		"pelvis": [[0.0, Vector3.ZERO], [0.25, Vector3(0.0, 0.04, -0.04)], [0.4, Vector3(0.0, 0.03, -0.03)],
 			[0.55, Vector3(0.0, -0.08, 0.05)], [1.0, Vector3(0.0, -0.03, 0.02)]],
@@ -53,6 +64,9 @@ func dribble_move(dt: float, st: int, air: bool) -> void:
 			kind = p.cross_style
 			if p.crossing:
 				u = clampf((p.dribble_phase - p._cross_start) / maxf(1.0 - p._cross_start, 0.01), 0.0, 1.0)
+		elif p.move_kind == "SPIN":
+			kind = "SPIN"
+			u = clampf(p.move_t / float(p.MOVES["SPIN"]["t"]), 0.0, 1.0)
 		elif p.move_kind == "HESITATION":
 			kind = "HESITATION"
 			var t: float = p.move_t
@@ -66,6 +80,9 @@ func dribble_move(dt: float, st: int, air: bool) -> void:
 			# at speed the running feet carry on; near standing the move steps
 			# (walking, the trailing foot catches up with a recovery step)
 			rig._dm_feet = Vector2(p.vel.x, p.vel.z).length() < 2.0 and DRIBBLE_KEYS[kind].has("step")
+			if kind == "SPIN":
+				rig._dm_feet = true
+				rig._sp_piv = -1
 			rig._dm_to = [Vector3.INF, Vector3.INF]
 			for i in 2:
 				if rig._foot_swing[i] != -1.0:
@@ -97,6 +114,8 @@ func dm_layer() -> Dictionary:
 ## A foot during a dribble move near standing: planted, or taking the move's
 ## one step (lifted in an arc) to its spot beside or ahead of the body.
 func dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vector3:
+	if rig._dm_kind == "SPIN":
+		return spin_foot(i, s, to_local)
 	var st: Dictionary = DRIBBLE_KEYS[rig._dm_kind]["step"]
 	var mine: bool = is_equal_approx(s, float(st["foot"]) * rig._dm_s)
 	if mine and rig._dm_u >= float(st["u0"]):
@@ -142,3 +161,48 @@ func dm_foot(i: int, s: float, xf: Transform3D, to_local: Transform3D) -> Vector
 				return to_local * w
 	rig._foot_swing[i] = -1.0
 	return to_local * rig._foot_lock[i]
+
+
+## A foot through a spin: the first pivot foot is the one the turn would
+## carry forward, so the other swings back first (a reverse pivot). A
+## swinging foot goes round the planted one as the body turns, held a
+## stance apart, lifted a little, and carried on with the body's travel.
+func spin_foot(i: int, s: float, to_local: Transform3D) -> Vector3:
+	var p = rig.player
+	var sw: Array = DRIBBLE_KEYS["SPIN"]["swings"]
+	if rig._sp_piv < 0:
+		var turn := -signf(p.dribble_side) if p.dribble_side != 0.0 else 1.0
+		var fwd: Vector3 = p.forward_vec()
+		var d: Vector3 = rig._foot_lock[1] - rig._foot_lock[0]
+		# foot 1 swung round foot 0 by a little of the turn: back means foot 0 pivots
+		rig._sp_piv = 0 if (Basis(Vector3.UP, turn * 0.3) * d - d).dot(fwd) < 0.0 else 1
+		rig._sp_turn = turn
+		rig._sp_a0 = [INF, INF]
+	# which swing this foot takes: the non-pivot foot first, then the pivot
+	var n := 0 if i != rig._sp_piv else 1
+	var u0: float = sw[n][0]
+	var u1: float = sw[n][1]
+	if rig._dm_u < u0 or rig._sp_a0[i] == -INF:
+		rig._foot_swing[i] = -1.0
+		return to_local * rig._foot_lock[i]
+	var plant: Vector3 = rig._foot_lock[1 - i]
+	if rig._sp_a0[i] == INF:
+		rig._sp_a0[i] = p.spin_angle
+		rig._dm_from[i] = rig._foot_lock[i] - plant
+		rig._sp_pos0 = p.pos
+	var k := clampf((rig._dm_u - u0) / maxf(u1 - u0, 0.01), 0.0, 1.0)
+	var off: Vector3 = Basis(Vector3.UP, p.spin_angle - rig._sp_a0[i]) * rig._dm_from[i]
+	off.y = 0.0
+	var r := off.length()
+	if r > 0.01:
+		off *= lerpf(r, 0.36, minf(k * 2.0, 1.0)) / r
+	var w: Vector3 = plant + off + (p.pos - rig._sp_pos0) * k * (0.0 if n == 0 else 1.0)
+	w.y = 0.07 + sin(k * PI) * 0.1
+	if k >= 1.0:
+		rig.on_plant(s)
+		rig._foot_lock[i] = Vector3(w.x, 0.07, w.z)
+		rig._foot_swing[i] = -1.0
+		rig._sp_a0[i] = -INF       # down: it stays, and pivots the other round
+		return to_local * rig._foot_lock[i]
+	rig._foot_swing[i] = k * 0.99
+	return to_local * w

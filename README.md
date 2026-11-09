@@ -37,7 +37,7 @@ More options after `--`: `--seed=N` replays the same game (run with
 L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`, `dribble_moves`,
 `still_moves`, `guarded_moves`, `walk_dribble`, `solo_dunk`, `solo_jumper`, `contest_jumper`,
 `solo_moves` (every dribble move, nobody guarding, then a turn-around),
-`foul_layup` (late help flies into a layup), `foul_jumper` (the beaten man
+`off_ball` / `on_ball` (one player without, or with, the ball jogs, stops, cuts, reverses and sprints while his man shadows him; add `--mm=off` for the old loop blends and `--camera=follow --follow=1` to stay on him), `foul_layup` (late help flies into a layup), `foul_jumper` (the beaten man
 runs into a pull-up from behind), `one_on_one` (CPU against
 CPU, one possession at a time, rotating through the lineup) or `lineup` runs a
 set play, and `--zoom=F` tightens the camera. For recordings,
@@ -475,3 +475,22 @@ godot --headless --fixed-fps 60 --path . -s tests/regress_trace.gd -- --seed=1 -
 Not built yet. The game is structured for it: every player, human or CPU, is
 driven by a `PlayerInput` each tick, so a host can run the match and peers only
 send inputs. See [docs/NETWORKING.md](docs/NETWORKING.md) for the plan.
+
+## Motion matching
+
+Every player is posed by motion matching, the technique behind the movement
+in sports games like 2K and FIFA: a few times a second each player searches
+about fifteen minutes of real motion capture (walks, jogs, runs, backpedals,
+side steps, starts, stops and cuts; dribbling forward, back, sideways, through
+turns, drives and feints; defensive slides and zig-zags) for the frame whose
+next second of travel and facing best fits where the game is taking him, and
+whose feet are moving the way his are, then plays on from there. Takes are
+tagged for who may use them (off the ball, with it, guarding it); with the
+ball, takes bouncing it in the same hand match first, and the dribble keeps
+time with the capture's footsteps. Switches between frames are hidden by
+inertialization (the old pose's offset decays away on a spring), so there is
+no crossfade mush. The game still moves the player; the capture only poses
+the body, and physics, IK, dribble moves and shots work as before.
+Defenders and dribblers keep their low stance on top of it.
+See `scripts/mocap/motion_matcher.gd` and `assets/mocap/MOTION_MATCHING.md`
+(sources and credits). `--mm=off` turns it off to compare.
