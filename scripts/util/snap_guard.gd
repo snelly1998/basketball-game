@@ -60,3 +60,24 @@ func filter(key, r: Vector3, dt: float, watch: bool = true) -> Vector3:
 	_out[key] = [out, (out - op[0]) / dt]
 	_off[key] = [o, ov]
 	return out
+
+
+## The point's owner changed (a ball leaving the hand for the physics engine):
+## the drawn point carries on from where it was drawn and eases onto the new
+## path, which is at r moving at v.
+func carry(key, r: Vector3, v: Vector3, dt: float) -> Vector3:
+	if not _out.has(key):
+		return filter(key, r, dt, false)
+	var op: Array = _out[key]
+	var pred: Vector3 = op[0] + op[1] * dt
+	if (pred - r).length() > TELEPORT:
+		_raw[key] = [r, v]
+		_out[key] = [r, v]
+		_off[key] = [Vector3.ZERO, Vector3.ZERO]
+		return r
+	var o: Vector3 = (pred - r).limit_length(MAX_OFF)
+	var ov: Vector3 = (op[1] - v).limit_length(6.0)
+	_raw[key] = [r, v]
+	_out[key] = [r + o, (r + o - op[0]) / dt]
+	_off[key] = [o, ov]
+	return r + o

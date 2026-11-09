@@ -41,6 +41,7 @@ var spin := Vector3.ZERO       # angular velocity to give the body on the next p
 var _pulled_pos := Vector3.INF
 var _pulled_vel := Vector3.ZERO
 var _frozen := true
+var _was_in_hand := false
 var _guard := SnapGuard.new()     # eases the drawn ball over a jump of the holder's hands
 
 
@@ -126,8 +127,15 @@ func pull(dt: float) -> void:
 func push(dt: float) -> void:
 	if holder == null:
 		dribble_free = false
-	# the drawn ball: in the hand it eases over a jump, in flight the engine owns it
-	_mesh.global_position = _guard.filter(0, position, dt, holder != null and not dribble_free)
+	# the drawn ball: in the hand the holder's rig places it on his hands
+	# (draw_held, after his arms are solved); in flight the engine owns it,
+	# and it eases off whatever offset the hands left it with
+	var in_hand: bool = holder != null and not dribble_free
+	if not in_hand:
+		var at := _guard.carry(0, position, vel, dt) if _was_in_hand else _guard.filter(0, position, dt, false)
+		at.y = maxf(at.y, R)
+		_mesh.global_position = at
+	_was_in_hand = in_hand
 	if holder != null and not dribble_free:
 		if not _frozen:
 			body.freeze = true
@@ -154,6 +162,22 @@ func push(dt: float) -> void:
 			body.angular_velocity *= 0.5
 		_pulled_pos = position
 		_pulled_vel = vel
+
+## The held ball as drawn: where the holder's hands have it this frame. A
+## jump (a catch, a hand taking over) is eased, and it never dips into the floor.
+func draw_held(at: Vector3, dt: float) -> Vector3:
+	var out := _guard.filter(0, at, dt, true)
+	out.y = maxf(out.y, R)
+	return out
+
+
+func place_drawn(at: Vector3) -> void:
+	_mesh.global_position = at
+
+
+func drawn_position() -> Vector3:
+	return _mesh.global_position
+
 
 func spin_visual(axis: Vector3, rate: float, dt: float) -> void:
 	if axis.length() > 0.001:

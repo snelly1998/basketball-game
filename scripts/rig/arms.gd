@@ -96,6 +96,7 @@ func place(fr: RigFrame, dt: float) -> void:
 				# back rather than shadowing it down to the floor
 				var pb: Vector3 = p.dribble_palm_at if p.dribble_free else Vector3(ball_l.x, ball_l.y + p.dribble_palm_dy, ball_l.z)
 				rig._contact_last[i] = pb + Vector3(0.0, BALL_R / p.size + 0.01, 0.0)
+		rig._hold[i] = want > 0.0
 		# letting go of the ball after a push or a hand switch, the arm follows
 		# through and eases off; taking it is quick
 		var om := 22.0 if want > rig._contact_w[i] else 10.0
