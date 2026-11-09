@@ -42,8 +42,8 @@ runs into a pull-up from behind), `one_on_one` (CPU against
 CPU, one possession at a time, rotating through the lineup) or `lineup` runs a
 set play, and `--zoom=F` tightens the camera. For recordings,
 `--slowmo=0.34@A-B` plays match time A to B seconds in slow motion (the match
-still steps exactly as at full speed, so it is the same play, with every body
-part blended between steps), and `--camera=fixed:x,y,z,lx,ly,lz` holds a still
+still steps at 60 Hz, so it is the same play; the engine blends every body
+part between steps), and `--camera=fixed:x,y,z,lx,ly,lz` holds a still
 camera.
 
 ## Rules
@@ -312,6 +312,46 @@ hand-built, because a 2K-style player has to go exactly where the stick says.
   deterministic on one machine). `tests/physics_compare.gd` plays a seeded
   match and counts makes, rim-ins, rim-outs, rim and glass hits, stuck balls
   and ragdolls.
+
+### Nothing through anything
+
+What is drawn is kept solid, and `tests/clip_probe.gd` measures it: every
+tick it takes the meshes as placed (each bone a capsule, the head and the ball
+spheres) and counts frames where the ball is inside a body, the floor, the rim
+or the glass, a held ball is off the hands, two players' bones overlap, a
+forearm cuts through its own trunk or the legs cross through each other, or a
+bone is drawn longer or shorter than it is.
+
+```
+godot --headless --fixed-fps 60 --path . -s tests/clip_probe.gd -- --seed=1 --frames=7200 [--verbose] [--scenario=X]
+```
+
+- **Bones keep their length.** The snap guard eases a limb's two ends and the
+  way it bends; the elbow or knee is then solved between them at the bones'
+  own lengths (`StickFigure._smooth_snaps`). The last 3 cm of a limb's reach
+  is eased into (`RigMath.ik`'s `soft`), so a knee doesn't pop as a leg
+  straightens.
+- **Limbs stay out of bodies** (`StickFigure._limbs_clear`). A forearm that
+  would cut through the player's own trunk, head or thigh, or through anyone
+  against him, is held out at the surface; a leg swinging through the other
+  leg, another player's leg or his own dribble goes round it. A planted foot
+  never moves: the knee gives instead. The push is eased in and out so
+  touching doesn't jolt.
+- **The held ball is in the hand** (`StickFigure._ball_in_hands`). It is drawn
+  on the hand that has it (an arm that lags or can't reach takes the ball with
+  it), kept out of the floor and the holder's own body, and the hands are then
+  put on the ball where it's drawn. A catch eases the ball into the hands and
+  a release eases it off them (`SnapGuard.carry`).
+- **A loose ball hits bodies** (`scripts/physics/body_colliders.gd`). A ball
+  nobody has (a deflection, a rebound, a fumble) bounces off legs, trunks and
+  heads in the physics engine, and whoever it came off touched it last.
+  Passes and shots on their way are left to the match's own hands, blocks and
+  interceptions.
+- **Every frame is drawn between steps.** The match steps 60 times a second;
+  with physics interpolation on (`project.godot`) the engine blends every body
+  part and the ball from the last step to the next for each frame it draws,
+  so a 144 Hz screen shows 144 different frames a second, and slow motion is
+  the same blend stretched out. The camera follows the blended picture.
 
 ### Contact physics
 

@@ -178,7 +178,7 @@ func _measure() -> void:
 				cat = "ball/other"
 			var what := "%s %s" % [n.get_slice("_", 0), _doing(p) if (mine or held) else _ball_state() + " " + _doing(p)]
 			if not worst_cat.has(cat) or worst_cat[cat][0] < depth:
-				worst_cat[cat] = [depth, what, "%s%d take=%.2f hold=%s cw=%.2f/%.2f ball=%v mesh=%v" % [p.role, p.team, p.rig._take_t, p.rig._hold, p.rig._contact_w[0], p.rig._contact_w[1], b.position, bp]]
+				worst_cat[cat] = [depth, what, "%s%d cw=%.2f/%.2f ball=%v drawn=%v" % [p.role, p.team, p.rig._contact_w[0], p.rig._contact_w[1], b.position, bp]]
 	for cat in worst_cat:
 		_hit(cat, worst_cat[cat][0], worst_cat[cat][1], worst_cat[cat][2])
 	# ---- a held ball off the hands
@@ -192,12 +192,12 @@ func _measure() -> void:
 		var meant := 9.0
 		var hx: Transform3D = h.global_transform.scaled_local(Vector3.ONE * h.size)
 		for i in 2:
-			if h.rig._hold[i]:
+			if h.rig._contact_w[i] > 0.5:
 				meant = minf(meant, (hx * h.rig._contact_last[i]).distance_to(b.position) - BALL_R - 0.057 * h.size)
 		if meant > 0.02 and meant < 8.0:
 			gap = 0.0
-		_hit("float", gap, _doing(h), "%s%d gap %.3f phase=%s ball=%v mesh=%v pos=%v hl=%v hr=%v cw=%.2f/%.2f take=%.2f" % [h.role, h.team, gap, game.phase, b.position, bp, h.pos,
-			h.rig._knobs["hand_l"].global_position, h.rig._knobs["hand_r"].global_position, h.rig._contact_w[0], h.rig._contact_w[1], h.rig._take_t])
+		_hit("float", gap, _doing(h), "%s%d gap %.3f phase=%s ball=%v mesh=%v pos=%v hl=%v hr=%v cw=%.2f/%.2f" % [h.role, h.team, gap, game.phase, b.position, bp, h.pos,
+			h.rig._knobs["hand_l"].global_position, h.rig._knobs["hand_r"].global_position, h.rig._contact_w[0], h.rig._contact_w[1]])
 		_hit("sunk", -gap - 0.03, _doing(h), "%s%d" % [h.role, h.team])
 	# ---- bodies against bodies
 	var ps: Array = game.players

@@ -9,6 +9,7 @@ const Court = preload("res://scripts/court.gd")
 const L_WORLD := 1
 const L_BALL := 2
 const L_RAGDOLL := 4
+const L_PLAYER := 8       # the players' bodies, solid to a loose ball
 
 const RIM_SEGS := 32
 const RIM_TUBE := 0.012

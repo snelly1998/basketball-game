@@ -41,6 +41,7 @@ const Scenarios = preload("res://scripts/match/scenarios.gd")
 const Geom = preload("res://scripts/util/geom.gd")
 const PhysWorld = preload("res://scripts/physics/phys_world.gd")
 const Ragdolls = preload("res://scripts/physics/ragdolls.gd")
+const BodyColliders = preload("res://scripts/physics/body_colliders.gd")
 
 const QUARTER_LEN := 180.0
 const SHOT_CLOCK := 24.0
@@ -113,6 +114,7 @@ var coach: Coaching
 var scenarios: Scenarios
 var ragdolls: Ragdolls
 var phys_world: PhysWorld            # the solid court for the physics engine
+var body_colliders: BodyColliders    # the players' bodies, solid to a loose ball
 
 
 func _init() -> void:
@@ -139,6 +141,8 @@ func setup(cam: Camera3D, p_autoplay := false, body_types := [[], []]) -> void:
 	add_child(phys_world)
 	ball = Ball.new()
 	ball.world = phys_world
+	body_colliders = BodyColliders.new()
+	add_child(body_colliders)
 	add_child(ball)
 	court.ball = ball
 	sfx = Sfx.new()
@@ -162,6 +166,7 @@ func setup(cam: Camera3D, p_autoplay := false, body_types := [[], []]) -> void:
 			if body_types[t].size() == 5:
 				p.set_body(body_types[t][i])
 			players.append(p)
+			body_colliders.add_player(p, phys_world)
 			teams[t].append(p)
 	user_player = teams[human_team][0]
 	possession.reset_positions(0)
@@ -267,6 +272,7 @@ func tick(dt: float) -> void:
 	if user_player != null and user_player.state == Player.State.SHOOTING and not user_player.shot_released and ball.holder == user_player:
 		live_contest = shot_model.contest_at(user_player, user_player.held_ball_world())[0]
 	ragdolls.step(dt)
+	body_colliders.step()
 	ball.push(dt)             # what the match did to the ball, for the engine's next step
 
 

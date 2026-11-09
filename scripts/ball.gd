@@ -109,6 +109,8 @@ func pull(dt: float) -> void:
 			"floor":
 				if vn > 1.0:
 					hit_floor.emit()
+			"player":
+				last_touch_team = tag["team"]     # off somebody's leg or body
 	body.contacts.clear()
 	if rolling:
 		# rolling on the boards: the floor's grip slows it, as before
@@ -143,6 +145,11 @@ func push(dt: float) -> void:
 		body.global_position = position
 		_pulled_pos = Vector3.INF
 		return
+	# nobody's ball (not a pass or a shot on its way): bodies are solid to it
+	var loose: bool = holder == null and not is_pass and (not in_shot or rim_touched)
+	var mask: int = PhysWorld.L_WORLD | PhysWorld.L_RAGDOLL | (PhysWorld.L_PLAYER if loose else 0)
+	if body.collision_mask != mask:
+		body.collision_mask = mask
 	var changed: bool = _frozen or position != _pulled_pos or vel != _pulled_vel
 	if _frozen:
 		body.freeze = false
@@ -177,6 +184,11 @@ func place_drawn(at: Vector3) -> void:
 
 func drawn_position() -> Vector3:
 	return _mesh.global_position
+
+
+## Where the ball is drawn on this frame, between two steps of the match.
+func drawn_now() -> Vector3:
+	return _mesh.get_global_transform_interpolated().origin
 
 
 func spin_visual(axis: Vector3, rate: float, dt: float) -> void:

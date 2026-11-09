@@ -333,6 +333,11 @@ func _limbs_clear(fr: RigFrame, dt: float) -> void:
 			others.append([tl * w["hips"][i], tl * w["knees"][i], LIMB_R * 1.1 * k, true])
 			others.append([tl * w["knees"][i], tl * w["ankles"][i], LIMB_R * k, true])
 	var ease := 1.0 - exp(-28.0 * dt)
+	# his own dribble on its bounce: a leg swinging at it goes round it
+	var own_dribble := Vector3.INF
+	var bl2 = p.game.ball
+	if bl2.holder == p and bl2.dribble_free:
+		own_dribble = fr.to_local * (bl2.position + bl2.vel * dt)
 	# ---- arms
 	var own := [[fr.pelvis, fr.chest, SPINE_R], [fr.head, fr.head, HEAD_R],
 		[fr.hips[0], fr.knees[0], LIMB_R * 1.1], [fr.hips[1], fr.knees[1], LIMB_R * 1.1]]
@@ -375,6 +380,8 @@ func _limbs_clear(fr: RigFrame, dt: float) -> void:
 		for c in others:
 			if c[3]:
 				obst.append(c)
+		if own_dribble != Vector3.INF:
+			obst.append([own_dribble, own_dribble, 0.12 / p.size, true])
 		var a0 := fr.ankles[i] + _clr_foot[i]
 		var k0 := fr.knees[i] + _clr_knee[i]
 		var foot := Vector3.ZERO
