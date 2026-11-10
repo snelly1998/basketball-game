@@ -615,8 +615,8 @@ func _dribble(dt: float, e_shoot: bool, e_pass: bool, e_stick: bool) -> void:
 
 	# ---- the ball ----
 	var pr := _pressure()
-	cmd.crouch = 0.26 + 0.2 * pr
-	cmd.lean = 0.03
+	cmd.crouch = 0.32 + 0.2 * pr
+	cmd.lean = 0.09
 	if move == "hesi":
 		cmd.crouch = 0.08
 	if move == "cross" or move == "btl" or move == "bhb":

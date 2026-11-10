@@ -45,30 +45,31 @@ func _draw() -> void:
 		return
 	var W := size.x
 	var u := size.y / 900.0
-	# ---- scoreboard ----
-	var bw := 560.0 * u
-	var bh := 54.0 * u
+	# ---- scoreboard (drawn larger so it reads on a small screen) ----
+	var us := u * 1.4
+	var bw := 560.0 * us
+	var bh := 54.0 * us
 	var x0 := (W - bw) * 0.5
-	var y0 := 16.0 * u
+	var y0 := 16.0 * us
 	draw_rect(Rect2(x0, y0, bw, bh), Color(0.05, 0.06, 0.09, 0.86))
-	draw_rect(Rect2(x0, y0, 8 * u, bh), cols[0])
-	draw_rect(Rect2(x0 + bw - 8 * u, y0, 8 * u, bh), cols[1])
-	_txt(Vector2(x0 + 80 * u, y0 + 37 * u), names[0], int(22 * u), Color(0.85, 0.88, 0.95), HORIZONTAL_ALIGNMENT_CENTER, 140 * u)
-	_txt(Vector2(x0 + 175 * u, y0 + 41 * u), str(m.score[0]), int(34 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 80 * u)
-	_txt(Vector2(x0 + bw - 80 * u, y0 + 37 * u), names[1], int(22 * u), Color(0.85, 0.88, 0.95), HORIZONTAL_ALIGNMENT_CENTER, 140 * u)
-	_txt(Vector2(x0 + bw - 175 * u, y0 + 41 * u), str(m.score[1]), int(34 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 80 * u)
+	draw_rect(Rect2(x0, y0, 8 * us, bh), cols[0])
+	draw_rect(Rect2(x0 + bw - 8 * us, y0, 8 * us, bh), cols[1])
+	_txt(Vector2(x0 + 80 * us, y0 + 37 * us), names[0], int(22 * us), Color(0.85, 0.88, 0.95), HORIZONTAL_ALIGNMENT_CENTER, 140 * us)
+	_txt(Vector2(x0 + 175 * us, y0 + 41 * us), str(m.score[0]), int(34 * us), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 80 * us)
+	_txt(Vector2(x0 + bw - 80 * us, y0 + 37 * us), names[1], int(22 * us), Color(0.85, 0.88, 0.95), HORIZONTAL_ALIGNMENT_CENTER, 140 * us)
+	_txt(Vector2(x0 + bw - 175 * us, y0 + 41 * us), str(m.score[1]), int(34 * us), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 80 * us)
 	var c := int(ceil(m.clock))
 	var cs := "%d:%02d" % [c / 60, c % 60]
 	if m.clock < 10.0:
 		cs = "%.1f" % m.clock
-	_txt(Vector2(W * 0.5 - 34 * u, y0 + 24 * u), m.period_name(), int(15 * u), Color(0.7, 0.75, 0.85), HORIZONTAL_ALIGNMENT_CENTER, 80 * u)
-	_txt(Vector2(W * 0.5 - 34 * u, y0 + 46 * u), cs, int(22 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 90 * u)
+	_txt(Vector2(W * 0.5 - 34 * us, y0 + 24 * us), m.period_name(), int(15 * us), Color(0.7, 0.75, 0.85), HORIZONTAL_ALIGNMENT_CENTER, 80 * us)
+	_txt(Vector2(W * 0.5 - 34 * us, y0 + 46 * us), cs, int(22 * us), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 90 * us)
 	var sc := int(ceil(m.shot_clock))
-	_txt(Vector2(W * 0.5 + 38 * u, y0 + 41 * u), str(sc), int(28 * u), Color(1.0, 0.75, 0.2) if sc > 5 else Color(1.0, 0.3, 0.25), HORIZONTAL_ALIGNMENT_CENTER, 60 * u)
+	_txt(Vector2(W * 0.5 + 38 * us, y0 + 41 * us), str(sc), int(28 * us), Color(1.0, 0.75, 0.2) if sc > 5 else Color(1.0, 0.3, 0.25), HORIZONTAL_ALIGNMENT_CENTER, 60 * us)
 	# possession dot
 	if m.off_team >= 0:
-		var px := x0 + (118 * u if m.off_team == 0 else bw - 118 * u)
-		draw_circle(Vector2(px, y0 + bh - 8 * u), 4 * u, Color(1, 0.85, 0.3))
+		var px := x0 + (118 * us if m.off_team == 0 else bw - 118 * us)
+		draw_circle(Vector2(px, y0 + bh - 8 * us), 4 * us, Color(1, 0.85, 0.3))
 
 	# ---- shot meter ----
 	if m.ctrl >= 0 and cam != null:

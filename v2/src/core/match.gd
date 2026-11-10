@@ -660,6 +660,9 @@ func _touch(p: Player) -> bool:
 	var segs := [[Body.PELVIS, Body.CHEST, 0.15], [Body.HIP_L, Body.KN_L, 0.07], [Body.KN_L, Body.AN_L, 0.06],
 		[Body.HIP_R, Body.KN_R, 0.07], [Body.KN_R, Body.AN_R, 0.06]]
 	for s in segs:
+		# a live dribble only dies on a defender's trunk, not on a shin it grazes
+		if b.state == Ball.St.DRIBBLE and s[0] != Body.PELVIS:
+			continue
 		var c := MathX.seg_closest(j[s[0]], j[s[1]], b.pos)
 		var dv := b.pos - c
 		var l := dv.length()

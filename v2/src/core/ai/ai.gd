@@ -643,11 +643,11 @@ func _defend(p: Player, me: Mem, dt: float) -> void:
 	var to_hoop := hoop - mp
 	var md := to_hoop.length()
 	var ball_d := MathX.flat_dist(mp, bp)
-	var k1 := 0.24
-	var k2 := 0.12
+	var k1 := 0.17
+	var k2 := 0.10
 	if ball_d > 6.5:
-		k1 = 0.34
-		k2 = 0.26
+		k1 = 0.26
+		k2 = 0.2
 	if md < 3.0:
 		k1 = 0.25
 		k2 = 0.05

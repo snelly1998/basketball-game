@@ -194,7 +194,7 @@ func solve(pos: Vector3, vel: Vector3, yaw: float, cmd: PoseCmd, dt: float) -> v
 	# ---------------- hips ----------------
 	var fa := _acc.dot(f)
 	var la := _acc.dot(r)
-	var pitch_t := 0.03 + 0.016 * speed * (1.0 if fv.dot(f) >= 0.0 else -0.4) + clampf(fa * 0.012, -0.12, 0.2) \
+	var pitch_t := 0.03 + 0.024 * speed * (1.0 if fv.dot(f) >= 0.0 else -0.4) + clampf(fa * 0.012, -0.12, 0.2) \
 		+ crouch * 0.42 + cmd.lean + reach_lean
 	if air:
 		pitch_t = 0.04 + cmd.lean
