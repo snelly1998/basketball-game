@@ -81,6 +81,7 @@ shader_type spatial;
 render_mode cull_disabled, unshaded;
 uniform float swish = 0.0;
 uniform float time_s = 0.0;
+uniform float glow = 0.0;
 void vertex() {
 	float t = 1.0 - UV.y;
 	float k = (1.0 - t);
@@ -95,14 +96,17 @@ void fragment() {
 	float b = abs(fract(uv.x - uv.y) - 0.5);
 	float d = min(a, b);
 	float m = 1.0 - smoothstep(0.05, 0.11, d);
-	ALBEDO = vec3(0.97);
+	ALBEDO = mix(vec3(0.97), vec3(0.35, 1.0, 0.5), glow);
 	ALPHA = m * 0.95;
 }
 """
 
 var nets: Array[ShaderMaterial] = []
 var net_swish: Array[float] = [0.0, 0.0]
+var net_glow: Array[float] = [0.0, 0.0]
 var _time := 0.0
+var _bursts: Array[MeshInstance3D] = []
+var _burst_t: Array[float] = []
 
 
 func _ready() -> void:
@@ -271,9 +275,49 @@ func swish(sx: float, amount := 1.0) -> void:
 	net_swish[0 if sx < 0.0 else 1] = amount
 
 
+## A made green: the net lights up and two green rings spread from the rim.
+func green_burst(sx: float) -> void:
+	net_glow[0 if sx < 0.0 else 1] = 1.0
+	for n in 2:
+		var mi := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.95
+		tm.outer_radius = 1.0
+		tm.rings = 48
+		tm.ring_segments = 6
+		mi.mesh = tm
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(0.3, 1.0, 0.45, 0.9)
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.position = Court.rim(sx) - Vector3.UP * 0.12 * n
+		add_child(mi)
+		_bursts.append(mi)
+		_burst_t.append(-0.12 * n)
+
+
 func _process(dt: float) -> void:
 	_time += dt
 	for i in 2:
 		net_swish[i] = maxf(net_swish[i] - dt * 1.6, 0.0)
 		nets[i].set_shader_parameter("swish", net_swish[i] * net_swish[i])
 		nets[i].set_shader_parameter("time_s", _time)
+		net_glow[i] = maxf(net_glow[i] - dt * 0.8, 0.0)
+		nets[i].set_shader_parameter("glow", net_glow[i])
+	for n in range(_bursts.size() - 1, -1, -1):
+		_burst_t[n] += dt
+		var u := _burst_t[n] / 0.7
+		var mi := _bursts[n]
+		if u >= 1.0:
+			mi.queue_free()
+			_bursts.remove_at(n)
+			_burst_t.remove_at(n)
+			continue
+		mi.visible = u > 0.0
+		var r := lerpf(0.25, 1.6, MathX.smooth(clampf(u, 0.0, 1.0)))
+		mi.scale = Vector3(r, 0.06, r)
+		var mat: StandardMaterial3D = mi.material_override
+		mat.albedo_color.a = 0.9 * (1.0 - clampf(u, 0.0, 1.0))

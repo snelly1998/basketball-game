@@ -57,6 +57,7 @@ static func tail(m: Match, st: Match.Seat) -> PackedByteArray:
 		b.put_float(p.sh_rel_t)
 		b.put_float(p.sh_quality)
 		b.put_float(m.green_window(p))
+		b.put_u8(1 if p.green else 0)
 	return b.data_array
 
 
@@ -104,6 +105,7 @@ static func apply(m: Match, bytes: PackedByteArray) -> void:
 		p.sh_rel_t = b.get_float()
 		p.sh_quality = b.get_float()
 		m.net_green = b.get_float()
+		p.green = b.get_u8() == 1
 
 
 static func pack_input(f: InputFrame) -> PackedByteArray:
@@ -118,11 +120,12 @@ static func pack_input(f: InputFrame) -> PackedByteArray:
 		if flags[i]:
 			bits |= 1 << i
 	b.put_u8(bits)
+	b.put_u8(clampi(f.celebrate, 0, 4))
 	return b.data_array
 
 
 static func unpack_input(f: InputFrame, bytes: PackedByteArray) -> void:
-	if bytes.size() != 5:
+	if bytes.size() != 6:
 		return
 	var b := StreamPeerBuffer.new()
 	b.data_array = bytes
@@ -142,3 +145,4 @@ static func unpack_input(f: InputFrame, bytes: PackedByteArray) -> void:
 	f.stance = bits & 32 != 0
 	f.screen = bits & 64 != 0
 	f.switch_btn = bits & 128 != 0
+	f.celebrate = b.get_u8()

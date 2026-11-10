@@ -108,6 +108,12 @@ func think(p: Player, dt: float) -> void:
 	p.screening = false
 	if m.scenario != "" and Scenarios.drive(m, p):
 		return
+	if m.phase == Match.Ph.SCORED and m.ph_t > 0.2 and p.can_celebrate():
+		# most CPU shooters celebrate a green; the pick is random
+		if m.rng.randf() < 0.75:
+			p.inp.celebrate = 1 + m.rng.randi() % 4
+		else:
+			p.celeb_used = true
 	if m.phase == Match.Ph.DEAD or m.phase == Match.Ph.OVER or m.phase == Match.Ph.SCORED:
 		return
 	var b := m.ball

@@ -20,6 +20,7 @@ static func help_lines() -> Array[String]:
 		"DRIBBLE MOVES  Arrow keys      Right stick  (sprint + side = hop)",
 		"DEFEND STANCE  C               LT",
 		"CALL SCREEN    F               B / Circle",
+		"CELEBRATE      1-4 / arrows    D-pad        (after a green)",
 		"CAMERA         V               Back / Select",
 		"PAUSE          Esc             Start",
 	]
@@ -51,6 +52,10 @@ func read(right: Vector3, up: Vector3) -> InputFrame:
 	f.jump = Input.is_physical_key_pressed(KEY_Q)
 	f.stance = Input.is_physical_key_pressed(KEY_C)
 	f.screen = Input.is_physical_key_pressed(KEY_F)
+	var cel := 0
+	for k in 4:
+		if Input.is_physical_key_pressed(KEY_1 + k):
+			cel = k + 1
 	var cam := Input.is_physical_key_pressed(KEY_V)
 	var pause := Input.is_physical_key_pressed(KEY_ESCAPE)
 	for dev in Input.get_connected_joypads():
@@ -71,6 +76,10 @@ func read(right: Vector3, up: Vector3) -> InputFrame:
 		f.jump = f.jump or Input.is_joy_button_pressed(dev, JOY_BUTTON_Y)
 		f.screen = f.screen or Input.is_joy_button_pressed(dev, JOY_BUTTON_B)
 		cam = cam or Input.is_joy_button_pressed(dev, JOY_BUTTON_BACK)
+		var pads := [JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_DPAD_DOWN, JOY_BUTTON_DPAD_LEFT]
+		for k in 4:
+			if Input.is_joy_button_pressed(dev, pads[k]):
+				cel = k + 1
 		pause = pause or Input.is_joy_button_pressed(dev, JOY_BUTTON_START)
 	var mv := Vector2(mx, my)
 	if mv.length() > 1.0:
@@ -80,6 +89,14 @@ func read(right: Vector3, up: Vector3) -> InputFrame:
 	if st.length() > 1.0:
 		st = st.normalized()
 	f.stick = right * st.x + up * st.y
+	# a flick of the arrows or right stick also picks a celebration
+	# (the player only uses it in the moments after a green)
+	if cel == 0 and st.length() > 0.6:
+		if absf(st.y) >= absf(st.x):
+			cel = 1 if st.y > 0.0 else 3
+		else:
+			cel = 2 if st.x > 0.0 else 4
+	f.celebrate = cel
 	f.steal = f.shoot
 	f.switch_btn = f.pass_btn
 	f.cam_toggle = cam and not _p_cam

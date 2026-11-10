@@ -16,7 +16,7 @@ const PORT := 24601
 const BEACON_PORT := 24602
 const MAX_PEERS := 9
 const SNAP_EVERY := 2                # ticks between snapshots (30 a second)
-const FORWARD := ["sfx", "cut", "score", "block", "steal"]
+const FORWARD := ["sfx", "cut", "score", "block", "steal", "green", "celebrate"]
 
 var is_host := false
 var is_client := false

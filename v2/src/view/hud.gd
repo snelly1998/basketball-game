@@ -98,12 +98,30 @@ func _draw() -> void:
 				if not showing:
 					fill = clampf((p.sh_rel_t / p.sh_ideal) / top, 0.0, 1.0)
 				var fy := r.position.y + (1.0 - fill) * mh
-				draw_rect(Rect2(r.position.x, fy, mw, r.end.y - fy), Color(1, 1, 1, 0.55))
+				var green_rel := not showing and p.green
+				draw_rect(Rect2(r.position.x, fy, mw, r.end.y - fy), Color(0.3, 1.0, 0.45, 0.85) if green_rel else Color(1, 1, 1, 0.55))
+				if green_rel:
+					var pulse := clampf(p.meter_show / 1.2, 0.0, 1.0)
+					draw_rect(r.grow(3 * u + 6 * u * (1.0 - pulse)), Color(0.3, 1.0, 0.45, 0.6 * pulse), false, 3 * u)
 				draw_rect(Rect2(r.position.x - 3 * u, fy - 1.5 * u, mw + 6 * u, 3 * u), Color.WHITE)
 				if not showing and p.meter_grade > 0:
 					var g: String = ["", "PERFECT", "GOOD", "EARLY" if p.sh_quality < 0.0 else "LATE"][p.meter_grade]
 					var gc: Color = [Color.WHITE, Color(0.3, 1.0, 0.45), Color(1, 1, 1), Color(1.0, 0.6, 0.3)][p.meter_grade]
-					_txt(Vector2(sp.x + mw * 0.5, r.position.y - 10 * u), g, int(17 * u), gc, HORIZONTAL_ALIGNMENT_CENTER, 200 * u)
+					var gs := 17
+					if p.green:
+						g = "GREEN"
+						gc = Color(0.35, 1.0, 0.5)
+						gs = 24
+					_txt(Vector2(sp.x + mw * 0.5, r.position.y - 10 * u), g, int(gs * u), gc, HORIZONTAL_ALIGNMENT_CENTER, 200 * u)
+
+	# ---- after a green: how to celebrate ----
+	if m.ctrl >= 0 and cam != null and m.net_green < 0.0:
+		var cp := m.players[m.ctrl]
+		if cp.can_celebrate() and cp.green_t > 0.35:
+			var hp := rig.joint(cp.idx, Body.HEAD, alpha) + Vector3.UP * 0.45
+			if not cam.is_position_behind(hp):
+				var hs := cam.unproject_position(hp)
+				_txt(hs, "CELEBRATE: 1-4 / D-PAD", int(15 * u), Color(0.35, 1.0, 0.5), HORIZONTAL_ALIGNMENT_CENTER, 360 * u)
 
 	if net_text != "":
 		_txt(Vector2(16 * u, size.y - 18 * u), net_text, int(16 * u), Color(0.75, 0.82, 0.95, 0.9), HORIZONTAL_ALIGNMENT_LEFT, 900 * u)

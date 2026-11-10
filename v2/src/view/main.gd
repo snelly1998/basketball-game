@@ -47,6 +47,7 @@ var _fade_t := 0.0
 var _teleport := false
 var _sim_t := 0.0
 var _scenario := ""
+var _meter_for := -1          # --meter=N: show player N's shot meter while watching
 
 
 func _ready() -> void:
@@ -86,6 +87,8 @@ func _ready() -> void:
 			direct = true
 		elif a.begins_with("--difficulty="):
 			difficulty = float(a.substr(13))
+		elif a.begins_with("--meter="):
+			_meter_for = int(a.substr(8))
 		elif a == "--host":
 			_arg_host = true
 			direct = true
@@ -306,6 +309,8 @@ func _physics_process(_dt: float) -> void:
 		if m.human_team >= 0:
 			human_in = _read_input()
 		m.tick(human_in)
+		if _meter_for >= 0 and m.human_team < 0:
+			m.ctrl = _meter_for
 		if net_mode == 1:
 			net.after_tick()
 		_play_events(m.events)
@@ -353,6 +358,20 @@ func _play_events(list: Array) -> void:
 				court.swish(e["sx"], 1.0 if e["clean"] else 0.6)
 				hud.flash("+%d" % e["pts"], hud.cols[e["team"]], 1.3)
 				sfx.play("crowd", 1.0 if e["pts"] == 3 else 0.7)
+				ball_view.green_on = false
+				if e.get("green", false):
+					court.green_burst(e["sx"])
+					sfx.play("crowd", 1.0)
+					var by: int = e["by"]
+					if by >= 0:
+						rig.glow[by] = maxf(rig.glow[by], 0.8)
+			"green":
+				var gb: int = e["by"]
+				ball_view.green_on = true
+				rig.glow[gb] = 1.0
+				sfx.play("green", 0.9 if gb == m.ctrl else 0.5)
+			"celebrate":
+				sfx.play("crowd", 0.8)
 			"block":
 				hud.flash("BLOCKED", Color(1, 1, 1), 1.0)
 			"steal":
@@ -381,7 +400,10 @@ func _process(dt: float) -> void:
 		alpha = clampf(_snap_age / (NetGame.SNAP_EVERY * Match.DT), 0.0, 1.0)
 	elif paused:
 		alpha = 1.0
+	rig.fade_glow(dt)
 	rig.draw(alpha)
+	if ball_view.green_on and m.ball.state != Ball.St.SHOT:
+		ball_view.green_on = false
 	ball_view.draw(alpha, dt)
 	hud.alpha = alpha
 	_camera(dt)

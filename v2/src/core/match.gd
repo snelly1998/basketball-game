@@ -624,6 +624,10 @@ func launch_shot(p: Player) -> void:
 		if (res == 1) == make:
 			break
 	ball.release(Ball.St.SHOT, best)
+	if make and p.shot != Player.Shot.LAYUP and p.sh_rel_t >= 0.0 and absf(p.sh_quality) <= green_window(p):
+		ball.green = true
+		p.on_green()
+		ev("green", {"by": p.idx, "team": p.team, "ft": ft})
 	ball.shooter = p.idx
 	ball.shot_pts = pts
 	ball.shot_side = sx
@@ -1009,7 +1013,8 @@ func _rules(dt: float) -> void:
 		Ph.SCORED:
 			if b.state == Ball.St.SHOT:
 				b.state = Ball.St.LOOSE
-			if ph_t > 1.5:
+			# a celebration after a green gets its moment before the inbound
+			if (ph_t > 1.5 and not _anyone_celebrating()) or ph_t > 4.2:
 				_setup_inbound(_next_inb_team, _next_inb_spot, true)
 		Ph.DEAD:
 			if b.state == Ball.St.SHOT or b.state == Ball.St.PASS or b.state == Ball.St.DRIBBLE:
@@ -1043,7 +1048,7 @@ func _rules(dt: float) -> void:
 					var t := players[ft_shooter].team
 					score[t] += 1
 					stats[t]["ftm"] += 1
-					ev("score", {"team": t, "pts": 1, "sx": b.ev_score, "clean": not b.touched_rim, "by": ft_shooter})
+					ev("score", {"team": t, "pts": 1, "sx": b.ev_score, "clean": not b.touched_rim, "by": ft_shooter, "green": b.green})
 					sfx("swish" if not b.touched_rim else "net", 0.8)
 					ft_gap = 1.0
 				elif b.bounces > 0 or b.t_free > 3.0:
@@ -1054,6 +1059,13 @@ func _rules(dt: float) -> void:
 					_ft_give()
 		Ph.OVER:
 			pass
+
+
+func _anyone_celebrating() -> bool:
+	for p in players:
+		if p.celebrating():
+			return true
+	return false
 
 
 func _scored(sx: float) -> void:
@@ -1073,7 +1085,7 @@ func _award(team: int, pts: int, sx: float, clean: bool) -> void:
 		if pts == 3:
 			stats[team]["tpm"] += 1
 	score[team] += pts
-	ev("score", {"team": team, "pts": pts, "sx": sx, "clean": clean, "by": ball.shooter})
+	ev("score", {"team": team, "pts": pts, "sx": sx, "clean": clean, "by": ball.shooter, "green": ball.green})
 	sfx("swish" if clean else "net", 1.0)
 	reb_pending = false
 	phase = Ph.SCORED

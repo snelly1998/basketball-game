@@ -19,8 +19,11 @@ Open the `v2` folder in Godot 4.4 or newer (built and tested on 4.5.1) and press
 | Jump, block, rebound | Q | Y / Triangle |
 | Defensive stance / protect the ball | C | Left trigger |
 | Call for a screen | F | B / Circle |
+| Celebrate after a green (shimmy, flex, night night, dance) | 1-4 or arrow keys | D-pad |
 | Change camera (broadcast or Drive) | V | Back |
 | Pause and help | Esc | Start |
+
+A **green** is a release right in the green part of the meter that goes in: the meter and the label turn green, the shooter lights up and holds the follow-through (and turns away before it lands if you let go of the stick), the ball leaves a green trail, and the net flashes green with a ring off the rim. Once a green is in the air or has dropped, press 1-4 (D-pad up, right, down, left) to celebrate: shimmy, flex, night night or a side-step dance. The inbound waits for the celebration. CPU shooters celebrate most of their greens too.
 
 The shot you get depends on where you are and how you are moving: jumper, fadeaway, floater, layup, dunk, or a hook when you shoot while moving across the lane.
 
@@ -57,7 +60,7 @@ godot --headless res://main.tscn -- --host --quit-after=14          # online tes
 godot --headless res://main.tscn -- --join=127.0.0.1 --net-bot --quit-after=8   # ... and a joining bot
 ```
 
-Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|hook|ft|one_on_one`.
+Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|hook|ft|one_on_one|green1..green4` (a green three and celebration 1-4), `--meter=N` (show player N's meter while watching).
 
 ## Not rebuilt yet
 

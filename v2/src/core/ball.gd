@@ -29,6 +29,7 @@ var t_free := 0.0           # seconds since it left a hand
 var bounces := 0            # floor bounces since it left a hand
 var past_apex := false
 var touched_rim := false
+var green := false          # this shot was a green release
 
 # events of this tick (cleared by begin_tick)
 var ev_floor := 0.0         # impact speed
@@ -56,6 +57,7 @@ func release(new_state: int, v: Vector3) -> void:
 	bounces = 0
 	past_apex = false
 	touched_rim = false
+	green = false
 
 
 func step(dt: float) -> void:

@@ -39,6 +39,11 @@ func _ready() -> void:
 		return signf(sin(TAU * 196.0 * t)) * 0.22 * minf((1.0 - t) * 12.0, 1.0))
 	_streams["crowd"] = _make(1.6, func(t: float) -> float:
 		return _noise() * sin(PI * minf(t / 1.6, 1.0)) * 0.22)
+	_streams["green"] = _make(0.55, func(t: float) -> float:
+		var n1 := sin(TAU * 1318.5 * t) * exp(-t * 9.0) * (1.0 if t < 0.09 else 0.5)
+		var n2 := sin(TAU * 1760.0 * t) * exp(-maxf(t - 0.09, 0.0) * 6.0) * (0.0 if t < 0.09 else 1.0)
+		var sh := sin(TAU * 3520.0 * t) * exp(-maxf(t - 0.09, 0.0) * 12.0) * (0.0 if t < 0.09 else 0.25)
+		return (n1 + n2 + sh) * 0.32)
 	for i in 10:
 		var a := AudioStreamPlayer.new()
 		add_child(a)

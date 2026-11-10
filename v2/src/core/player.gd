@@ -2,8 +2,12 @@ class_name Player
 ## One player in the simulation: movement, the action state machine and the
 ## pose it asks of its body. Driven only by its InputFrame.
 
-enum St { FREE, DRIBBLE, HOLD, SHOT, PASS, LEAP, STUN }
+enum St { FREE, DRIBBLE, HOLD, SHOT, PASS, LEAP, STUN, CELEB }
 enum Shot { JUMPER, FADE, FLOATER, LAYUP, DUNK, HOOK, FREE }
+enum Celeb { NONE, SHIMMY, FLEX, NIGHT, DANCE }
+
+const CELEB_NAMES := ["", "SHIMMY", "FLEX", "NIGHT NIGHT", "DANCE"]
+const CELEB_T := [0.0, 2.2, 2.3, 2.4, 2.6]   # seconds each celebration lasts
 
 const TYPES := {
 	"T": {"name": "Tiny Tim", "size": 0.93, "speed": 1.07, "arm": 1.0, "jump": 1.02, "shoot": 1.08, "finish": 0.92},
@@ -103,6 +107,10 @@ var sh_dir := Vector3.ZERO
 var meter := 0.0              # for the HUD: 0..1 is the fill, 1 = perfect
 var meter_show := 0.0
 var meter_grade := 0          # 0 none, 1 perfect, 2 good, 3 early/late
+var green := false            # the last release was a green: perfect timing and it is going in
+var green_t := -1.0           # seconds since that green release (-1: none)
+var celeb := 0                # Celeb in progress
+var celeb_used := false       # one celebration per green
 
 # pass
 var pass_target := -1
@@ -152,6 +160,10 @@ func place(p: Vector3, y: float) -> void:
 	move = ""
 	move_q = ""
 	act_q = 0
+	green = false
+	green_t = -1.0
+	celeb = 0
+	celeb_used = false
 	body.place(pos, yaw)
 
 
@@ -201,6 +213,10 @@ func think(dt: float) -> void:
 	expect_pass = maxf(expect_pass - dt, 0.0)
 	hop_t = maxf(hop_t - dt, 0.0)
 	meter_show = maxf(meter_show - dt, 0.0)
+	if green_t >= 0.0:
+		green_t += dt
+		if green_t > 6.0:
+			green_t = -1.0
 	if steal_t > 0.0:
 		steal_t -= dt
 	cmd.reset()
@@ -220,6 +236,8 @@ func think(dt: float) -> void:
 	else:
 		stamina = minf(stamina + 0.05 * dt, 1.0)
 
+	if inp.celebrate > 0 and can_celebrate():
+		_begin_celeb(inp.celebrate)
 	match state:
 		St.FREE:
 			_free(dt, e_steal, e_jump)
@@ -235,6 +253,8 @@ func think(dt: float) -> void:
 			_leap(dt)
 		St.STUN:
 			_stun(dt)
+		St.CELEB:
+			_celeb(dt)
 
 
 func integrate(dt: float) -> void:
@@ -309,7 +329,12 @@ func _free(dt: float, e_steal: bool, e_jump: bool) -> void:
 			face = MathX.yaw_of(to_ball)
 	if screening:
 		face = yaw
-	yaw = MathX.turn_toward(yaw, face, 10.0 * dt)
+	var turn_rate := 10.0
+	if _green_walk_off():
+		# so sure it is going in he turns away before it gets there
+		face = MathX.yaw_of(-hoop_dir())
+		turn_rate = 4.5
+	yaw = MathX.turn_toward(yaw, face, turn_rate * dt)
 
 	if e_jump and grounded() and recover_t <= 0.0:
 		set_state(St.LEAP)
@@ -382,6 +407,16 @@ func _free(dt: float, e_steal: bool, e_jump: bool) -> void:
 			cmd.hand_pos[i] = Vector3(0.17, -0.24, -sd * 0.03)
 		cmd.stance_w = 0.10
 		cmd.crouch = 0.2
+	elif green and green_t >= 0.0 and green_t < 1.6 and not has_ball():
+		# a green: the shooting hand stays up in the follow-through
+		var sd := side_sign()
+		var k := 1.0 - MathX.smooth(MathX.remap01(green_t, 1.15, 1.6))
+		cmd.hand_mode[hand] = PoseCmd.Hand.LOCAL
+		cmd.hand_pos[hand] = Vector3(0.30, -0.25, sd * 0.24).lerp(Vector3(0.36, 0.74, sd * 0.10), k)
+		cmd.hand_hl[hand] = 0.08
+		cmd.hand_pole[hand] = Vector3(0.6, -0.3, sd * 0.6)
+		cmd.arm_swing = 1.0 - k
+		cmd.lean = -0.06 * k
 
 
 # ------------------------------------------------------------- LEAP
@@ -971,6 +1006,8 @@ func _begin_shot() -> void:
 	meter = 0.0
 	meter_grade = 0
 	meter_show = 0.0
+	green = false
+	green_t = -1.0
 	move = ""
 	move_q = ""
 	act_q = 0
@@ -1161,6 +1198,18 @@ func _shot(dt: float, e_pass: bool) -> void:
 			if shot != Shot.FLOATER:
 				cmd.hand_mode[1 - hand] = PoseCmd.Hand.BALL
 				cmd.hand_normal[1 - hand] = (body.cr * -sd * 0.95 - body.cf * 0.15 + Vector3.UP * 0.1).normalized()
+		elif green:
+			# a green: the arm locks out high with the wrist snapped down
+			# (a held goose neck), the guide hand drops away to the side
+			cmd.hand_mode[hand] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[hand] = Vector3(0.36, 0.76, sd * 0.10)
+			cmd.hand_hl[hand] = 0.05
+			cmd.hand_pole[hand] = Vector3(0.6, -0.3, sd * 0.6)
+			cmd.hand_mode[1 - hand] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[1 - hand] = Vector3(0.10, -0.22, -sd * 0.36)
+			cmd.hand_hl[1 - hand] = 0.12
+			cmd.lean = minf(cmd.lean, 0.0) - 0.05
+			cmd.knee_drive = 1 if hand == 1 else -1
 		else:
 			# follow through: the wrist stays up, the guide hand drops away
 			cmd.hand_mode[hand] = PoseCmd.Hand.LOCAL
@@ -1169,6 +1218,115 @@ func _shot(dt: float, e_pass: bool) -> void:
 			cmd.hand_mode[1 - hand] = PoseCmd.Hand.LOCAL
 			cmd.hand_pos[1 - hand] = Vector3(0.26, 0.30, -sd * 0.16)
 			cmd.hand_hl[1 - hand] = 0.10
+
+
+# ------------------------------------------------------------- GREEN
+## Called by the match when a shot leaves the hand with perfect timing and
+## the roll says it goes in.
+func on_green() -> void:
+	green = true
+	green_t = 0.0
+	celeb_used = false
+
+
+func _green_walk_off() -> bool:
+	var b := m.ball
+	return green and green_t > 0.30 and grounded() and b.state == Ball.St.SHOT and b.shooter == idx \
+		and inp.move.length() < 0.2 and shot != Shot.FREE
+
+
+## A celebration is on from landing after a green until the inbound.
+func can_celebrate() -> bool:
+	if not green or celeb_used or green_t < 0.0 or shot == Shot.FREE:
+		return false
+	if state != St.FREE or not grounded() or has_ball():
+		return false
+	var b := m.ball
+	return m.phase == Match.Ph.SCORED or (b.state == Ball.St.SHOT and b.shooter == idx)
+
+
+func _begin_celeb(kind: int) -> void:
+	celeb = clampi(kind, 1, 4)
+	celeb_used = true
+	set_state(St.CELEB)
+	m.ev("celebrate", {"by": idx, "kind": celeb})
+
+
+func celebrating() -> bool:
+	return state == St.CELEB
+
+
+# ------------------------------------------------------------- CELEB
+func _celeb(dt: float) -> void:
+	var t := st_t
+	var dur: float = CELEB_T[celeb]
+	var live_ball := m.phase == Match.Ph.LIVE and not (m.ball.state == Ball.St.SHOT and m.ball.shooter == idx)
+	if t >= dur or live_ball or (inp.move.length() > 0.5 and t > 0.35) or has_ball():
+		celeb = 0
+		set_state(St.FREE)
+		return
+	# turn to the crowd on the main side
+	var face := MathX.yaw_of(Vector3(0.25 * signf(-pos.x), 0.0, 1.0))
+	yaw = MathX.turn_toward(yaw, face, 6.0 * dt)
+	# in and out: everything eases from and back to standing
+	var e := MathX.smooth(MathX.remap01(t, 0.0, 0.25)) * (1.0 - MathX.smooth(MathX.remap01(t, dur - 0.35, dur)))
+	var mv := Vector3.ZERO
+	match celeb:
+		Celeb.SHIMMY:
+			# shoulders shake fast, hands loose in front, bouncing on the knees
+			var sh := sin(TAU * 5.5 * t)
+			cmd.twist = 0.34 * sh * e
+			cmd.roll = 0.05 * sh * e
+			cmd.lean = -0.10 * e
+			cmd.crouch = (0.20 + 0.07 * sin(TAU * 2.75 * t)) * e
+			cmd.stance_w = 0.06 * e
+			for i in 2:
+				var sd := -1.0 if i == 0 else 1.0
+				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+				cmd.hand_pos[i] = Vector3(0.30, -0.04, sd * 0.22).lerp(Vector3(0.0, -0.45, sd * 0.24), 1.0 - e)
+				cmd.hand_hl[i] = 0.05
+		Celeb.FLEX:
+			# both arms up, biceps flexed, chest out, rocking side to side
+			var pump := 0.04 * sin(TAU * 2.0 * t)
+			cmd.lean = -0.16 * e
+			cmd.roll = 0.07 * sin(TAU * 0.9 * t) * e
+			cmd.crouch = 0.24 * e
+			cmd.stance_w = 0.13 * e
+			for i in 2:
+				var sd := -1.0 if i == 0 else 1.0
+				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(Vector3(0.02, 0.30 + pump, sd * 0.46), e)
+				cmd.hand_pole[i] = Vector3(-0.1, -0.25, sd * 1.0)
+				cmd.hand_hl[i] = 0.06
+		Celeb.NIGHT:
+			# hands together beside the head, head down on them: night night
+			var sd2 := 1.0 if (idx % 2 == 0) else -1.0
+			cmd.roll = 0.20 * sd2 * e
+			cmd.twist = 0.08 * sin(TAU * 0.6 * t) * e
+			cmd.crouch = 0.10 * e
+			cmd.lean = 0.04 * e
+			for i in 2:
+				var sd := -1.0 if i == 0 else 1.0
+				var near := sd == sd2
+				var tgt := Vector3(0.10, 0.28, sd2 * (0.21 if near else 0.13))
+				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(tgt, e)
+				cmd.hand_pole[i] = Vector3(0.2, -0.6, sd * 0.8)
+				cmd.hand_hl[i] = 0.07
+		Celeb.DANCE:
+			# a side shuffle with the arms waving overhead
+			var w := sin(TAU * 1.1 * t)
+			mv = MathX.right(yaw) * signf(w) * e
+			cmd.pelvis_off = Vector3(0.0, 0.0, 0.07 * sin(TAU * 2.2 * t)) * e
+			cmd.crouch = (0.16 + 0.12 * absf(sin(TAU * 2.2 * t))) * e
+			cmd.roll = 0.12 * w * e
+			cmd.twist = 0.12 * sin(TAU * 2.2 * t) * e
+			for i in 2:
+				var sd := -1.0 if i == 0 else 1.0
+				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(Vector3(0.10, 0.52, sd * 0.20 + 0.20 * w), e)
+				cmd.hand_hl[i] = 0.09
+	_locomote(mv, 1.1, 9.0, dt)
 
 
 # ------------------------------------------------------------- PASS

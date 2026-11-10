@@ -15,6 +15,8 @@ var _cyl := MultiMesh.new()
 var _sph := MultiMesh.new()
 var _n_bones := 0
 var _n_sph := 0
+var glow: Array[float] = []          # 0..1: a green release lights the player up
+const GLOW_COL := Color(0.35, 1.0, 0.5)
 
 
 func setup(b: Array[Body], limb_cols: Array[Color], accent_cols: Array[Color]) -> void:
@@ -51,6 +53,9 @@ func setup(b: Array[Body], limb_cols: Array[Color], accent_cols: Array[Color]) -
 	_sph.instance_count = bodies.size() * _n_sph
 	_prev.clear()
 	_cur.clear()
+	glow.clear()
+	glow.resize(bodies.size())
+	glow.fill(0.0)
 	for body in bodies:
 		_prev.append(body.j.duplicate())
 		_cur.append(body.j.duplicate())
@@ -75,6 +80,7 @@ func draw(alpha: float) -> void:
 		for n in Body.COUNT:
 			jt[n] = a[n].lerp(c[n], alpha)
 		var s := b.s
+		var gl := glow[i]
 		var lr := LIMB_R * (0.55 + 0.45 * s)
 		for n in _n_bones:
 			var bone: Array = Body.BONES[n]
@@ -92,7 +98,7 @@ func draw(alpha: float) -> void:
 				col = accents[i]
 				rad = lr * 1.12
 			_cyl.set_instance_transform(i * _n_bones + n, _bone_xf(p0, p1, rad))
-			_cyl.set_instance_color(i * _n_bones + n, col)
+			_cyl.set_instance_color(i * _n_bones + n, col.lerp(GLOW_COL, gl) if gl > 0.0 else col)
 		for n in Body.COUNT:
 			var rad2 := lr
 			var col2 := colors[i]
@@ -111,7 +117,12 @@ func draw(alpha: float) -> void:
 					rad2 = lr * 1.12
 					col2 = accents[i] if (n == Body.TOE_L or n == Body.TOE_R) else colors[i]
 			_sph.set_instance_transform(i * _n_sph + n, Transform3D(Basis.from_scale(Vector3(rad2, rad2, rad2)), jt[n]))
-			_sph.set_instance_color(i * _n_sph + n, col2)
+			_sph.set_instance_color(i * _n_sph + n, col2.lerp(GLOW_COL, gl) if gl > 0.0 else col2)
+
+
+func fade_glow(dt: float) -> void:
+	for i in glow.size():
+		glow[i] = maxf(glow[i] - dt * 0.9, 0.0)
 
 
 func _bone_xf(p0: Vector3, p1: Vector3, rad: float) -> Transform3D:

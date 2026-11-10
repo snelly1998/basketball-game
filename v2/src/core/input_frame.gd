@@ -14,6 +14,7 @@ var screen := false           # call for a screen
 var switch_btn := false
 var pass_to := -1             # explicit pass target (CPU, icon pass)
 var cam_toggle := false
+var celebrate := 0            # 1..4: a celebration after a green (0 none)
 
 
 func clear() -> void:
@@ -29,6 +30,7 @@ func clear() -> void:
 	switch_btn = false
 	pass_to = -1
 	cam_toggle = false
+	celebrate = 0
 
 
 func copy_from(o: InputFrame) -> void:
@@ -44,3 +46,4 @@ func copy_from(o: InputFrame) -> void:
 	switch_btn = o.switch_btn
 	pass_to = o.pass_to
 	cam_toggle = o.cam_toggle
+	celebrate = o.celebrate

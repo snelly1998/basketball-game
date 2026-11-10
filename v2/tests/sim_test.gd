@@ -56,6 +56,8 @@ func _init() -> void:
 				kinds[k] = kinds.get(k, 0) + 1
 				if verbose:
 					print("%s shot by %d kind=%d pts=%d contest=%.2f prob=%.2f make=%s" % [m.period_name(), e["by"], k, e["pts"], e["contest"], e["prob"], e["make"]])
+			elif e["t"] == "green" or e["t"] == "celebrate":
+				why[e["t"]] = why.get(e["t"], 0) + 1
 			elif e["t"] == "lost":
 				why["lost:" + e["why"]] = why.get("lost:" + e["why"], 0) + 1
 			elif e["t"] == "steal":

@@ -28,6 +28,11 @@ var _prev := Vector3.ZERO
 var _cur := Vector3.ZERO
 var _vel := Vector3.ZERO
 var _spin := Vector3.ZERO
+var green_on := false               # a green is in the air: draw its trail
+const TRAIL_N := 18
+var _trail := MultiMesh.new()
+var _trail_pts: Array[Vector3] = []
+var _trail_a := 0.0
 
 
 func _ready() -> void:
@@ -43,6 +48,28 @@ func _ready() -> void:
 	mat.shader = sh
 	_mesh.material_override = mat
 	add_child(_mesh)
+	var tsm := SphereMesh.new()
+	tsm.radius = 1.0
+	tsm.height = 2.0
+	tsm.radial_segments = 12
+	tsm.rings = 6
+	var tmat := StandardMaterial3D.new()
+	tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	tmat.vertex_color_use_as_albedo = true
+	_trail.transform_format = MultiMesh.TRANSFORM_3D
+	_trail.use_colors = true
+	_trail.mesh = tsm
+	_trail.instance_count = TRAIL_N
+	var tmi := MultiMeshInstance3D.new()
+	tmi.multimesh = _trail
+	tmi.material_override = tmat
+	tmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tmi.extra_cull_margin = 100.0
+	add_child(tmi)
+	for n in TRAIL_N:
+		_trail.set_instance_transform(n, Transform3D(Basis.from_scale(Vector3.ONE * 1e-4), Vector3.ZERO))
 
 
 func snapshot(ball: Ball, teleported := false) -> void:
@@ -67,9 +94,28 @@ func snapshot(ball: Ball, teleported := false) -> void:
 
 func draw(alpha: float, dt: float) -> void:
 	_mesh.position = _prev.lerp(_cur, alpha)
+	_draw_trail(dt)
 	var w := _spin.length()
 	if w > 0.01:
 		_mesh.basis = (Basis(_spin / w, w * dt) * _mesh.basis).orthonormalized()
+
+
+func _draw_trail(dt: float) -> void:
+	_trail_a = MathX.approach(_trail_a, 1.0 if green_on else 0.0, dt * (8.0 if green_on else 2.5))
+	if green_on:
+		_trail_pts.push_front(_mesh.position)
+	elif not _trail_pts.is_empty():
+		_trail_pts.pop_back()
+	while _trail_pts.size() > TRAIL_N:
+		_trail_pts.pop_back()
+	for n in TRAIL_N:
+		if n >= _trail_pts.size() or _trail_a <= 0.0:
+			_trail.set_instance_transform(n, Transform3D(Basis.from_scale(Vector3.ONE * 1e-4), Vector3.ZERO))
+			continue
+		var k := 1.0 - float(n) / TRAIL_N
+		var r := Court.BALL_R * (0.35 + 0.75 * k)
+		_trail.set_instance_transform(n, Transform3D(Basis.from_scale(Vector3(r, r, r)), _trail_pts[n]))
+		_trail.set_instance_color(n, Color(0.3, 1.0, 0.45, 0.55 * k * _trail_a))
 
 
 func drawn_pos() -> Vector3:
