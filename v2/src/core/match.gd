@@ -72,6 +72,7 @@ var foul_pend := false       # shooting foul called while the shot is still in t
 var foul_victim := -1
 var foul_pts := 2
 var _next_ft := false
+var net_green := -1.0       # set on a machine that only displays a remote match
 var _next_sc := 24.0
 var _last_foul_tick := -1000
 var scenario := ""
@@ -414,6 +415,8 @@ func on_shot_start(p: Player) -> void:
 
 
 func green_window(p: Player) -> float:
+	if net_green >= 0.0:
+		return net_green
 	var w := 0.036 * p.shoot_k
 	if p.shot == Player.Shot.FREE:
 		return 0.032 * p.shoot_k

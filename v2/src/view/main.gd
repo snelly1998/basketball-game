@@ -13,6 +13,16 @@ var input := HumanInput.new()
 var ring: MeshInstance3D
 var fade: ColorRect
 var menu: Menu
+var net: NetGame
+var net_mode := 0            # 0 offline, 1 hosting, 2 joined somebody's game
+var _snap_seen := 0
+var _snap_age := 0.0
+var _arg_host := false
+var _arg_join := ""
+var _arg_side := 0
+var _net_bot := false
+var _join_screen := false
+var _snaps_rx := 0
 
 var autoplay := false
 var seed_ := 0
@@ -76,6 +86,18 @@ func _ready() -> void:
 			direct = true
 		elif a.begins_with("--difficulty="):
 			difficulty = float(a.substr(13))
+		elif a == "--host":
+			_arg_host = true
+			direct = true
+		elif a.begins_with("--join="):
+			_arg_join = a.substr(7)
+			direct = true
+		elif a.begins_with("--side="):
+			_arg_side = int(a.substr(7))
+		elif a == "--net-bot":
+			_net_bot = true
+		elif a == "--join-screen":
+			_join_screen = true
 	if seed_ == 0:
 		seed_ = int(Time.get_unix_time_from_system()) % 100000 + 1
 	court = CourtView.new()
@@ -94,12 +116,25 @@ func _ready() -> void:
 	fade.set_anchors_preset(Control.PRESET_FULL_RECT)
 	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(fade)
+	net = NetGame.new()
+	net.name = "Net"
+	add_child(net)
+	net.joined.connect(_on_joined)
+	net.left.connect(_on_net_left)
 	menu = Menu.new()
+	menu.net = net
 	menu.start_game.connect(_on_menu_start)
+	menu.join_game.connect(_on_menu_join)
 	layer.add_child(menu)
-	if direct:
+	if _arg_join != "":
+		menu.visible = false
+		hud.visible = false
+		net.join(_arg_join, _arg_side)
+	elif direct:
 		menu.visible = false
 		start_match()
+		if _arg_host:
+			_host()
 	else:
 		# a CPU game plays behind the menu
 		var keep := autoplay
@@ -107,6 +142,9 @@ func _ready() -> void:
 		start_match()
 		autoplay = keep
 		hud.visible = false
+		if _join_screen:
+			menu.joining = true
+			net.listen_lan(true)
 	if time_scale != 1.0:
 		Engine.time_scale = time_scale
 		Engine.physics_ticks_per_second = int(round(60.0 / time_scale)) if time_scale < 1.0 else 60
@@ -114,7 +152,7 @@ func _ready() -> void:
 		Engine.physics_ticks_per_second = int(round(60.0 * time_scale))
 
 
-func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool) -> void:
+func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool, online: bool) -> void:
 	home = h
 	away = a
 	minutes = mins
@@ -125,6 +163,60 @@ func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool
 	seed_ = int(Time.get_unix_time_from_system()) % 100000 + 1
 	start_match()
 	m.zone[1] = zone_d
+	if online:
+		_host()
+
+
+func _host() -> void:
+	var ok := net.host(m, {"home": home, "away": away, "minutes": minutes, "seed": seed_})
+	net_mode = 1 if ok else 0
+	hud.net_text = _host_text() if ok else "COULD NOT HOST (PORT %d IN USE)" % NetGame.PORT
+	if not net.peers_changed.is_connected(_on_peers):
+		net.peers_changed.connect(_on_peers)
+
+
+func _host_text() -> String:
+	var ips := NetGame.local_addresses()
+	return "HOSTING  %s   PLAYERS %d" % [ips[0] if ips.size() > 0 else "", net.players_online()]
+
+
+func _on_peers() -> void:
+	hud.net_text = _host_text()
+	hud.flash("A PLAYER JOINED" if net.players_online() > _last_online else "A PLAYER LEFT", Color.WHITE, 1.5)
+	_last_online = net.players_online()
+
+
+var _last_online := 1
+
+
+func _on_menu_join(addr: String, side: int) -> void:
+	if not net.join(addr, side):
+		menu.status = "Could not connect to " + addr
+
+
+## The host let us in: build a match that only mirrors what it sends.
+func _on_joined(d: Dictionary) -> void:
+	home = d["home"]
+	away = d["away"]
+	minutes = d["minutes"]
+	seed_ = d["seed"]
+	autoplay = false
+	menu.visible = false
+	hud.visible = true
+	net_mode = 2
+	start_match()
+	m.human_team = d["team"]
+	hud.net_text = "ONLINE  %s TEAM" % hud.names[m.human_team]
+	_snap_seen = net.snap_n
+
+
+func _on_net_left(reason: String) -> void:
+	net_mode = 0
+	_to_menu()
+	menu.status = reason
+	if _arg_join != "":
+		print("NET client: ", reason)
+		get_tree().quit()
 
 
 func start_match() -> void:
@@ -133,6 +225,8 @@ func start_match() -> void:
 		ball_view.queue_free()
 		ring.queue_free()
 	m = Match.new()
+	if net_mode == 1:
+		net.set_match(m)
 	m.human_team = -1 if autoplay else 0
 	m.difficulty = difficulty
 	m.setup(home, away, seed_, minutes)
@@ -170,6 +264,8 @@ func start_match() -> void:
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ring)
 	hud.m = m
+	if net_mode == 0:
+		hud.net_text = ""
 	hud.cam = cam
 	hud.rig = rig
 	_focus = m.ball.pos
@@ -185,25 +281,68 @@ func start_match() -> void:
 		ball_view.snapshot(m.ball, true)
 
 
+func _read_input() -> InputFrame:
+	var right := cam.global_basis.x
+	right.y = 0.0
+	right = right.normalized()
+	var up := -cam.global_basis.z
+	up.y = 0.0
+	up = up.normalized()
+	var f := input.read(right, up)
+	if f.cam_toggle:
+		cam_mode = 1 - cam_mode
+	if paused:
+		f.clear()
+	return f
+
+
 func _physics_process(_dt: float) -> void:
-	if m == null or paused:
+	if m == null or (paused and net_mode == 0):
 		return
-	var human_in: InputFrame = null
-	if m.human_team >= 0:
-		var right := cam.global_basis.x
-		right.y = 0.0
-		right = right.normalized()
-		var up := -cam.global_basis.z
-		up.y = 0.0
-		up = up.normalized()
-		human_in = input.read(right, up)
-		if human_in.cam_toggle:
-			cam_mode = 1 - cam_mode
-		if human_in.screen and m.off_team == m.human_team:
-			m.ai.call_screen(m.human_team)
-	m.tick(human_in)
+	if net_mode == 2:
+		_client_tick()
+	else:
+		var human_in: InputFrame = null
+		if m.human_team >= 0:
+			human_in = _read_input()
+		m.tick(human_in)
+		if net_mode == 1:
+			net.after_tick()
+		_play_events(m.events)
+		m.events.clear()
+		rig.snapshot(_teleport)
+		ball_view.snapshot(m.ball, _teleport)
 	_sim_t += Match.DT
-	for e in m.events:
+	_frame += 1
+	if quit_after > 0.0 and _sim_t >= quit_after:
+		if net_mode == 1:
+			print("NET host: players=%d inputs_rx=%d seats=%d score=%s" % [net.players_online(), net.inputs_rx, m.seats.size(), m.score])
+		elif net_mode == 2 or _arg_join != "":
+			print("NET client: snaps=%d ctrl=%d tick=%d score=%s clock=%.1f" % [_snaps_rx, m.ctrl, m.tick_n, m.score, m.clock])
+		get_tree().quit()
+
+
+## Joined game: send our input, show the newest snapshot.
+func _client_tick() -> void:
+	var f := _read_input()
+	if _net_bot:
+		f.move = Vector3(1, 0, 0) if (_frame / 90) % 2 == 0 else Vector3(0, 0, 1)
+		f.shoot = _frame % 240 > 200
+	net.send_input(f)
+	if net.snap_n != _snap_seen:
+		_snap_seen = net.snap_n
+		_snaps_rx += 1
+		NetSnap.apply(m, net.snap)
+		rig.snapshot(_teleport)
+		ball_view.snapshot(m.ball, _teleport)
+		_snap_age = 0.0
+	if not net.events.is_empty():
+		_play_events(net.events)
+		net.events.clear()
+
+
+func _play_events(list: Array) -> void:
+	for e in list:
 		match e["t"]:
 			"sfx":
 				sfx.play(e["name"], e["vol"])
@@ -212,19 +351,12 @@ func _physics_process(_dt: float) -> void:
 				_fade_t = 0.35
 			"score":
 				court.swish(e["sx"], 1.0 if e["clean"] else 0.6)
-				var who := "" 
-				hud.flash(("+%d" % e["pts"]) + who, hud.cols[e["team"]], 1.3)
+				hud.flash("+%d" % e["pts"], hud.cols[e["team"]], 1.3)
 				sfx.play("crowd", 1.0 if e["pts"] == 3 else 0.7)
 			"block":
 				hud.flash("BLOCKED", Color(1, 1, 1), 1.0)
 			"steal":
 				hud.flash("STEAL", Color(1, 1, 1), 0.9)
-	m.events.clear()
-	rig.snapshot(_teleport)
-	ball_view.snapshot(m.ball, _teleport)
-	_frame += 1
-	if quit_after > 0.0 and _sim_t >= quit_after:
-		get_tree().quit()
 
 
 func _process(dt: float) -> void:
@@ -243,7 +375,11 @@ func _process(dt: float) -> void:
 				return
 	hud.paused = paused
 	var alpha := Engine.get_physics_interpolation_fraction()
-	if paused:
+	if net_mode == 2:
+		# snapshots arrive every other tick: blend across that gap
+		_snap_age += dt
+		alpha = clampf(_snap_age / (NetGame.SNAP_EVERY * Match.DT), 0.0, 1.0)
+	elif paused:
 		alpha = 1.0
 	rig.draw(alpha)
 	ball_view.draw(alpha, dt)
@@ -272,6 +408,8 @@ func _any_start() -> bool:
 
 
 func _to_menu() -> void:
+	net.leave()
+	net_mode = 0
 	paused = false
 	hud.visible = false
 	menu.open()

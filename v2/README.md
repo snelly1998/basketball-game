@@ -22,7 +22,20 @@ Open the `v2` folder in Godot 4.4 or newer (built and tested on 4.5.1) and press
 | Change camera (broadcast or Drive) | V | Back |
 | Pause and help | Esc | Start |
 
-The shot you get depends on where you are and how you are moving: jumper, fadeaway, floater, layup or dunk.
+The shot you get depends on where you are and how you are moving: jumper, fadeaway, floater, layup, dunk, or a hook when you shoot while moving across the lane.
+
+## Rules
+
+Twos and threes, shot clock, out of bounds, backcourt, 8 and 5 second counts, quarters and overtime. Fouls: shooting fouls (with and-ones), charges, blocking and reach-in fouls, team fouls with two shots from the fifth of a quarter, and free throws with the shot meter. Goaltending and basket interference are called when a person touches a shot on its way down or on the rim.
+
+## Online play
+
+- **Host**: pick HOST ONLINE GAME in the menu. You play for HOME and the game starts right away. Your address is shown at the bottom left of the screen.
+- **Join**: pick JOIN ONLINE GAME, type the host's address and choose to play with or against the host. Games on your own network are listed by themselves.
+- People can join and leave at any time. Up to five a team; the CPU plays every spot nobody holds.
+- Over the internet the host has to forward UDP port 24601 on the router (or use a VPN such as Tailscale or Hamachi). There is no central server.
+
+The host runs the match (`Match.tick`) and sends 30 snapshots a second; everyone else sends their `InputFrame`. All of it is in `src/net`, and the transport is one `MultiplayerPeer` created in `net_game.gd`, so ENet can be swapped for WebRTC or Steam later.
 
 ## How it is built
 
@@ -40,10 +53,12 @@ godot --headless -s tests/sim_test.gd -- --seed=1 --bot    # same, with a bot us
 godot --headless -s tests/trace.gd -- --seed=1             # play-by-play of the opening minutes
 godot res://main.tscn -- --autoplay --seed=3               # watch CPU vs CPU
 godot res://main.tscn -- --autoplay --scenario=one_on_one --camera=close:9 --follow=0
+godot --headless res://main.tscn -- --host --quit-after=14          # online test: a host ...
+godot --headless res://main.tscn -- --join=127.0.0.1 --net-bot --quit-after=8   # ... and a joining bot
 ```
 
-Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|one_on_one`.
+Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|hook|ft|one_on_one`.
 
 ## Not rebuilt yet
 
-Fouls and free throws, goaltending, three seconds, hook shots, the move and jumpshot creator, ragdoll falls, and online play. Animation is fully procedural; the mocap and motion matching from the old game are not used.
+Three seconds, the move and jumpshot creator, and ragdoll falls. Animation is fully procedural; the mocap and motion matching from the old game are not used.

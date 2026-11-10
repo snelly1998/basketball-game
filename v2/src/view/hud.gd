@@ -8,6 +8,7 @@ var rig: RigView
 var alpha := 1.0
 var show_help := false
 var paused := false
+var net_text := ""
 var names := ["HOME", "AWAY"]
 var cols := [Color(0.25, 0.55, 1.0), Color(0.95, 0.25, 0.2)]
 var _font: Font
@@ -104,6 +105,9 @@ func _draw() -> void:
 					var gc: Color = [Color.WHITE, Color(0.3, 1.0, 0.45), Color(1, 1, 1), Color(1.0, 0.6, 0.3)][p.meter_grade]
 					_txt(Vector2(sp.x + mw * 0.5, r.position.y - 10 * u), g, int(17 * u), gc, HORIZONTAL_ALIGNMENT_CENTER, 200 * u)
 
+	if net_text != "":
+		_txt(Vector2(16 * u, size.y - 18 * u), net_text, int(16 * u), Color(0.75, 0.82, 0.95, 0.9), HORIZONTAL_ALIGNMENT_LEFT, 900 * u)
+
 	# ---- messages ----
 	if m.banner_t > 0.0:
 		var a := clampf(m.banner_t * 3.0, 0.0, 1.0)
@@ -115,7 +119,8 @@ func _draw() -> void:
 		_txt(Vector2(W * 0.5, size.y * 0.22), _flash_text, int(40 * u), cc, HORIZONTAL_ALIGNMENT_CENTER, W)
 	if m.phase == Match.Ph.OVER:
 		draw_rect(Rect2(0, 0, W, size.y), Color(0, 0, 0, 0.45))
-		var win_t := "YOU WIN" if m.score[0] > m.score[1] else "YOU LOSE"
+		var mine := maxi(m.human_team, 0)
+		var win_t := "YOU WIN" if m.score[mine] > m.score[1 - mine] else "YOU LOSE"
 		if m.human_team < 0:
 			win_t = "%s WINS" % names[0 if m.score[0] > m.score[1] else 1]
 		_txt(Vector2(W * 0.5, size.y * 0.45), win_t, int(80 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, W)
