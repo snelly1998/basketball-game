@@ -1,0 +1,1145 @@
+class_name Player
+## One player in the simulation: movement, the action state machine and the
+## pose it asks of its body. Driven only by its InputFrame.
+
+enum St { FREE, DRIBBLE, HOLD, SHOT, PASS, LEAP, STUN }
+enum Shot { JUMPER, FADE, FLOATER, LAYUP, DUNK }
+
+const TYPES := {
+	"T": {"name": "Tiny Tim", "size": 0.93, "speed": 1.07, "arm": 1.0, "jump": 1.02, "shoot": 1.08, "finish": 0.92},
+	"M": {"name": "Middling Malcolm", "size": 1.0, "speed": 1.0, "arm": 1.0, "jump": 1.0, "shoot": 1.0, "finish": 1.0},
+	"L": {"name": "Lumbering Larry", "size": 1.09, "speed": 0.90, "arm": 1.04, "jump": 0.96, "shoot": 0.88, "finish": 1.10},
+}
+
+const RUN := 4.5
+const SPRINT := 6.9
+const RUN_BALL := 4.2
+const SPRINT_BALL := 6.2
+const SLIDE := 4.3
+const G_JUMP := 9.4
+const FLIGHT_ACC := 4.5      # how hard the body can change speed while the ball is off the hand
+
+# dribble shapes, hips-local (forward, up, right-for-the-ball-hand); `sw` = ball changes hand
+const MOVES := {
+	"cross": {"sw": true, "carry": 0.13, "T": 0.29, "rel": Vector3(0.30, -0.34, 0.20), "catch": Vector3(0.30, -0.34, 0.30), "burst": 2.6, "cap": 5.0},
+	"btl": {"sw": true, "carry": 0.15, "T": 0.30, "rel": Vector3(0.27, -0.34, 0.20), "catch": Vector3(-0.10, -0.32, 0.30), "burst": 1.6, "cap": 2.4},
+	"bhb": {"sw": true, "carry": 0.24, "T": 0.30, "rel": Vector3(-0.30, -0.26, 0.14), "catch": Vector3(-0.02, -0.30, 0.42), "burst": 2.2, "cap": 4.2},
+	"hesi": {"sw": false, "carry": 0.36, "T": 0.30, "rel": Vector3(0.30, 0.0, 0.36), "catch": Vector3(0.30, -0.26, 0.34), "burst": 0.0, "cap": 1.6},
+	"spin": {"sw": true, "carry": 0.12, "T": 0.50, "rel": Vector3(0.20, -0.26, 0.26), "catch": Vector3(0.26, -0.28, 0.30), "burst": 0.0, "cap": 3.6},
+	"stepback": {"sw": false, "carry": 0.12, "T": 0.36, "rel": Vector3(0.22, -0.24, 0.30), "catch": Vector3(0.24, -0.24, 0.32), "burst": 0.0, "cap": 5.0},
+}
+
+var m: Match
+var idx := 0
+var team := 0
+var slot := 0
+var kind := "M"
+var human := false
+
+var body := Body.new()
+var cmd := PoseCmd.new()
+var inp := InputFrame.new()
+
+var size := 1.0
+var spd_k := 1.0
+var jump_k := 1.0
+var shoot_k := 1.0
+var finish_k := 1.0
+
+var pos := Vector3.ZERO
+var vel := Vector3.ZERO
+var yaw := 0.0
+var state: int = St.FREE
+var st_t := 0.0
+var hand := 1                 # ball hand: 0 left, 1 right
+var can_dribble := true
+var stamina := 1.0
+
+# timers
+var recover_t := 0.0
+var grab_cd := 0.0
+var steal_t := 0.0
+var steal_cd := 0.0
+var steal_hand := 1
+var steal_hit := false
+var burst_t := 0.0
+var stun_t := 0.0
+var expect_pass := 0.0
+var screening := false
+var hands_up := false
+var jumped := false
+var just_landed := false
+var contest_k := 0.0          # how strongly this defender contested the last shot
+
+# dribble
+var carry_t := 0.0
+var carry_dur := 0.18
+var carry_from := Vector3.ZERO
+var drib_rel := Vector3.ZERO
+var drib_catch := Vector3.ZERO
+var drib_T := 0.33
+var drib_catch_y := 0.7
+var drib_n := Vector3.UP
+var move := ""                # dribble move in progress
+var move_t := 0.0
+var move_q := ""              # queued move
+var act_q := 0                # 1 shoot, 2 pass (waiting for the ball to come back up)
+var act_pass_to := -1
+var spin_left := 0.0
+var spin_dir := 1.0
+var hop_t := 0.0              # after a hop or step-back: a quick shot is on
+
+# shot
+var shot := Shot.JUMPER
+var sh_gather := 0.2
+var sh_ideal := 0.46
+var sh_rel_t := -1.0
+var sh_launched := false
+var sh_quality := 0.0         # signed timing error, seconds
+var sh_origin := Vector3.ZERO
+var sh_dir := Vector3.ZERO
+var meter := 0.0              # for the HUD: 0..1 is the fill, 1 = perfect
+var meter_show := 0.0
+var meter_grade := 0          # 0 none, 1 perfect, 2 good, 3 early/late
+
+# pass
+var pass_target := -1
+var pass_done := false
+
+var _want_v := Vector3.ZERO
+var why_lost := ""
+var _last_move := ""
+var _push_T := 0.0
+var _push_spd := 0.0
+var _push_yaw := 0.0
+var drib_catch_now := Vector3.ZERO
+var protect_sw := false
+var _p_shoot := false
+var _p_pass := false
+var _p_steal := false
+var _p_jump := false
+var _p_stick := false
+
+
+func setup(match_: Match, i: int, team_: int, slot_: int, kind_: String) -> void:
+	m = match_
+	idx = i
+	team = team_
+	slot = slot_
+	kind = kind_
+	var t: Dictionary = TYPES[kind]
+	size = t["size"]
+	spd_k = t["speed"]
+	jump_k = t["jump"]
+	shoot_k = t["shoot"]
+	finish_k = t["finish"]
+	body.setup(size, t["arm"])
+
+
+func place(p: Vector3, y: float) -> void:
+	pos = Vector3(p.x, 0.0, p.z)
+	vel = Vector3.ZERO
+	yaw = y
+	set_state(St.FREE)
+	recover_t = 0.0
+	steal_t = 0.0
+	stun_t = 0.0
+	expect_pass = 0.0
+	screening = false
+	jumped = false
+	move = ""
+	move_q = ""
+	act_q = 0
+	body.place(pos, yaw)
+
+
+func set_state(s: int) -> void:
+	state = s
+	st_t = 0.0
+
+
+func has_ball() -> bool:
+	return m.ball.holder == idx
+
+
+func grounded() -> bool:
+	return pos.y <= 0.0 and vel.y <= 0.0
+
+
+func speed() -> float:
+	return sqrt(vel.x * vel.x + vel.z * vel.z)
+
+
+func fwd() -> Vector3:
+	return MathX.fwd(yaw)
+
+
+func hoop() -> Vector3:
+	return Court.hoop_floor(m.attack_sx(team))
+
+
+func hoop_dir() -> Vector3:
+	var d := hoop() - MathX.flat(pos)
+	if d.length() < 0.01:
+		return fwd()
+	return d.normalized()
+
+
+func side_sign() -> float:
+	return 1.0 if hand == 1 else -1.0
+
+
+# =====================================================================
+func think(dt: float) -> void:
+	st_t += dt
+	recover_t = maxf(recover_t - dt, 0.0)
+	grab_cd = maxf(grab_cd - dt, 0.0)
+	steal_cd = maxf(steal_cd - dt, 0.0)
+	burst_t = maxf(burst_t - dt, 0.0)
+	expect_pass = maxf(expect_pass - dt, 0.0)
+	hop_t = maxf(hop_t - dt, 0.0)
+	meter_show = maxf(meter_show - dt, 0.0)
+	if steal_t > 0.0:
+		steal_t -= dt
+	cmd.reset()
+	var e_shoot := inp.shoot and not _p_shoot
+	var e_pass := inp.pass_btn and not _p_pass
+	var e_steal := inp.steal and not _p_steal
+	var e_jump := inp.jump and not _p_jump
+	var stick_on := inp.stick.length() > 0.6
+	var e_stick := stick_on and not _p_stick
+	_p_shoot = inp.shoot
+	_p_pass = inp.pass_btn
+	_p_steal = inp.steal
+	_p_jump = inp.jump
+	_p_stick = stick_on
+	if inp.sprint and speed() > RUN:
+		stamina = maxf(stamina - 0.07 * dt, 0.0)
+	else:
+		stamina = minf(stamina + 0.05 * dt, 1.0)
+
+	match state:
+		St.FREE:
+			_free(dt, e_steal, e_jump)
+		St.DRIBBLE:
+			_dribble(dt, e_shoot, e_pass, e_stick)
+		St.HOLD:
+			_hold(dt, e_shoot, e_pass)
+		St.SHOT:
+			_shot(dt, e_pass)
+		St.PASS:
+			_pass(dt)
+		St.LEAP:
+			_leap(dt)
+		St.STUN:
+			_stun(dt)
+
+
+func integrate(dt: float) -> void:
+	just_landed = false
+	if pos.y > 0.0 or vel.y > 0.0:
+		vel.y -= G_JUMP * dt
+		pos.y += vel.y * dt
+		if pos.y <= 0.0:
+			pos.y = 0.0
+			vel.y = 0.0
+			just_landed = true
+	pos.x += vel.x * dt
+	pos.z += vel.z * dt
+	body.set_vertical(vel.y)
+
+
+func solve_pose(dt: float) -> void:
+	body.solve(pos, vel, yaw, cmd, dt)
+
+
+func _locomote(dir: Vector3, top: float, acc: float, dt: float) -> void:
+	if not grounded():
+		return
+	var target := dir * top
+	var fv := MathX.flat(vel)
+	_want_v = target
+	var a := acc
+	if target.length() < fv.length() * 0.6 or target.dot(fv) < 0.0:
+		a *= 1.35
+	fv = MathX.approach_v(fv, target, a * dt)
+	vel.x = fv.x
+	vel.z = fv.z
+
+
+func _top(run: float, sprint: float) -> float:
+	var t := run
+	if inp.sprint:
+		t = lerpf(run, sprint, clampf(stamina * 6.0, 0.0, 1.0))
+	t *= spd_k
+	if recover_t > 0.0:
+		t *= 0.45
+	if burst_t > 0.0:
+		t *= 1.10
+	return t
+
+
+# ------------------------------------------------------------- FREE
+func _free(dt: float, e_steal: bool, e_jump: bool) -> void:
+	var b := m.ball
+	var on_def := m.off_team >= 0 and m.off_team != team
+	var top := _top(RUN, SPRINT)
+	if inp.stance:
+		top = minf(top, SLIDE * spd_k)
+	if steal_t > 0.0:
+		top *= 0.35
+	if screening:
+		top = 0.0
+	_locomote(inp.move, top, 17.0, dt)
+	var sp := speed()
+	var face := yaw
+	var to_ball := MathX.flat(b.pos - pos)
+	if on_def:
+		if (inp.stance or sp < 4.9) and to_ball.length() > 0.2:
+			var look := m.def_look(self)
+			face = MathX.yaw_of(look - pos)
+		elif sp > 0.5:
+			face = MathX.yaw_of(vel)
+	else:
+		if sp > 1.3:
+			face = MathX.yaw_of(vel)
+		elif to_ball.length() > 0.3 and b.holder != idx:
+			face = MathX.yaw_of(to_ball)
+	if screening:
+		face = yaw
+	yaw = MathX.turn_toward(yaw, face, 10.0 * dt)
+
+	if e_jump and grounded() and recover_t <= 0.0:
+		set_state(St.LEAP)
+		jumped = false
+		return
+	if e_steal and steal_cd <= 0.0 and on_def:
+		steal_t = 0.30
+		steal_cd = 0.80
+		steal_hit = false
+		var rel := b.pos - pos
+		steal_hand = 1 if rel.dot(MathX.right(yaw)) >= 0.0 else 0
+	hands_up = on_def and inp.stick.length() > 0.5
+
+	# ---- pose ----
+	cmd.crouch = 0.0
+	if inp.stance:
+		cmd.crouch = 0.48
+		cmd.stance_w = 0.12
+	elif on_def and sp < 3.0:
+		cmd.crouch = 0.18
+	var reach := false
+	var bd := b.pos.distance_to(body.j[Body.CHEST])
+	if b.state == Ball.St.LOOSE and grab_cd <= 0.0 and bd < 2.0 * size and b.pos.y < 2.9 + pos.y and m.phase == Match.Ph.LIVE:
+		reach = true
+	if b.state == Ball.St.PASS and (b.pass_to == idx or team != b.last_team) and bd < 3.2 and b.passer != idx:
+		reach = true
+	if reach:
+		cmd.bend_to_reach = true
+		var lead := b.pos + b.vel * 0.035
+		for i in 2:
+			var sd := -1.0 if i == 0 else 1.0
+			cmd.hand_mode[i] = PoseCmd.Hand.WORLD
+			cmd.hand_pos[i] = lead + body.cr * sd * 0.09
+			cmd.hand_hl[i] = 0.045
+	elif expect_pass > 0.0:
+		for i in 2:
+			var sd := -1.0 if i == 0 else 1.0
+			cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[i] = Vector3(0.34, -0.12, sd * 0.16)
+	elif steal_t > 0.0:
+		cmd.hand_mode[steal_hand] = PoseCmd.Hand.WORLD
+		cmd.hand_pos[steal_hand] = b.pos + b.vel * 0.04
+		cmd.hand_hl[steal_hand] = 0.04
+		cmd.lean = 0.25
+		cmd.crouch = maxf(cmd.crouch, 0.35)
+	elif hands_up or (on_def and m.shooter_near(self)):
+		# contest: the hand on the ball's side goes up toward it
+		var sd := 1.0 if (b.pos - pos).dot(MathX.right(yaw)) >= 0.0 else -1.0
+		var i := 1 if sd > 0.0 else 0
+		cmd.hand_mode[i] = PoseCmd.Hand.WORLD
+		var up_pt := body.j[Body.CHEST] + Vector3.UP * 0.62 * size + fwd() * 0.28 * size
+		var tb := b.pos
+		if tb.distance_to(body.j[Body.CHEST]) < 1.5 * size:
+			up_pt = up_pt.lerp(tb, 0.6)
+		cmd.hand_pos[i] = up_pt
+		cmd.hand_hl[i] = 0.07
+		cmd.hand_mode[1 - i] = PoseCmd.Hand.LOCAL
+		cmd.hand_pos[1 - i] = Vector3(0.22, -0.30, -sd * 0.42)
+	elif inp.stance:
+		for i in 2:
+			var sd := -1.0 if i == 0 else 1.0
+			cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[i] = Vector3(0.24, -0.34, sd * 0.50)
+			cmd.hand_hl[i] = 0.10
+	elif screening:
+		for i in 2:
+			var sd := -1.0 if i == 0 else 1.0
+			cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[i] = Vector3(0.17, -0.24, -sd * 0.03)
+		cmd.stance_w = 0.10
+		cmd.crouch = 0.2
+
+
+# ------------------------------------------------------------- LEAP
+func _leap(dt: float) -> void:
+	var b := m.ball
+	if not jumped:
+		_locomote(Vector3.ZERO, 0.0, 8.0, dt)
+		cmd.crouch = 0.6
+		if st_t >= 0.09:
+			jumped = true
+			vel.y = 3.35 * jump_k
+			# verticality: a jump keeps only a little of the run
+			vel.x *= 0.45
+			vel.z *= 0.45
+	elif grounded():
+		recover_t = 0.22
+		if has_ball():
+			set_state(St.HOLD)
+			can_dribble = true
+		else:
+			set_state(St.FREE)
+		return
+	var holding := has_ball()
+	if holding:
+		cmd.ball_held = true
+		cmd.ball_local = Vector3(0.22, 0.42, 0.0)
+		cmd.ball_hl = 0.07
+		_two_hands()
+		cmd.tuck = 0.3
+		return
+	var chest := body.j[Body.CHEST]
+	var near := b.pos.distance_to(chest) < 1.7 * size and b.holder != idx
+	for i in 2:
+		var sd := -1.0 if i == 0 else 1.0
+		if near and (b.state != Ball.St.HELD or m.players[b.holder].team != team):
+			cmd.hand_mode[i] = PoseCmd.Hand.WORLD
+			cmd.hand_pos[i] = b.pos + b.vel * 0.04 + body.cr * sd * 0.07
+			cmd.hand_hl[i] = 0.045
+		else:
+			cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[i] = Vector3(0.14, 0.66, sd * 0.20)
+			cmd.hand_hl[i] = 0.07
+	cmd.tuck = 0.15
+
+
+func _stun(dt: float) -> void:
+	_locomote(Vector3.ZERO, 0.0, 9.0, dt)
+	cmd.crouch = 0.35
+	cmd.lean = 0.2
+	stun_t -= dt
+	if stun_t <= 0.0:
+		set_state(St.FREE)
+
+
+func stun(t: float) -> void:
+	if has_ball():
+		return
+	stun_t = t
+	set_state(St.STUN)
+
+
+func _two_hands() -> void:
+	for i in 2:
+		var sd := -1.0 if i == 0 else 1.0
+		cmd.hand_mode[i] = PoseCmd.Hand.BALL
+		cmd.hand_normal[i] = (body.cr * sd * 0.92 - body.cf * 0.30 - Vector3.UP * 0.15).normalized()
+
+
+# ------------------------------------------------------------- HOLD
+func gain_ball() -> void:
+	## Called by the match when this player catches or picks up the ball.
+	expect_pass = 0.0
+	steal_t = 0.0
+	if state == St.LEAP and not grounded():
+		return
+	if state == St.FREE or state == St.LEAP or state == St.STUN:
+		set_state(St.HOLD)
+	move = ""
+	move_q = ""
+	act_q = 0
+
+
+func _hold(dt: float, e_shoot: bool, e_pass: bool) -> void:
+	var walking := m.dead_ball_carry(self)
+	if walking:
+		_locomote(inp.move, RUN * 0.9 * spd_k, 12.0, dt)
+		if speed() > 0.6:
+			yaw = MathX.turn_toward(yaw, MathX.yaw_of(vel), 8.0 * dt)
+	else:
+		_locomote(Vector3.ZERO, 0.0, 16.0 if speed() < 3.0 else 11.0, dt)
+		var face := MathX.yaw_of(hoop_dir())
+		if m.is_inbounder(self):
+			face = yaw
+			if inp.move.length() > 0.3:
+				face = MathX.yaw_of(inp.move)
+		yaw = MathX.turn_toward(yaw, face, 6.0 * dt)
+	cmd.ball_held = true
+	cmd.ball_local = Vector3(0.24, 0.10, side_sign() * 0.13)
+	cmd.ball_hl = 0.07
+	cmd.crouch = 0.22
+	_two_hands()
+	if m.is_inbounder(self):
+		cmd.ball_local = Vector3(0.20, 0.52, 0.0)
+		cmd.crouch = 0.05
+	if st_t < 0.08:
+		return
+	if e_shoot and m.can_shoot(self):
+		_begin_shot()
+		return
+	if e_pass or inp.pass_to >= 0:
+		var t := inp.pass_to if inp.pass_to >= 0 else m.pick_pass_target(self, inp.move)
+		if t >= 0:
+			_begin_pass(t)
+			return
+	if can_dribble and not walking and not m.is_inbounder(self) and inp.move.length() > 0.35 and st_t > 0.12:
+		_begin_dribble()
+
+
+# ------------------------------------------------------------- DRIBBLE
+func _begin_dribble() -> void:
+	set_state(St.DRIBBLE)
+	can_dribble = false
+	# dribble with the hand away from the nearest defender
+	var d := m.nearest_opponent(self)
+	if d != null and MathX.flat_dist(d.pos, pos) < 2.2:
+		hand = 0 if (d.pos - pos).dot(MathX.right(yaw)) > 0.0 else 1
+	move = ""
+	_plan_normal()
+	carry_t = 0.0
+	carry_dur = 0.16
+	carry_from = _ball_local_now()
+
+
+func _ball_local_now() -> Vector3:
+	var d := m.ball.pos - body.j[Body.PELVIS]
+	return Vector3(d.dot(body.cf), d.y, d.dot(body.cr)) / size
+
+
+func _pressure() -> float:
+	var d := m.nearest_opponent(self)
+	if d == null:
+		return 0.0
+	return 1.0 - MathX.remap01(MathX.flat_dist(d.pos, pos), 0.9, 2.4)
+
+
+func _plan_normal() -> void:
+	var sd := side_sign()
+	var run := MathX.remap01(speed(), 1.5, 5.5)
+	var pr := _pressure()
+	var low := maxf(pr * 0.9, 0.0) * (1.0 - run * 0.6)
+	# with a defender in front the ball stays back by the hip
+	var fw := 0.24 * (1.0 - 0.9 * pr) + 0.14 * run
+	drib_rel = Vector3(fw, -0.14 - 0.14 * low + 0.06 * run, sd * (0.33 + 0.07 * pr))
+	drib_catch = Vector3(fw - 0.02, -0.24 - 0.12 * low + 0.06 * run, sd * (0.33 + 0.07 * pr))
+	drib_T = lerpf(0.36, 0.27, low) + 0.03 * run
+	carry_dur = lerpf(0.19, 0.13, low)
+	drib_n = Vector3.UP
+
+
+func _dribble(dt: float, e_shoot: bool, e_pass: bool, e_stick: bool) -> void:
+	var b := m.ball
+	var sd := side_sign()
+	var in_hand := b.state == Ball.St.HELD
+	# ---- queue actions ----
+	if e_shoot and m.can_shoot(self):
+		act_q = 1
+	if e_pass or inp.pass_to >= 0:
+		act_q = 2
+		act_pass_to = inp.pass_to if inp.pass_to >= 0 else m.pick_pass_target(self, inp.move)
+	if e_stick and move == "" and move_q == "":
+		move_q = _read_stick()
+	if in_hand and act_q != 0:
+		var a := act_q
+		act_q = 0
+		if a == 1:
+			_begin_shot()
+			return
+		if a == 2 and act_pass_to >= 0:
+			_begin_pass(act_pass_to)
+			return
+
+	# ---- movement ----
+	var top := _top(RUN_BALL, SPRINT_BALL)
+	var acc := 13.0
+	var mkey := move if move != "" else move_q
+	if move != "":
+		move_t += dt
+	if mkey != "" and MOVES.has(mkey) and burst_t <= 0.0:
+		# hesitation slows before the push, the others stay low through the catch
+		if mkey != "hesi" or move == "":
+			top = minf(top, float(MOVES[mkey]["cap"]) * spd_k)
+	if not in_hand:
+		acc = FLIGHT_ACC
+	var dir := inp.move
+	if move == "stepback" and move_t < 0.30:
+		dir = Vector3.ZERO
+		acc = 3.0
+	_locomote(dir, top, acc if (burst_t <= 0.0 or not in_hand) else acc * 1.6, dt)
+	if not in_hand and b.bounces >= 0 and grounded():
+		# keep the body with its dribble: step toward where the ball will come up
+		var t_left := maxf(_push_T - b.t_free, 0.06)
+		var hand_l := (fwd() * drib_catch_now.x + MathX.right(yaw) * drib_catch_now.z) * size
+		var err := MathX.flat(b.pos + b.vel * t_left) - (MathX.flat(pos) + MathX.flat(vel) * t_left + hand_l)
+		var el := err.length()
+		if el > 0.12:
+			var fix := err / el * minf((el - 0.12) / t_left, 10.0 * dt * 2.0)
+			vel.x += fix.x
+			vel.z += fix.z
+			var cap := SPRINT_BALL * spd_k * 1.08
+			var sp2 := speed()
+			if sp2 > cap:
+				vel.x *= cap / sp2
+				vel.z *= cap / sp2
+
+	# ---- facing ----
+	var sp := speed()
+	if spin_left > 0.0:
+		var stp := minf((TAU / 0.52) * dt, spin_left)
+		spin_left -= stp
+		yaw = wrapf(yaw + stp * spin_dir, -PI, PI)
+	else:
+		var hd := hoop_dir()
+		var face := MathX.yaw_of(hd)
+		if sp > 1.0:
+			var vd := MathX.flat(vel) / sp
+			var k := MathX.remap01(sp, 1.0, 3.2)
+			if vd.dot(hd) < -0.2 and sp < 3.6:
+				k = 0.0   # backing up: keep looking at the hoop
+			var mix := hd.lerp(vd, k)
+			if mix.length() > 0.05:
+				face = MathX.yaw_of(mix)
+		var rate := 7.0 if in_hand else 1.6
+		yaw = MathX.turn_toward(yaw, face, rate * dt)
+
+	# ---- the ball ----
+	var pr := _pressure()
+	cmd.crouch = 0.26 + 0.2 * pr
+	cmd.lean = 0.03
+	if move == "hesi":
+		cmd.crouch = 0.08
+	if move == "cross" or move == "btl" or move == "bhb":
+		cmd.crouch = 0.46
+		cmd.stance_w = 0.08
+	if move == "btl":
+		# the leg on the catching side is forward so the ball has a gap
+		cmd.stagger = 0.24 * (1.0 if hand == 0 else -1.0)
+	if in_hand:
+		carry_t += dt
+		var u := clampf(carry_t / carry_dur, 0.0, 1.0)
+		var e := MathX.smooth(u)
+		var rel := drib_rel
+		var path := carry_from.lerp(rel, e)
+		path.y += 0.07 * sin(PI * u) * (1.0 if move != "hesi" else 2.2)
+		if move == "bhb":
+			# wrap round the hip, not through it
+			path += Vector3(-0.05, 0.0, sd * 0.16) * sin(PI * u)
+		cmd.ball_held = true
+		cmd.ball_local = path
+		cmd.ball_hl = 0.035
+		cmd.hand_mode[hand] = PoseCmd.Hand.BALL
+		cmd.hand_normal[hand] = Vector3.UP.lerp(drib_n, e).normalized()
+		cmd.hand_hl[hand] = 0.03
+		if u >= 1.0:
+			if move_q == "":
+				_protect()
+			_push()
+	else:
+		# hand rides above the ball and waits for it at catch height
+		var top_pt := b.pos + Vector3.UP * (Ball.R + 0.015)
+		var floor_y := drib_catch_y + Ball.R - 0.10 * size
+		if b.bounces == 0:
+			floor_y -= 0.10 * size   # follow through on the push
+		top_pt.y = maxf(top_pt.y, floor_y)
+		cmd.hand_mode[hand] = PoseCmd.Hand.WORLD
+		cmd.hand_pos[hand] = top_pt
+		cmd.hand_hl[hand] = 0.028
+	# off hand: an arm bar when someone is close
+	var o := 1 - hand
+	if pr > 0.25 and move == "":
+		cmd.hand_mode[o] = PoseCmd.Hand.LOCAL
+		cmd.hand_pos[o] = Vector3(0.30, -0.20, -sd * 0.26)
+		cmd.hand_hl[o] = 0.10
+	else:
+		cmd.arm_swing = 0.5
+
+
+## Smart dribble: when a defender is on the ball's side, switch hands so the
+## body is between him and the ball.
+func _protect() -> void:
+	var d := m.nearest_opponent(self)
+	if d == null:
+		return
+	var rel := MathX.flat(d.pos - pos)
+	var dist := rel.length()
+	if dist > 1.7 or dist < 0.05:
+		return
+	var lat := rel.dot(MathX.right(yaw)) * side_sign()
+	var ahead := rel.dot(fwd())
+	if lat > 0.22 and ahead > -0.3:
+		move_q = "cross" if ahead > 0.9 or speed() > 3.0 else "btl"
+		_plan_carry_keep()
+		protect_sw = true
+
+
+func _read_stick() -> String:
+	var s := inp.stick.normalized()
+	var f := s.dot(fwd())
+	var r := s.dot(MathX.right(yaw)) * side_sign()   # + = toward the ball hand
+	if inp.sprint and absf(r) > 0.6:
+		return "hop_r" if s.dot(MathX.right(yaw)) > 0.0 else "hop_l"
+	if f > 0.7:
+		return "spin"
+	if f < -0.75:
+		return "stepback"
+	if r < -0.3:
+		return "btl" if f < -0.3 else "cross"
+	if f < -0.3:
+		return "bhb"
+	return "hesi"
+
+
+## The hand pushes the ball down: it is a free projectile until it comes back up.
+func _push() -> void:
+	var b := m.ball
+	var next := move_q
+	move_q = ""
+	if next == "hop_l" or next == "hop_r":
+		_hop(-1.0 if next == "hop_l" else 1.0)
+		return
+	var sd := side_sign()
+	var catch_hand := hand
+	var T := drib_T
+	var catch_l := drib_catch
+	var lead_yaw := yaw
+	move = ""
+	if next != "":
+		var mv: Dictionary = MOVES[next]
+		move = next
+		move_t = 0.0
+		T = mv["T"]
+		var c: Vector3 = mv["catch"]
+		if mv["sw"]:
+			catch_hand = 1 - hand
+			catch_l = Vector3(c.x, c.y, -sd * c.z)
+		else:
+			catch_l = Vector3(c.x, c.y, sd * c.z)
+		var r := MathX.right(yaw)
+		var burst: float = mv["burst"]
+		if protect_sw:
+			burst = 0.0
+		protect_sw = false
+		if burst > 0.0:
+			# the body goes with the ball
+			vel += r * (-sd) * burst * spd_k
+			burst_t = 0.45
+		if next == "spin":
+			spin_dir = -sd      # turn the back toward the old ball side
+			spin_left = TAU
+			burst_t = 0.0
+		if next == "stepback":
+			var back := -hoop_dir()
+			vel = back * 5.2 * spd_k
+			vel.y = 1.5
+			hop_t = 0.9
+		if next == "hesi":
+			burst_t = 0.0
+		m.on_move(self, next)
+	var p0 := b.pos
+	var Tt := T
+	_last_move = move
+	_push_T = T
+	_push_spd = speed()
+	_push_yaw = yaw
+	var fpos := MathX.flat(pos) + _travel(Tt)
+	if move == "stepback":
+		fpos = MathX.flat(pos) + MathX.flat(vel) * 0.30
+	var f := MathX.fwd(lead_yaw)
+	var r2 := MathX.right(lead_yaw)
+	var p1 := fpos + (f * catch_l.x + r2 * catch_l.z) * size
+	var hips_y := body.j[Body.PELVIS].y - pos.y
+	drib_catch_y = hips_y + catch_l.y * size
+	drib_catch_now = catch_l
+	_push_T = Tt
+	var sol := Ball.solve_bounce(p0.y, drib_catch_y, Tt)
+	var t1: float = sol[1]
+	var t2: float = sol[2]
+	var d := MathX.flat(p1 - p0)
+	var vh := d / maxf(t1 + Ball.KEEP_FLOOR * t2, 0.05)
+	b.release(Ball.St.DRIBBLE, Vector3(vh.x, -float(sol[0]), vh.z))
+	b.holder = idx
+	b.last_touch = idx
+	b.last_team = team
+	hand = catch_hand
+	# the next carry starts where this catch will be
+	carry_from = catch_l
+	_plan_normal()
+	if move != "":
+		# after a move the next dribble is a normal one in the new hand
+		pass
+	var sd2 := side_sign()
+	drib_rel.z = absf(drib_rel.z) * sd2
+	drib_catch.z = absf(drib_catch.z) * sd2
+	drib_T = T if move != "" else drib_T
+	m.sfx("dribble", 0.0)
+	_dbg("push %s y0=%.2f catch_y=%.2f T=%.2f v=(%.2f,%.2f,%.2f) spd=%.1f" % [move, p0.y, drib_catch_y, Tt, vh.x, -float(sol[0]), vh.z, speed()])
+
+
+## Where the body will be after t seconds of the ball being off the hand.
+func _travel(t: float) -> Vector3:
+	var v0 := MathX.flat(vel)
+	var dv := _want_v - v0
+	var l := dv.length()
+	if l < 0.01:
+		return v0 * t
+	var tr := l / FLIGHT_ACC
+	if tr >= t:
+		return v0 * t + dv / l * (0.5 * FLIGHT_ACC * t * t)
+	return v0 * tr + dv * (0.5 * tr) + _want_v * (t - tr)
+
+
+func _plan_carry_keep() -> void:
+	# the move was chosen at the end of the carry: only its release matters
+	var sd := side_sign()
+	var mv: Dictionary = MOVES[move_q]
+	var c: Vector3 = mv["catch"]
+	var rl: Vector3 = mv["rel"]
+	var tz := (-sd if mv["sw"] else sd) * c.z
+	drib_n = (-Vector3(c.x - rl.x, -0.9, tz - sd * rl.z)).normalized()
+
+
+## Set up the carry for the queued move (called at each catch).
+func _plan_carry() -> void:
+	carry_t = 0.0
+	_plan_normal()
+	var sd := side_sign()
+	if move_q != "" and MOVES.has(move_q):
+		var mv: Dictionary = MOVES[move_q]
+		carry_dur = mv["carry"]
+		var rl: Vector3 = mv["rel"]
+		drib_rel = Vector3(rl.x, rl.y, sd * rl.z)
+		var c: Vector3 = mv["catch"]
+		var tz := (-sd if mv["sw"] else sd) * c.z
+		# the palm rolls to the side it will push from
+		var push := Vector3(c.x - rl.x, -0.9, tz - sd * rl.z)
+		drib_n = (-push).normalized()
+		if move_q == "hesi" or move_q == "stepback" or move_q == "spin":
+			drib_n = Vector3.UP
+
+
+## Called by the match after the poses are solved while the ball is bouncing.
+func dribble_contact() -> void:
+	var b := m.ball
+	if b.state != Ball.St.DRIBBLE or b.holder != idx:
+		return
+	var top := b.pos + Vector3.UP * (Ball.R + 0.015)
+	var hp := body.hand(hand)
+	var d := hp.distance_to(top)
+	if b.bounces >= 1 and b.vel.y > -0.6:
+		var high := b.pos.y >= pos.y + drib_catch_y - 0.03 or b.vel.y <= 0.5
+		if high and d < 0.17:
+			b.state = Ball.St.HELD
+			b.holder = idx
+			body.ball_pos = b.pos
+			body._ball_was = true
+			var rv := b.vel - vel
+			var l := b.pos - body.j[Body.PELVIS]
+			body._ball.reset(Vector3(l.dot(body.cf), l.y, l.dot(body.cr)),
+				Vector3(rv.dot(body.cf), rv.y * 0.5, rv.dot(body.cr)))
+			carry_from = Vector3(l.dot(body.cf), l.y, l.dot(body.cr)) / size
+			move = ""
+			_dbg("catch y=%.2f vy=%.2f d=%.2f t=%.2f" % [b.pos.y, b.vel.y, d, b.t_free])
+			_plan_carry()
+			return
+	var lost := b.bounces >= 2 or MathX.flat_dist(b.pos, pos) > 1.7 * size \
+		or (b.bounces >= 1 and b.vel.y < -1.5 and d > 0.25)
+	if lost:
+		why_lost = "bounce2" if b.bounces >= 2 else ("far" if MathX.flat_dist(b.pos, pos) > 1.7 * size else "missed")
+		if OS.get_environment("LOST_DEBUG") != "":
+			print("%6.2f p%d LOST %s move=%s last=%s bounces=%d d=%.2f bally=%.2f vy=%.2f catch_y=%.2f flat=%.2f t=%.2f T=%.2f spd=%.1f push_spd=%.1f dyaw=%.2f" % [m.tick_n / 60.0, idx, why_lost, move, _last_move, b.bounces, d, b.pos.y, b.vel.y, drib_catch_y, MathX.flat_dist(b.pos, pos), b.t_free, _push_T, speed(), _push_spd, wrapf(yaw - _push_yaw, -PI, PI)])
+		lose_ball(why_lost)
+
+
+func lose_ball(why := "") -> void:
+	var b := m.ball
+	m.ev("lost", {"by": idx, "why": why})
+	if b.holder == idx:
+		b.holder = -1
+		if b.state == Ball.St.HELD:
+			b.release(Ball.St.LOOSE, vel + Vector3(0, 0.5, 0))
+		else:
+			b.state = Ball.St.LOOSE
+	grab_cd = 0.35
+	move = ""
+	move_q = ""
+	act_q = 0
+	spin_left = 0.0
+	if state == St.DRIBBLE or state == St.HOLD:
+		set_state(St.FREE)
+
+
+## Sprint + stick sideways: pick the ball up into a two-foot hop.
+func _hop(dir_sign: float) -> void:
+	var r := MathX.right(MathX.yaw_of(hoop_dir()))
+	vel = r * dir_sign * 4.6 * spd_k + hoop_dir() * 1.2
+	vel.y = 1.7
+	hop_t = 0.9
+	move = ""
+	set_state(St.HOLD)
+	can_dribble = false
+	m.on_move(self, "hop")
+
+
+# ------------------------------------------------------------- SHOT
+func _begin_shot() -> void:
+	var b := m.ball
+	var sx := m.attack_sx(team)
+	var d := Court.hoop_dist(pos, sx)
+	var hd := hoop_dir()
+	var toward := MathX.flat(vel).dot(hd)
+	var from_dribble := state == St.DRIBBLE
+	shot = Shot.JUMPER
+	sh_gather = 0.20 if from_dribble else 0.15
+	var behind := pos.x * sx > Court.RIM_X + 0.1
+	var reach_top := body.stand_h + body.spine + body.arm_len + (4.55 * jump_k) * (4.55 * jump_k) / (2.0 * G_JUMP)
+	if d < 4.3 and toward > 2.2 and not behind and grounded():
+		if d < 3.6:
+			shot = Shot.LAYUP
+			if (inp.sprint or toward > 4.6) and reach_top > Court.RIM_H + 0.10 and d > 1.0 and d < 3.3 and m.lane_open(self):
+				shot = Shot.DUNK
+			sh_gather = clampf((d - (2.7 if shot == Shot.LAYUP else 2.9)) / maxf(toward, 3.0), 0.08, 0.34)
+		else:
+			shot = Shot.FLOATER
+			sh_gather = 0.13
+	elif d < 1.9 and not behind:
+		shot = Shot.LAYUP
+		sh_gather = 0.16
+	elif toward < -1.2 or (inp.move.length() > 0.5 and inp.move.dot(hd) < -0.6):
+		shot = Shot.FADE
+	set_state(St.SHOT)
+	jumped = false
+	sh_rel_t = -1.0
+	sh_launched = false
+	sh_origin = pos
+	sh_dir = hd
+	sh_ideal = sh_gather + (0.27 if shot != Shot.FLOATER else 0.17)
+	meter = 0.0
+	meter_grade = 0
+	meter_show = 0.0
+	move = ""
+	move_q = ""
+	act_q = 0
+	spin_left = 0.0
+	if b.state != Ball.St.HELD:
+		b.state = Ball.St.HELD
+	m.on_shot_start(self)
+
+
+func _shot(dt: float, e_pass: bool) -> void:
+	var b := m.ball
+	var sx := m.attack_sx(team)
+	var sd := side_sign()
+	var rimp := Court.rim(sx)
+	var running := shot == Shot.LAYUP or shot == Shot.DUNK
+	var hd := hoop_dir()
+	# a pass out of the shot
+	if not sh_launched and (e_pass or inp.pass_to >= 0) and has_ball():
+		var t := inp.pass_to if inp.pass_to >= 0 else m.pick_pass_target(self, inp.move)
+		if t >= 0:
+			_begin_pass(t)
+			return
+	if not jumped:
+		# ----- gather -----
+		if running:
+			var spd := clampf(speed(), 3.4, 6.2)
+			_locomote(hd, spd, 14.0, dt)
+			yaw = MathX.turn_toward(yaw, MathX.yaw_of(hd), 9.0 * dt)
+		else:
+			var keep := Vector3.ZERO
+			if shot == Shot.FADE:
+				keep = -hd * 1.4
+			if grounded():
+				_locomote(keep.normalized() if keep != Vector3.ZERO else Vector3.ZERO, keep.length(), 20.0, dt)
+			yaw = MathX.turn_toward(yaw, MathX.yaw_of(hd), 12.0 * dt)
+		cmd.crouch = 0.55 * MathX.smooth(st_t / maxf(sh_gather, 0.05))
+		if running:
+			cmd.crouch *= 0.6
+		if st_t >= sh_gather and grounded():
+			jumped = true
+			sh_origin = pos
+			match shot:
+				Shot.LAYUP, Shot.DUNK:
+					var vy := (3.45 if shot == Shot.LAYUP else 4.55) * jump_k
+					var t_rel := 0.25 if shot == Shot.LAYUP else vy / G_JUMP * 0.92
+					var stop := 1.20 if shot == Shot.LAYUP else 0.50
+					var spot := MathX.flat(rimp) - hd * stop
+					var vh := (spot - MathX.flat(pos)) / t_rel
+					if vh.length() > 6.4:
+						vh = vh.normalized() * 6.4
+					if vh.dot(hd) < 0.0 and vh.length() > 1.6:
+						vh = vh.normalized() * 1.6
+					vel = Vector3(vh.x, vy, vh.z)
+					sh_ideal = sh_gather + t_rel
+				Shot.FLOATER:
+					vel = Vector3(vel.x * 0.55, 2.7 * jump_k, vel.z * 0.55)
+				Shot.FADE:
+					var back := -hd * 1.9
+					vel = Vector3(back.x, 2.85 * jump_k, back.z)
+				_:
+					vel = Vector3(vel.x * 0.35, 2.95 * jump_k, vel.z * 0.35)
+	else:
+		yaw = MathX.turn_toward(yaw, MathX.yaw_of(hd), 6.0 * dt)
+	var ta := st_t - sh_gather      # time since takeoff
+	meter = st_t / sh_ideal
+
+	# ----- release -----
+	if jumped and not sh_launched:
+		if sh_rel_t < 0.0:
+			var auto := running
+			var latest := sh_ideal + 0.20
+			if auto and st_t >= sh_ideal:
+				sh_rel_t = st_t
+				sh_quality = 0.03
+			elif not auto and ((not inp.shoot and ta >= 0.05) or st_t >= latest):
+				sh_rel_t = st_t
+				sh_quality = st_t - sh_ideal
+			if sh_rel_t >= 0.0:
+				meter_show = 1.2
+				var w := m.green_window(self)
+				var q := absf(sh_quality)
+				meter_grade = 1 if q <= w else (2 if q <= w * 2.6 else 3)
+		elif st_t >= sh_rel_t + (0.05 if not running else 0.0):
+			sh_launched = true
+			if shot == Shot.DUNK:
+				var hp := body.ball_pos
+				_dbg("dunk? flat=%.2f y=%.2f pos.y=%.2f" % [MathX.flat_dist(hp, rimp), hp.y, pos.y])
+				if MathX.flat_dist(hp, rimp) < 0.34 and hp.y > rimp.y - 0.05:
+					m.dunk(self)
+				else:
+					shot = Shot.LAYUP
+					m.launch_shot(self)
+			else:
+				m.launch_shot(self)
+	if jumped and grounded() and ta > 0.1:
+		if not sh_launched and has_ball():
+			# came down with it: it has to go now
+			sh_quality = 0.3
+			sh_launched = true
+			m.launch_shot(self)
+		recover_t = 0.20
+		set_state(St.FREE)
+		return
+
+	# ----- pose -----
+	var held := has_ball() and not sh_launched
+	var up_k := MathX.smooth(MathX.remap01(st_t, sh_gather * 0.55, sh_gather + 0.14))
+	var ext := 0.0
+	if sh_rel_t >= 0.0:
+		ext = MathX.smooth(MathX.remap01(st_t, sh_rel_t, sh_rel_t + 0.06))
+	if shot == Shot.FADE:
+		cmd.lean = -0.22 * up_k
+	if running:
+		cmd.knee_drive = 1 if hand == 1 else -1
+		var kk := MathX.smooth(MathX.remap01(ta, -0.05, 0.16))
+		var loc := Vector3(0.24, 0.10, sd * 0.14).lerp(Vector3(0.30, 1.16, sd * 0.16), kk)
+		if held:
+			cmd.ball_held = true
+			cmd.ball_local = loc
+			cmd.ball_hl = 0.05
+			if shot == Shot.DUNK:
+				var dk := MathX.smooth(MathX.remap01(ta, 0.06, (sh_ideal - sh_gather) * 0.9))
+				cmd.ball_world = rimp + Vector3.UP * 0.24 - hd * 0.03
+				cmd.ball_world_w = dk
+			cmd.hand_mode[hand] = PoseCmd.Hand.BALL
+			var under := (-Vector3.UP * 0.75 - body.cf * 0.55 + body.cr * sd * 0.2).normalized()
+			if shot == Shot.DUNK:
+				under = under.lerp((Vector3.UP * 0.6 - body.cf * 0.7).normalized(), MathX.remap01(ta, 0.1, 0.3)).normalized()
+			cmd.hand_normal[hand] = under
+			if kk < 0.5:
+				cmd.hand_mode[1 - hand] = PoseCmd.Hand.BALL
+				cmd.hand_normal[1 - hand] = (body.cr * -sd * 0.9 - body.cf * 0.3).normalized()
+		else:
+			cmd.hand_mode[hand] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[hand] = Vector3(0.40, 0.55, sd * 0.14) if shot != Shot.DUNK else Vector3(0.42, 0.50, sd * 0.10)
+			cmd.hand_hl[hand] = 0.09
+	else:
+		var pocket := Vector3(0.22, 0.02, sd * 0.10)
+		var setp := Vector3(0.15, 0.80, sd * 0.10)
+		var relp := Vector3(0.30, 1.20, sd * 0.08)
+		if shot == Shot.FLOATER:
+			setp = Vector3(0.26, 0.62, sd * 0.14)
+			relp = Vector3(0.40, 1.12, sd * 0.14)
+		var loc := pocket.lerp(setp, up_k).lerp(relp, ext)
+		if held:
+			cmd.ball_held = true
+			cmd.ball_local = loc
+			cmd.ball_hl = 0.045 if ext <= 0.0 else 0.022
+			cmd.hand_mode[hand] = PoseCmd.Hand.BALL
+			cmd.hand_normal[hand] = (-Vector3.UP * lerpf(0.35, 0.80, up_k) - body.cf * 0.6 + body.cr * sd * 0.25).normalized()
+			if shot != Shot.FLOATER:
+				cmd.hand_mode[1 - hand] = PoseCmd.Hand.BALL
+				cmd.hand_normal[1 - hand] = (body.cr * -sd * 0.95 - body.cf * 0.15 + Vector3.UP * 0.1).normalized()
+		else:
+			# follow through: the wrist stays up, the guide hand drops away
+			cmd.hand_mode[hand] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[hand] = Vector3(0.44, 0.60, sd * 0.10)
+			cmd.hand_hl[hand] = 0.07
+			cmd.hand_mode[1 - hand] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[1 - hand] = Vector3(0.26, 0.30, -sd * 0.16)
+			cmd.hand_hl[1 - hand] = 0.10
+
+
+# ------------------------------------------------------------- PASS
+func _begin_pass(t: int) -> void:
+	pass_target = t
+	pass_done = false
+	move = ""
+	move_q = ""
+	act_q = 0
+	spin_left = 0.0
+	var b := m.ball
+	if b.state == Ball.St.DRIBBLE and b.holder == idx:
+		# cannot pass a ball that is on the floor: wait for it
+		act_q = 2
+		act_pass_to = t
+		return
+	set_state(St.PASS)
+
+
+func _pass(dt: float) -> void:
+	var tp: Player = m.players[pass_target]
+	var to := MathX.flat(tp.pos - pos)
+	var ang := wrapf(MathX.yaw_of(to) - yaw, -PI, PI)
+	if grounded():
+		_locomote(inp.move, 2.6 * spd_k if not m.is_inbounder(self) else 0.0, 12.0, dt)
+		yaw = MathX.turn_toward(yaw, MathX.yaw_of(to), 7.0 * dt)
+	cmd.twist = clampf(ang, -1.1, 1.1)
+	cmd.crouch = 0.15
+	var wind := 0.11
+	if not pass_done:
+		var u := st_t / wind
+		cmd.ball_held = true
+		cmd.ball_local = Vector3(0.20, 0.30, 0.0).lerp(Vector3(0.46, 0.34, 0.0), MathX.smooth(u) * 0.8)
+		cmd.ball_hl = 0.04
+		for i in 2:
+			var sd := -1.0 if i == 0 else 1.0
+			cmd.hand_mode[i] = PoseCmd.Hand.BALL
+			cmd.hand_normal[i] = (body.cr * sd * 0.75 - body.cf * 0.62).normalized()
+		if st_t >= wind:
+			pass_done = true
+			m.throw_pass(self, pass_target)
+	else:
+		for i in 2:
+			var sd := -1.0 if i == 0 else 1.0
+			cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[i] = Vector3(0.56, -0.02, sd * 0.12)
+			cmd.hand_hl[i] = 0.06
+		if st_t >= wind + 0.20:
+			if grounded():
+				set_state(St.FREE)
+
+
+func _dbg(s: String) -> void:
+	if OS.get_environment("DRIB_DEBUG") != "" and idx == 0:
+		print("%6.2f p%d %s" % [m.tick_n / 60.0, idx, s])

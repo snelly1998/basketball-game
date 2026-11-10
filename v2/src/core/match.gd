@@ -1,0 +1,974 @@
+class_name Match
+## The whole game as a deterministic simulation: ten players, one ball, the
+## rules and the clocks. It never touches the scene tree. Feed it one
+## InputFrame per human-controlled player each tick and read its state back.
+
+enum Ph { LIVE, DEAD, INBOUND, SCORED, OVER }
+
+const DT := 1.0 / 60.0
+
+var players: Array[Player] = []
+var ball := Ball.new()
+var rng := RandomNumberGenerator.new()
+var ai: AI
+
+var score: Array[int] = [0, 0]
+var quarter := 1
+var quarter_len := 180.0
+var clock := 180.0
+var shot_clock := 24.0
+var phase: int = Ph.DEAD
+var ph_t := 0.0
+var off_team := 0
+var tick_n := 0
+
+var human_team := 0          # -1: CPU against CPU
+var ctrl := -1               # index of the player the person controls
+var difficulty := 1.0        # CPU sharpness, 0.6 easy .. 1.3 hard
+var zone := [false, false]   # team plays a 2-3 zone instead of man to man
+
+var inbounder := -1
+var inb_team := 0
+var inb_t := 0.0
+var _next_inb_team := 0
+var _next_inb_spot := Vector3.ZERO
+var _next_is_period := false
+var front_est := false
+var bc_t := 0.0
+var reb_pending := false
+var last_move_by := -1
+var last_move := ""
+var last_move_tick := -1000
+var last_shot_tick := -1000
+var poss_start_tick := 0
+var passes_this_poss := 0
+
+var banner := ""
+var banner_t := 0.0
+var events: Array[Dictionary] = []      # for the view: sounds, cuts, swishes
+var stats: Array[Dictionary] = [{}, {}]
+
+var _p_switch := false
+var scenario := ""
+var scen_t := 0.0
+var freeze_clock := false
+
+
+func setup(home: String, away: String, seed_: int, minutes := 3.0) -> void:
+	rng.seed = seed_
+	quarter_len = minutes * 60.0
+	clock = quarter_len
+	players.clear()
+	for t in 2:
+		var lineup := home if t == 0 else away
+		for s in 5:
+			var p := Player.new()
+			p.setup(self, t * 5 + s, t, s, lineup.substr(s, 1))
+			players.append(p)
+		stats[t] = {"fga": 0, "fgm": 0, "tpa": 0, "tpm": 0, "to": 0, "reb": 0, "stl": 0, "blk": 0, "dunk": 0, "layup": 0, "pass": 0}
+	ai = AI.new(self)
+	score = [0, 0]
+	quarter = 1
+	_setup_inbound(0, Vector3(-Court.HALF_L * attack_sx(0), 0, 2.0), false)
+
+
+func attack_sx(team: int) -> float:
+	var s := 1.0 if team == 0 else -1.0
+	if quarter == 3 or quarter == 4:
+		s = -s
+	return s
+
+
+func ev(type: String, data := {}) -> void:
+	data["t"] = type
+	events.append(data)
+
+
+func sfx(name: String, vol: float) -> void:
+	ev("sfx", {"name": name, "vol": vol})
+
+
+func show_banner(text: String, t := 1.6) -> void:
+	banner = text
+	banner_t = t
+
+
+# =====================================================================
+func tick(human_in: InputFrame) -> void:
+	var dt := DT
+	tick_n += 1
+	scen_t += dt
+	ball.begin_tick()
+	banner_t = maxf(banner_t - dt, 0.0)
+	_update_control(human_in)
+	for p in players:
+		if p.idx == ctrl and human_in != null:
+			p.inp.copy_from(human_in)
+		else:
+			p.inp.clear()
+			ai.think(p, dt)
+	if phase == Ph.DEAD or phase == Ph.OVER:
+		for p in players:
+			p.inp.shoot = false
+			p.inp.pass_btn = false
+			p.inp.pass_to = -1
+			p.inp.jump = false
+	for p in players:
+		p.think(dt)
+	_collide_players()
+	for p in players:
+		p.integrate(dt)
+		_clamp(p)
+	if ball.state != Ball.St.HELD:
+		ball.step(dt)
+		if ball.ev_floor > 1.0:
+			sfx("bounce", clampf(ball.ev_floor / 7.0, 0.1, 1.0))
+		if ball.ev_rim > 0.5:
+			sfx("rim", clampf(ball.ev_rim / 6.0, 0.15, 1.0))
+		if ball.ev_board > 0.5:
+			sfx("board", clampf(ball.ev_board / 6.0, 0.15, 1.0))
+	for p in players:
+		p.solve_pose(dt)
+	_contacts()
+	_rules(dt)
+
+
+func _update_control(human_in: InputFrame) -> void:
+	if human_team < 0 or human_in == null:
+		ctrl = -1
+		for p in players:
+			p.human = false
+		return
+	var want := ctrl
+	var e_switch := human_in.switch_btn and not _p_switch
+	_p_switch = human_in.switch_btn
+	if off_team == human_team:
+		if ball.holder >= 0 and players[ball.holder].team == human_team:
+			want = ball.holder
+		elif ball.state == Ball.St.PASS and ball.pass_to >= 0 and players[ball.pass_to].team == human_team:
+			want = ball.pass_to
+		elif ball.state == Ball.St.LOOSE or ball.state == Ball.St.SHOT:
+			if e_switch or want < 0:
+				want = _nearest_of_team(human_team, ball.pos, -1)
+		if want == inbounder and phase == Ph.INBOUND:
+			want = human_team * 5 + (0 if inbounder % 5 != 0 else 1)
+	else:
+		if want < 0 or players[want].team != human_team or e_switch:
+			var target := ball.pos
+			if ball.state == Ball.St.PASS and ball.pass_to >= 0:
+				target = players[ball.pass_to].pos
+			want = _nearest_of_team(human_team, target, want if e_switch else -1)
+	if want < 0 or players[want].team != human_team:
+		want = human_team * 5
+	ctrl = want
+	for p in players:
+		p.human = p.idx == ctrl
+
+
+func on_possession_change() -> void:
+	# on defence the person takes the man guarding the ball
+	if human_team >= 0 and off_team != human_team and ball.holder >= 0:
+		ctrl = human_team * 5 + ai.matchup_of(ball.holder) % 5
+
+
+func _nearest_of_team(team: int, pt: Vector3, skip: int) -> int:
+	var best := -1
+	var bd := 1e9
+	for p in players:
+		if p.team != team or p.idx == skip or p.idx == inbounder:
+			continue
+		var d := MathX.flat_dist(p.pos, pt)
+		if d < bd:
+			bd = d
+			best = p.idx
+	return best
+
+
+# ------------------------------------------------------------ queries
+## A number that changes every time the ball changes hands.
+var gain_n := 0
+
+
+func poss_tick_of(_p: Player) -> int:
+	return gain_n
+
+
+func holder() -> Player:
+	if ball.holder >= 0:
+		return players[ball.holder]
+	return null
+
+
+func nearest_opponent(p: Player) -> Player:
+	var best: Player = null
+	var bd := 1e9
+	for o in players:
+		if o.team == p.team:
+			continue
+		var d := MathX.flat_dist(o.pos, p.pos)
+		if d < bd:
+			bd = d
+			best = o
+	return best
+
+
+func def_look(p: Player) -> Vector3:
+	var h := holder()
+	if h != null and h.team != p.team:
+		return h.pos
+	return ball.pos
+
+
+func shooter_near(p: Player) -> bool:
+	var h := holder()
+	if h == null or h.team == p.team or h.state != Player.St.SHOT:
+		return false
+	return MathX.flat_dist(h.pos, p.pos) < 2.3
+
+
+func lane_open(p: Player) -> bool:
+	var hp := p.hoop()
+	for o in players:
+		if o.team == p.team:
+			continue
+		if MathX.flat_seg_dist(p.pos, hp, o.pos) < 0.75 and (o.pos - p.pos).dot(hp - p.pos) > 0.0:
+			return false
+	return true
+
+
+func can_shoot(p: Player) -> bool:
+	return phase == Ph.LIVE
+
+
+func dead_ball_carry(_p: Player) -> bool:
+	return false
+
+
+func is_inbounder(p: Player) -> bool:
+	return phase == Ph.INBOUND and inbounder == p.idx
+
+
+func on_move(p: Player, name: String) -> void:
+	last_move_by = p.idx
+	last_move = name
+	last_move_tick = tick_n
+
+
+func on_shot_start(p: Player) -> void:
+	last_shot_tick = tick_n
+
+
+func green_window(p: Player) -> float:
+	var w := 0.036 * p.shoot_k
+	if p.shot == Player.Shot.FADE:
+		w *= 0.8
+	if p.hop_t > 0.0:
+		w *= 1.1
+	var d := Court.hoop_dist(p.sh_origin, attack_sx(p.team))
+	w *= 1.0 - 0.35 * MathX.remap01(d, 7.5, 11.0)
+	w *= 1.0 - 0.45 * _contest(p, ball.pos)
+	return w
+
+
+func pick_pass_target(p: Player, dir: Vector3) -> int:
+	var best := -1
+	var bs := -1e9
+	var hp := p.hoop()
+	for o in players:
+		if o.team != p.team or o.idx == p.idx:
+			continue
+		var to := MathX.flat(o.pos - p.pos)
+		var d := to.length()
+		if d < 0.5:
+			continue
+		var s := -d * 0.04
+		if dir.length() > 0.3:
+			s += to.normalized().dot(dir.normalized()) * 2.5
+		else:
+			s -= MathX.flat_dist(o.pos, hp) * 0.05
+		if s > bs:
+			bs = s
+			best = o.idx
+	return best
+
+
+# ------------------------------------------------------------ ball in / out of hands
+func give_ball(p: Player) -> void:
+	var was_inbound := phase == Ph.INBOUND
+	if ball.state == Ball.St.PASS and ball.passer >= 0 and players[ball.passer].team == p.team and ball.passer != p.idx:
+		stats[p.team]["pass"] += 1
+		passes_this_poss += 1
+	gain_n += 1
+	ball.state = Ball.St.HELD
+	ball.holder = p.idx
+	ball.vel = p.vel
+	p.body.ball_pos = ball.pos
+	p.body._ball_was = false
+	p.can_dribble = true
+	var changed := p.team != off_team
+	if changed or reb_pending:
+		if changed:
+			shot_clock = 24.0
+			front_est = false
+			bc_t = 0.0
+			poss_start_tick = tick_n
+			passes_this_poss = 0
+		else:
+			shot_clock = maxf(shot_clock, 14.0)
+		stats[p.team]["reb"] += 1 if reb_pending else 0
+	reb_pending = false
+	off_team = p.team
+	ball.last_touch = p.idx
+	ball.last_team = p.team
+	ball.shooter = -1
+	p.gain_ball()
+	if was_inbound and p.idx != inbounder:
+		phase = Ph.LIVE
+		inbounder = -1
+		shot_clock = 24.0
+		front_est = false
+		bc_t = 0.0
+		poss_start_tick = tick_n
+		passes_this_poss = 0
+	if changed:
+		on_possession_change()
+
+
+func throw_pass(p: Player, t: int) -> void:
+	var r := players[t]
+	var from := ball.pos
+	var d := MathX.flat_dist(from, r.pos)
+	var spd := 12.5 + minf(d, 12.0) * 0.35
+	var T := maxf(d / spd, 0.12)
+	var aim := r.pos + MathX.flat(r.vel) * T * 0.85
+	aim = Court.clamp_in(aim, 0.5)
+	ball.pass_aim = Vector3(aim.x, 0, aim.z)
+	aim.y = r.pos.y + 1.30 * r.size
+	T = maxf(MathX.flat_dist(from, aim) / spd, 0.12)
+	var v := MathX.launch_T(from, aim, T)
+	ball.release(Ball.St.PASS, v)
+	ball.pass_to = t
+	ball.passer = p.idx
+	ball.last_touch = p.idx
+	ball.last_team = p.team
+	r.expect_pass = T + 0.5
+	sfx("pass", 0.5)
+
+
+func _contest(p: Player, from: Vector3) -> float:
+	var hd := p.hoop_dir()
+	var c := 0.0
+	for o in players:
+		if o.team == p.team:
+			continue
+		var fd := MathX.flat_dist(o.pos, p.pos)
+		if fd > 2.6:
+			continue
+		var front := (o.pos - p.pos).dot(hd)
+		var k := 0.0
+		for i in 2:
+			var h := o.body.hand(i)
+			if (h - from).dot(hd) < -0.25:
+				continue
+			k = maxf(k, 1.0 - MathX.remap01(h.distance_to(from), 0.22, 1.25))
+		if front > 0.0:
+			k = maxf(k, 0.30 * (1.0 - MathX.remap01(fd, 0.7, 1.9)))
+		c = maxf(c, k)
+		o.contest_k = k
+	return c
+
+
+func shot_prob(p: Player, contest: float) -> float:
+	var sx := attack_sx(p.team)
+	var d := Court.hoop_dist(p.sh_origin, sx)
+	var base := 0.0
+	match p.shot:
+		Player.Shot.LAYUP:
+			base = 0.80 * p.finish_k
+		Player.Shot.FLOATER:
+			base = 0.50
+		_:
+			if d < 5.5:
+				base = lerpf(0.60, 0.46, MathX.remap01(d, 1.5, 5.5))
+			elif d < 7.6:
+				base = lerpf(0.46, 0.39, MathX.remap01(d, 5.5, 7.6))
+			else:
+				base = lerpf(0.39, 0.03, MathX.remap01(d, 7.6, 13.0))
+			base *= p.shoot_k
+			if p.shot == Player.Shot.FADE:
+				base *= 0.85
+	var w := green_window(p)
+	var q := absf(p.sh_quality)
+	var prob := base
+	if p.shot == Player.Shot.LAYUP:
+		prob = base
+	elif q <= w:
+		prob = maxf(base + 0.42, 0.92)
+	else:
+		prob = base * (1.0 - 0.8 * MathX.remap01(q, w, 0.20))
+	prob *= 1.0 - 0.55 * contest
+	return clampf(prob, 0.0, 0.99)
+
+
+func launch_shot(p: Player) -> void:
+	var sx := attack_sx(p.team)
+	var rimp := Court.rim(sx)
+	var from := ball.pos
+	var contest := _contest(p, from)
+	var prob := shot_prob(p, contest)
+	var make := rng.randf() < prob
+	var pts := 3 if Court.is_three(p.sh_origin, sx) else 2
+	var entry := 0.84
+	if p.shot == Player.Shot.LAYUP:
+		entry = 1.12
+	elif p.shot == Player.Shot.FLOATER:
+		entry = 1.02
+	var d := MathX.flat_dist(from, rimp)
+	if d > 8.5:
+		entry = 0.78
+	var hd := MathX.flat(rimp - from)
+	if hd.length() < 0.05:
+		hd = p.hoop_dir()
+	hd = hd.normalized()
+	var side := hd.cross(Vector3.UP)
+	var v := Vector3.ZERO
+	var best := Vector3.ZERO
+	for n in 14:
+		var off := Vector3.ZERO
+		if make:
+			off = hd * rng.randf_range(-0.03, 0.05) + side * rng.randf_range(-0.035, 0.035)
+		else:
+			var kind := rng.randi() % 4
+			var big := rng.randf_range(0.17, 0.30) * (1.0 + minf(absf(p.sh_quality) * 2.0, 0.6))
+			match kind:
+				0: off = hd * -big
+				1: off = hd * (big * 0.9)
+				2: off = side * big + hd * rng.randf_range(-0.08, 0.1)
+				_: off = side * -big + hd * rng.randf_range(-0.08, 0.1)
+		v = MathX.launch_entry(from, rimp + off, entry)
+		if v == Vector3.ZERO:
+			v = MathX.launch_T(from, rimp + off + Vector3.UP * 0.1, 0.55)
+		best = v
+		var res := Ball.predict(from, v, sx)
+		if (res == 1) == make:
+			break
+	ball.release(Ball.St.SHOT, best)
+	ball.shooter = p.idx
+	ball.shot_pts = pts
+	ball.shot_side = sx
+	ball.last_touch = p.idx
+	ball.last_team = p.team
+	stats[p.team]["fga"] += 1
+	if pts == 3:
+		stats[p.team]["tpa"] += 1
+	if p.shot == Player.Shot.LAYUP:
+		stats[p.team]["layup"] += 1
+	ev("shot", {"by": p.idx, "pts": pts, "contest": contest, "prob": prob, "make": make, "kind": p.shot})
+	sfx("shot", 0.4)
+
+
+func dunk(p: Player) -> void:
+	var sx := attack_sx(p.team)
+	var rimp := Court.rim(sx)
+	var hd := p.hoop_dir()
+	ball.pos = Vector3(rimp.x - hd.x * 0.02, maxf(ball.pos.y, rimp.y + 0.13), rimp.z - hd.z * 0.02)
+	ball.release(Ball.St.SHOT, Vector3(hd.x * 0.6, -6.5, hd.z * 0.6))
+	ball.shooter = p.idx
+	ball.shot_pts = 2
+	ball.shot_side = sx
+	ball.last_touch = p.idx
+	ball.last_team = p.team
+	stats[p.team]["fga"] += 1
+	stats[p.team]["dunk"] += 1
+	ev("shot", {"by": p.idx, "pts": 2, "contest": 0.0, "prob": 1.0, "make": true, "kind": Player.Shot.DUNK})
+	sfx("dunk", 1.0)
+
+
+# ------------------------------------------------------------ bodies
+func _collide_players() -> void:
+	for a_i in players.size():
+		var a := players[a_i]
+		for b_i in range(a_i + 1, players.size()):
+			var b := players[b_i]
+			var dx := b.pos.x - a.pos.x
+			var dz := b.pos.z - a.pos.z
+			var rr := 0.29 * (a.size + b.size)
+			var d2 := dx * dx + dz * dz
+			if d2 >= rr * rr:
+				continue
+			if absf(a.pos.y - b.pos.y) > 1.2:
+				continue
+			var d := sqrt(d2)
+			var n := Vector3(1, 0, 0)
+			if d > 1e-4:
+				n = Vector3(dx / d, 0, dz / d)
+			var over := rr - d
+			var wa := _mass(a)
+			var wb := _mass(b)
+			var sa := wb / (wa + wb)
+			var sb := wa / (wa + wb)
+			a.pos -= n * over * sa
+			b.pos += n * over * sb
+			var va := a.vel.dot(n)
+			var vb := b.vel.dot(n)
+			var closing := va - vb
+			if closing > 0.0:
+				a.vel -= n * closing * sa * 0.9
+				b.vel += n * closing * sb * 0.9
+				if closing > 4.2 and a.team != b.team:
+					sfx("bump", clampf(closing / 8.0, 0.2, 1.0))
+
+
+func _mass(p: Player) -> float:
+	var w := p.size * p.size
+	if p.screening or p.inp.stance:
+		w *= 2.4
+	if p.idx == inbounder:
+		w *= 50.0
+	if not p.grounded():
+		w *= 0.7
+	return w
+
+
+func _clamp(p: Player) -> void:
+	var m := 1.6
+	if phase == Ph.INBOUND:
+		if p.idx == inbounder:
+			return
+		m = -0.25
+	p.pos.x = clampf(p.pos.x, -Court.HALF_L - m, Court.HALF_L + m)
+	p.pos.z = clampf(p.pos.z, -Court.HALF_W - m, Court.HALF_W + m)
+
+
+# ------------------------------------------------------------ hands on the ball
+func _contacts() -> void:
+	var b := ball
+	if b.state == Ball.St.HELD:
+		var h := players[b.holder]
+		if h.cmd.ball_held:
+			b.pos = h.body.ball_pos
+		b.vel = h.vel
+		_strips(h)
+		return
+	if b.state == Ball.St.DRIBBLE:
+		var dr := players[b.holder]
+		dr.dribble_contact()
+		if b.state == Ball.St.HELD:
+			return
+	# nearest players first
+	var order: Array[Player] = []
+	for p in players:
+		if MathX.flat_dist(p.pos, b.pos) < 2.2:
+			order.append(p)
+	if order.is_empty():
+		return
+	order.sort_custom(func(x: Player, y: Player) -> bool:
+		return x.body.j[Body.CHEST].distance_squared_to(b.pos) < y.body.j[Body.CHEST].distance_squared_to(b.pos))
+	for p in order:
+		if _touch(p):
+			return
+
+
+## One player against the free ball. Returns true when the ball changed state.
+func _touch(p: Player) -> bool:
+	var b := ball
+	var mine := b.state == Ball.St.DRIBBLE and b.holder == p.idx
+	if mine:
+		return false
+	if p.state == Player.St.STUN or phase == Ph.SCORED or phase == Ph.DEAD:
+		return false
+	if b.state == Ball.St.SHOT:
+		if p.idx == b.shooter or p.team == players[b.shooter].team:
+			return false
+		if b.past_apex or b.t_free > 0.55:
+			return false
+	if b.state == Ball.St.PASS and p.idx == b.passer and b.t_free < 0.3:
+		return false
+	if (b.state == Ball.St.LOOSE) and b.pos.y > Court.RIM_H - 0.15 and absf(b.pos.x) > Court.RIM_X - 0.6 and absf(b.pos.z) < 0.6:
+		return false   # on the rim: hands off
+	var same := b.last_team == p.team
+	# hands
+	for i in 2:
+		var hp := p.body.hand(i)
+		var d := hp.distance_to(b.pos)
+		if d > Ball.R + 0.10:
+			continue
+		match b.state:
+			Ball.St.LOOSE:
+				if p.grab_cd <= 0.0 and (p.state == Player.St.FREE or p.state == Player.St.LEAP) and (b.vel - p.vel).length() < 13.0:
+					if not p.grounded() and not same:
+						stats[p.team]["reb"] += 0
+					give_ball(p)
+					return true
+			Ball.St.PASS:
+				if p.team == players[b.passer].team:
+					if p.state == Player.St.FREE or p.state == Player.St.LEAP:
+						give_ball(p)
+						return true
+				elif p.state == Player.St.FREE or p.state == Player.St.LEAP:
+					if (b.vel - p.vel).length() < 9.0 or rng.randf() < 0.35 * difficulty_of(p):
+						stats[p.team]["stl"] += 1
+						stats[1 - p.team]["to"] += 1
+						ev("steal", {"by": p.idx})
+						give_ball(p)
+					else:
+						_deflect(p, hp, 0.4)
+					return true
+			Ball.St.SHOT:
+				stats[p.team]["blk"] += 1
+				ev("block", {"by": p.idx})
+				sfx("block", 0.9)
+				_deflect(p, hp, 0.5)
+				return true
+			Ball.St.DRIBBLE:
+				# a hand got to the dribble
+				if p.steal_t <= 0.0:
+					continue
+				var chance := 0.6
+				if p.steal_t > 0.0 and p.steal_hit:
+					continue
+				p.steal_hit = true
+				if rng.randf() < chance:
+					var dr := players[b.holder]
+					stats[p.team]["stl"] += 1
+					stats[dr.team]["to"] += 1
+					ev("steal", {"by": p.idx})
+					dr.lose_ball("poked")
+					_deflect(p, hp, 0.45)
+					sfx("poke", 0.8)
+					return true
+	# the pass receiver gathers a ball that comes within his arms
+	if b.state == Ball.St.PASS and b.pass_to == p.idx and (p.state == Player.St.FREE or p.state == Player.St.LEAP):
+		var prev := b.pos - b.vel * DT
+		var ch := p.body.j[Body.CHEST] - Vector3(0, 0.15 * p.size, 0)
+		var c := MathX.seg_closest(prev, b.pos, ch)
+		if c.distance_to(ch) < 0.55 * p.size:
+			b.pos = c
+			give_ball(p)
+			return true
+	# bodies deflect
+	if b.state == Ball.St.SHOT:
+		return false
+	if b.state == Ball.St.PASS and (p.idx == b.passer or p.team == players[b.passer].team):
+		return false
+	if b.state == Ball.St.DRIBBLE and p.team == players[b.holder].team:
+		return false
+	if b.state == Ball.St.LOOSE and b.pos.y > 2.4:
+		return false
+	var j := p.body.j
+	var hit := false
+	var segs := [[Body.PELVIS, Body.CHEST, 0.15], [Body.HIP_L, Body.KN_L, 0.07], [Body.KN_L, Body.AN_L, 0.06],
+		[Body.HIP_R, Body.KN_R, 0.07], [Body.KN_R, Body.AN_R, 0.06]]
+	for s in segs:
+		var c := MathX.seg_closest(j[s[0]], j[s[1]], b.pos)
+		var dv := b.pos - c
+		var l := dv.length()
+		var rr: float = float(s[2]) * p.size * (0.55 if b.state == Ball.St.DRIBBLE else 1.0) + Ball.R
+		if l < rr and l > 1e-4:
+			var n := dv / l
+			var rv := b.vel - p.vel
+			var vn := rv.dot(n)
+			b.pos = c + n * rr
+			if vn < 0.0:
+				rv -= n * vn * 1.35
+				b.vel = rv * 0.92 + p.vel
+				hit = true
+	if hit:
+		if b.state == Ball.St.DRIBBLE:
+			var dr2 := players[b.holder]
+			stats[dr2.team]["to"] += 1
+			dr2.lose_ball("body")
+		elif b.state == Ball.St.PASS:
+			b.state = Ball.St.LOOSE
+		b.last_touch = p.idx
+		b.last_team = p.team
+		sfx("poke", 0.4)
+		return b.state == Ball.St.LOOSE
+	return false
+
+
+func difficulty_of(p: Player) -> float:
+	return 1.0 if p.team == human_team else difficulty
+
+
+func _deflect(p: Player, hand_pos: Vector3, e: float) -> void:
+	var b := ball
+	var n := b.pos - hand_pos
+	if n.length() < 1e-4:
+		n = Vector3.UP
+	n = n.normalized()
+	var hv := p.vel
+	if p.steal_t > 0.0:
+		hv += n * 2.5
+	var rv := b.vel - hv
+	var vn := rv.dot(n)
+	if vn < 0.0:
+		rv -= n * vn * (1.0 + e)
+	b.vel = rv * 0.8 + hv + n * 1.2
+	b.state = Ball.St.LOOSE
+	b.holder = -1
+	b.bounces = 0
+	b.last_touch = p.idx
+	b.last_team = p.team
+
+
+## A defender's swiping hand against a ball that is in the hands.
+func _strips(h: Player) -> void:
+	if phase != Ph.LIVE:
+		return
+	for p in players:
+		if p.team == h.team or p.steal_t <= 0.0 or p.steal_hit:
+			continue
+		var hp := p.body.hand(p.steal_hand)
+		if hp.distance_to(ball.pos) > Ball.R + 0.07:
+			continue
+		p.steal_hit = true
+		var chance := 0.10
+		if h.state == Player.St.DRIBBLE:
+			chance = 0.30
+		elif h.state == Player.St.SHOT:
+			chance = 0.22 if not h.jumped else 0.0
+		if rng.randf() < chance:
+			stats[p.team]["stl"] += 1
+			stats[h.team]["to"] += 1
+			ev("steal", {"by": p.idx})
+			h.lose_ball("strip")
+			_deflect(p, hp, 0.3)
+			sfx("poke", 0.9)
+			return
+
+
+# ------------------------------------------------------------ rules
+func _rules(dt: float) -> void:
+	ph_t += dt
+	var b := ball
+	match phase:
+		Ph.LIVE:
+			if freeze_clock:
+				clock += dt
+				shot_clock = 24.0
+				bc_t = 0.0
+			clock = maxf(clock - dt, 0.0)
+			if b.state != Ball.St.SHOT and not reb_pending:
+				shot_clock = maxf(shot_clock - dt, 0.0)
+			if b.ev_score != 0.0:
+				_scored(b.ev_score)
+				return
+			if b.state == Ball.St.SHOT:
+				if b.touched_rim:
+					b.state = Ball.St.LOOSE
+					reb_pending = true
+				elif b.bounces > 0 or (b.past_apex and b.pos.y < 1.6):
+					b.state = Ball.St.LOOSE
+					reb_pending = true
+			if b.state == Ball.St.PASS and b.bounces > 1:
+				b.state = Ball.St.LOOSE
+			# out of bounds
+			if b.state != Ball.St.HELD and b.pos.y <= Ball.R + 0.03 and not Court.in_bounds(b.pos):
+				ev("oob", {"kind": "ball", "state": b.state, "last": b.last_touch, "to": b.pass_to})
+				_violation(b.last_team, b.pos, "OUT OF BOUNDS")
+				return
+			var h := holder()
+			if h != null and h.grounded() and not Court.in_bounds(h.pos):
+				ev("oob", {"kind": "step", "state": h.state, "by": h.idx, "slot": h.slot, "since": h.st_t})
+				_violation(h.team, h.pos, "OUT OF BOUNDS")
+				return
+			# backcourt and eight seconds
+			if h != null and off_team == h.team:
+				var sx := attack_sx(off_team)
+				var front := h.pos.x * sx > 0.15
+				if front:
+					front_est = true
+				elif front_est and h.pos.x * sx < -0.15:
+					_violation(h.team, Vector3(0, 0, h.pos.z), "BACKCOURT")
+					return
+				if not front_est:
+					bc_t += dt
+					if bc_t > 8.0:
+						_violation(h.team, h.pos, "8 SECONDS")
+						return
+			if shot_clock <= 0.0 and b.state != Ball.St.SHOT:
+				_violation(off_team, b.pos, "SHOT CLOCK")
+				return
+			if clock <= 0.0 and b.state != Ball.St.SHOT:
+				_end_period()
+		Ph.SCORED:
+			if b.state == Ball.St.SHOT:
+				b.state = Ball.St.LOOSE
+			if ph_t > 1.5:
+				_setup_inbound(_next_inb_team, _next_inb_spot, true)
+		Ph.DEAD:
+			if b.state == Ball.St.SHOT or b.state == Ball.St.PASS or b.state == Ball.St.DRIBBLE:
+				if b.holder >= 0 and b.state == Ball.St.DRIBBLE:
+					players[b.holder].lose_ball()
+				b.state = Ball.St.LOOSE
+			if ph_t > 1.5:
+				if _next_is_period:
+					_next_period()
+				else:
+					_setup_inbound(_next_inb_team, _next_inb_spot, true)
+		Ph.INBOUND:
+			inb_t -= dt
+			if b.state == Ball.St.LOOSE or (b.state == Ball.St.PASS and b.bounces > 1):
+				b.state = Ball.St.LOOSE
+				if b.pos.y <= Ball.R + 0.03 and not Court.in_bounds(b.pos):
+					_violation(inb_team, b.pos, "OUT OF BOUNDS")
+					return
+				if b.t_free > 0.3 and b.bounces > 0:
+					phase = Ph.LIVE
+					inbounder = -1
+			if inb_t <= 0.0 and b.state == Ball.St.HELD and b.holder == inbounder:
+				_violation(inb_team, _next_inb_spot, "5 SECONDS")
+		Ph.OVER:
+			pass
+
+
+func _scored(sx: float) -> void:
+	var team := 0 if attack_sx(0) == sx else 1
+	var pts := 2
+	if ball.shooter >= 0 and players[ball.shooter].team == team:
+		pts = ball.shot_pts
+		stats[team]["fgm"] += 1
+		if pts == 3:
+			stats[team]["tpm"] += 1
+	score[team] += pts
+	var clean := not ball.touched_rim
+	ev("score", {"team": team, "pts": pts, "sx": sx, "clean": clean, "by": ball.shooter})
+	sfx("swish" if clean else "net", 1.0)
+	reb_pending = false
+	phase = Ph.SCORED
+	ph_t = 0.0
+	_next_inb_team = 1 - team
+	_next_inb_spot = Vector3(Court.HALF_L * sx, 0, 2.2 * (1.0 if rng.randf() < 0.5 else -1.0))
+	_next_is_period = false
+	if clock <= 0.0:
+		_end_period()
+
+
+func _violation(team: int, spot: Vector3, text: String) -> void:
+	if team < 0:
+		team = off_team
+	stats[team]["to"] += 1
+	show_banner(text, 1.5)
+	sfx("whistle", 1.0)
+	phase = Ph.DEAD
+	ph_t = 0.0
+	reb_pending = false
+	_next_inb_team = 1 - team
+	_next_is_period = false
+	# nearest boundary point
+	var s := Court.clamp_in(spot, 0.0)
+	var dxl := Court.HALF_L - absf(s.x)
+	var dzl := Court.HALF_W - absf(s.z)
+	if dxl < dzl:
+		s.x = Court.HALF_L * signf(s.x)
+		if absf(s.z) < 1.8:
+			s.z = 2.2 * (1.0 if s.z >= 0.0 else -1.0)
+	else:
+		s.z = Court.HALF_W * (1.0 if s.z >= 0.0 else -1.0)
+	_next_inb_spot = s
+
+
+func _end_period() -> void:
+	sfx("buzzer", 1.0)
+	phase = Ph.DEAD
+	ph_t = 0.0
+	_next_is_period = true
+	if quarter >= 4 and score[0] != score[1]:
+		show_banner("FINAL", 4.0)
+	else:
+		show_banner("END OF Q%d" % quarter if quarter <= 4 else "END OF OT", 1.5)
+
+
+func _next_period() -> void:
+	if quarter >= 4 and score[0] != score[1]:
+		phase = Ph.OVER
+		show_banner("FINAL", 9999.0)
+		ev("over")
+		return
+	quarter += 1
+	clock = quarter_len if quarter <= 4 else 120.0
+	var t := quarter % 2    # alternate who starts
+	_setup_inbound(t, Vector3(-Court.HALF_L * attack_sx(t), 0, 2.2), true)
+
+
+func period_name() -> String:
+	return "Q%d" % quarter if quarter <= 4 else "OT%d" % (quarter - 4)
+
+
+## Stop play and stand everyone up for a throw-in.
+func _setup_inbound(team: int, spot: Vector3, cut: bool) -> void:
+	inb_team = team
+	off_team = team
+	phase = Ph.INBOUND
+	ph_t = 0.0
+	inb_t = 5.0
+	shot_clock = 24.0
+	reb_pending = false
+	front_est = false
+	bc_t = 0.0
+	_next_inb_spot = spot
+	var sx := attack_sx(team)
+	var baseline := absf(absf(spot.x) - Court.HALF_L) < 0.01
+	var out := Vector3.ZERO
+	if baseline:
+		out = Vector3(signf(spot.x), 0, 0)
+	else:
+		out = Vector3(0, 0, signf(spot.z))
+	var inb_slot := 3 if baseline else 2
+	inbounder = team * 5 + inb_slot
+	var ib := players[inbounder]
+	ib.place(spot + out * 0.85, MathX.yaw_of(-out))
+	var backcourt := spot.x * sx < 0.0
+	# offence
+	for s in 5:
+		if s == inb_slot:
+			continue
+		var p := players[team * 5 + s]
+		var pt := ai.set_spot(team, s)
+		if backcourt:
+			pt.x = pt.x - sx * 9.0
+		if s == 0 or (s == 1 and not baseline):
+			var infield := -out * (4.0 if s == 0 else 6.0) + Vector3(-sx if baseline else 0.0, 0, 0) * 0.0
+			pt = spot + infield + Vector3(0, 0, -signf(spot.z) * 1.5 if baseline else 0.0) * (1.0 if s == 0 else -1.0)
+			if not baseline:
+				pt += Vector3(-sx * (2.5 if s == 0 else -2.5), 0, 0)
+		pt = Court.clamp_in(pt, 0.8)
+		p.place(pt, MathX.yaw_of(ib.pos - pt))
+	# defence: goal side of each man
+	var own_hoop := Court.hoop_floor(sx)
+	for s in 5:
+		var d := players[(1 - team) * 5 + s]
+		var man := players[team * 5 + s]
+		var mp := man.pos
+		if s == inb_slot:
+			mp = spot - out * 2.2
+		var to_hoop := (own_hoop - mp)
+		var gap := 1.6
+		if backcourt:
+			gap = minf(to_hoop.length() * 0.5, 7.0)
+		var pt := mp + to_hoop.normalized() * minf(gap, to_hoop.length() * 0.8)
+		pt = Court.clamp_in(pt, 0.8)
+		d.place(pt, MathX.yaw_of(mp - pt))
+	ball.state = Ball.St.HELD
+	ball.holder = inbounder
+	ball.vel = Vector3.ZERO
+	ball.last_touch = inbounder
+	ball.last_team = team
+	ball.shooter = -1
+	ib.set_state(Player.St.HOLD)
+	ib.can_dribble = false
+	ball.pos = ib.pos + Vector3(0, 1.3, 0)
+	ib.body.ball_pos = ball.pos
+	for p in players:
+		p.cmd.reset()
+		if p.idx == inbounder:
+			p.cmd.ball_held = true
+			p.cmd.ball_local = Vector3(0.20, 0.52, 0.0)
+		p.solve_pose(DT)
+	ball.pos = ib.body.ball_pos
+	ai.on_dead_ball()
+	if cut:
+		ev("cut")
+	if human_team >= 0:
+		ctrl = -1

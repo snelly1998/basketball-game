@@ -1,0 +1,127 @@
+class_name Hud
+extends Control
+## Scoreboard, clocks, shot meter and messages, drawn straight onto the screen.
+
+var m: Match
+var cam: Camera3D
+var rig: RigView
+var alpha := 1.0
+var show_help := false
+var paused := false
+var names := ["HOME", "AWAY"]
+var cols := [Color(0.25, 0.55, 1.0), Color(0.95, 0.25, 0.2)]
+var _font: Font
+var _flash := 0.0
+var _flash_text := ""
+var _flash_col := Color.WHITE
+
+
+func _ready() -> void:
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_font = ThemeDB.fallback_font
+
+
+func flash(text: String, col: Color, t := 1.2) -> void:
+	_flash_text = text
+	_flash_col = col
+	_flash = t
+
+
+func _process(dt: float) -> void:
+	_flash = maxf(_flash - dt, 0.0)
+	queue_redraw()
+
+
+func _txt(pos: Vector2, s: String, size: int, col: Color, align := HORIZONTAL_ALIGNMENT_CENTER, w := 400.0) -> void:
+	var p := pos - Vector2(w * 0.5, 0) if align == HORIZONTAL_ALIGNMENT_CENTER else pos
+	draw_string_outline(_font, p, s, align, w, size, maxi(size / 7, 2), Color(0, 0, 0, 0.75))
+	draw_string(_font, p, s, align, w, size, col)
+
+
+func _draw() -> void:
+	size = get_viewport_rect().size
+	if m == null or size.y < 50.0:
+		return
+	var W := size.x
+	var u := size.y / 900.0
+	# ---- scoreboard ----
+	var bw := 560.0 * u
+	var bh := 54.0 * u
+	var x0 := (W - bw) * 0.5
+	var y0 := 16.0 * u
+	draw_rect(Rect2(x0, y0, bw, bh), Color(0.05, 0.06, 0.09, 0.86))
+	draw_rect(Rect2(x0, y0, 8 * u, bh), cols[0])
+	draw_rect(Rect2(x0 + bw - 8 * u, y0, 8 * u, bh), cols[1])
+	_txt(Vector2(x0 + 80 * u, y0 + 37 * u), names[0], int(22 * u), Color(0.85, 0.88, 0.95), HORIZONTAL_ALIGNMENT_CENTER, 140 * u)
+	_txt(Vector2(x0 + 175 * u, y0 + 41 * u), str(m.score[0]), int(34 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 80 * u)
+	_txt(Vector2(x0 + bw - 80 * u, y0 + 37 * u), names[1], int(22 * u), Color(0.85, 0.88, 0.95), HORIZONTAL_ALIGNMENT_CENTER, 140 * u)
+	_txt(Vector2(x0 + bw - 175 * u, y0 + 41 * u), str(m.score[1]), int(34 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 80 * u)
+	var c := int(ceil(m.clock))
+	var cs := "%d:%02d" % [c / 60, c % 60]
+	if m.clock < 10.0:
+		cs = "%.1f" % m.clock
+	_txt(Vector2(W * 0.5 - 34 * u, y0 + 24 * u), m.period_name(), int(15 * u), Color(0.7, 0.75, 0.85), HORIZONTAL_ALIGNMENT_CENTER, 80 * u)
+	_txt(Vector2(W * 0.5 - 34 * u, y0 + 46 * u), cs, int(22 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 90 * u)
+	var sc := int(ceil(m.shot_clock))
+	_txt(Vector2(W * 0.5 + 38 * u, y0 + 41 * u), str(sc), int(28 * u), Color(1.0, 0.75, 0.2) if sc > 5 else Color(1.0, 0.3, 0.25), HORIZONTAL_ALIGNMENT_CENTER, 60 * u)
+	# possession dot
+	if m.off_team >= 0:
+		var px := x0 + (118 * u if m.off_team == 0 else bw - 118 * u)
+		draw_circle(Vector2(px, y0 + bh - 8 * u), 4 * u, Color(1, 0.85, 0.3))
+
+	# ---- shot meter ----
+	if m.ctrl >= 0 and cam != null:
+		var p := m.players[m.ctrl]
+		var showing := p.state == Player.St.SHOT and not p.sh_launched and p.shot != Player.Shot.LAYUP and p.shot != Player.Shot.DUNK
+		if showing or p.meter_show > 0.0:
+			var head := rig.joint(p.idx, Body.HEAD, alpha) + cam.global_basis.x * 0.55
+			if not cam.is_position_behind(head):
+				var sp := cam.unproject_position(head)
+				var mh := 92.0 * u
+				var mw := 13.0 * u
+				var r := Rect2(sp.x, sp.y - mh * 0.5, mw, mh)
+				draw_rect(r.grow(3 * u), Color(0, 0, 0, 0.7))
+				var win := m.green_window(p) / p.sh_ideal
+				var top := 1.0 + win * 2.6 + 0.22
+				var gy0 := 1.0 - (1.0 + win) / top
+				var gy1 := 1.0 - (1.0 - win) / top
+				draw_rect(Rect2(r.position.x, r.position.y + gy0 * mh, mw, (gy1 - gy0) * mh), Color(0.2, 0.95, 0.35))
+				var fill := clampf(p.meter / top, 0.0, 1.0)
+				if not showing:
+					fill = clampf((p.sh_rel_t / p.sh_ideal) / top, 0.0, 1.0)
+				var fy := r.position.y + (1.0 - fill) * mh
+				draw_rect(Rect2(r.position.x, fy, mw, r.end.y - fy), Color(1, 1, 1, 0.55))
+				draw_rect(Rect2(r.position.x - 3 * u, fy - 1.5 * u, mw + 6 * u, 3 * u), Color.WHITE)
+				if not showing and p.meter_grade > 0:
+					var g: String = ["", "PERFECT", "GOOD", "EARLY" if p.sh_quality < 0.0 else "LATE"][p.meter_grade]
+					var gc: Color = [Color.WHITE, Color(0.3, 1.0, 0.45), Color(1, 1, 1), Color(1.0, 0.6, 0.3)][p.meter_grade]
+					_txt(Vector2(sp.x + mw * 0.5, r.position.y - 10 * u), g, int(17 * u), gc, HORIZONTAL_ALIGNMENT_CENTER, 200 * u)
+
+	# ---- messages ----
+	if m.banner_t > 0.0:
+		var a := clampf(m.banner_t * 3.0, 0.0, 1.0)
+		_txt(Vector2(W * 0.5, size.y * 0.30), m.banner, int(54 * u), Color(1, 1, 1, a), HORIZONTAL_ALIGNMENT_CENTER, W)
+	if _flash > 0.0:
+		var a2 := clampf(_flash * 2.5, 0.0, 1.0)
+		var cc := _flash_col
+		cc.a = a2
+		_txt(Vector2(W * 0.5, size.y * 0.22), _flash_text, int(40 * u), cc, HORIZONTAL_ALIGNMENT_CENTER, W)
+	if m.phase == Match.Ph.OVER:
+		draw_rect(Rect2(0, 0, W, size.y), Color(0, 0, 0, 0.45))
+		var win_t := "YOU WIN" if m.score[0] > m.score[1] else "YOU LOSE"
+		if m.human_team < 0:
+			win_t = "%s WINS" % names[0 if m.score[0] > m.score[1] else 1]
+		_txt(Vector2(W * 0.5, size.y * 0.45), win_t, int(80 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, W)
+		_txt(Vector2(W * 0.5, size.y * 0.55), "%d - %d" % [m.score[0], m.score[1]], int(48 * u), Color(0.9, 0.9, 0.95), HORIZONTAL_ALIGNMENT_CENTER, W)
+		_txt(Vector2(W * 0.5, size.y * 0.66), "Press Enter / Start for the menu", int(22 * u), Color(0.8, 0.85, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
+	if paused or show_help:
+		draw_rect(Rect2(0, 0, W, size.y), Color(0, 0, 0, 0.6))
+		_txt(Vector2(W * 0.5, 190 * u), "PAUSED" if paused else "CONTROLS", int(54 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, W)
+		var y := 270.0 * u
+		_txt(Vector2(W * 0.5 - 380 * u, y), "                    KEYBOARD        GAMEPAD", int(18 * u), Color(0.6, 0.7, 0.9), HORIZONTAL_ALIGNMENT_LEFT, 900 * u)
+		for line in HumanInput.help_lines():
+			y += 34.0 * u
+			draw_string(ThemeDB.fallback_font, Vector2(W * 0.5 - 380 * u, y), line, HORIZONTAL_ALIGNMENT_LEFT, 900 * u, int(20 * u), Color(0.92, 0.94, 1.0))
+		if paused:
+			_txt(Vector2(W * 0.5, y + 70 * u), "Esc / Start: resume      Enter: quit to menu", int(20 * u), Color(0.8, 0.85, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
