@@ -3,7 +3,21 @@ class_name Match
 ## rules and the clocks. It never touches the scene tree. Feed it one
 ## InputFrame per human-controlled player each tick and read its state back.
 
-enum Ph { LIVE, DEAD, INBOUND, SCORED, OVER }
+enum Ph { LIVE, DEAD, INBOUND, SCORED, OVER, FT }
+
+const REACH_FOUL := 0.12     # share of swipes at a held ball that are whistled
+const BONUS := 5            # from this team foul of a quarter on, every foul gives two shots
+
+
+## Somebody playing: the person at this machine (id 0) or a network peer.
+## Each seat drives one player of its team; the CPU plays the rest.
+class Seat:
+	var id := 0
+	var team := 0
+	var ctrl := -1
+	var inp := InputFrame.new()
+	var p_switch := false
+	var live := true          # false: the seat exists but the CPU plays for it this tick
 
 const DT := 1.0 / 60.0
 
@@ -22,8 +36,9 @@ var ph_t := 0.0
 var off_team := 0
 var tick_n := 0
 
-var human_team := 0          # -1: CPU against CPU
-var ctrl := -1               # index of the player the person controls
+var human_team := 0          # team of the person at this machine, -1: none
+var ctrl := -1               # index of the player that person controls
+var seats: Array[Seat] = []
 var difficulty := 1.0        # CPU sharpness, 0.6 easy .. 1.3 hard
 var zone := [false, false]   # team plays a 2-3 zone instead of man to man
 
@@ -48,7 +63,17 @@ var banner_t := 0.0
 var events: Array[Dictionary] = []      # for the view: sounds, cuts, swishes
 var stats: Array[Dictionary] = [{}, {}]
 
-var _p_switch := false
+var team_fouls: Array[int] = [0, 0]
+var ft_shooter := -1
+var ft_left := 0
+var ft_total := 0
+var ft_gap := 0.0
+var foul_pend := false       # shooting foul called while the shot is still in the air
+var foul_victim := -1
+var foul_pts := 2
+var _next_ft := false
+var _next_sc := 24.0
+var _last_foul_tick := -1000
 var scenario := ""
 var scen_t := 0.0
 var freeze_clock := false
@@ -65,9 +90,10 @@ func setup(home: String, away: String, seed_: int, minutes := 3.0) -> void:
 			var p := Player.new()
 			p.setup(self, t * 5 + s, t, s, lineup.substr(s, 1))
 			players.append(p)
-		stats[t] = {"fga": 0, "fgm": 0, "tpa": 0, "tpm": 0, "to": 0, "reb": 0, "stl": 0, "blk": 0, "dunk": 0, "layup": 0, "pass": 0}
+		stats[t] = {"fga": 0, "fgm": 0, "tpa": 0, "tpm": 0, "fta": 0, "ftm": 0, "to": 0, "reb": 0, "stl": 0, "blk": 0, "pf": 0, "dunk": 0, "layup": 0, "hook": 0, "pass": 0}
 	ai = AI.new(self)
 	score = [0, 0]
+	team_fouls = [0, 0]
 	quarter = 1
 	_setup_inbound(0, Vector3(-Court.HALF_L * attack_sx(0), 0, 2.0), false)
 
@@ -100,13 +126,31 @@ func tick(human_in: InputFrame) -> void:
 	scen_t += dt
 	ball.begin_tick()
 	banner_t = maxf(banner_t - dt, 0.0)
-	_update_control(human_in)
+	_local_seat(human_in)
+	_update_control()
 	for p in players:
-		if p.idx == ctrl and human_in != null:
-			p.inp.copy_from(human_in)
+		var st := seat_of(p.idx)
+		p.human = st != null
+		if st != null and st.live:
+			p.inp.copy_from(st.inp)
 		else:
 			p.inp.clear()
 			ai.think(p, dt)
+	for st in seats:
+		if st.live and st.inp.screen and off_team == st.team and phase == Ph.LIVE:
+			ai.call_screen(st.team)
+	if phase == Ph.FT:
+		# nobody moves on a free throw; a slow shooter is made to shoot
+		for p in players:
+			if p.idx != ft_shooter:
+				p.inp.clear()
+			else:
+				p.inp.move = Vector3.ZERO
+				p.inp.pass_btn = false
+				p.inp.pass_to = -1
+				p.inp.jump = false
+				if ball.state == Ball.St.HELD and ph_t > 9.0:
+					p.inp.shoot = ph_t < 9.47
 	if phase == Ph.DEAD or phase == Ph.OVER:
 		for p in players:
 			p.inp.shoot = false
@@ -133,55 +177,148 @@ func tick(human_in: InputFrame) -> void:
 	_rules(dt)
 
 
-func _update_control(human_in: InputFrame) -> void:
-	if human_team < 0 or human_in == null:
-		ctrl = -1
-		for p in players:
-			p.human = false
+# ------------------------------------------------------------ seats
+func seat(id: int) -> Seat:
+	for st in seats:
+		if st.id == id:
+			return st
+	return null
+
+
+func add_seat(id: int, team: int) -> Seat:
+	var st := seat(id)
+	if st == null:
+		st = Seat.new()
+		st.id = id
+		seats.append(st)
+	st.team = team
+	st.ctrl = -1
+	return st
+
+
+func remove_seat(id: int) -> void:
+	for i in seats.size():
+		if seats[i].id == id:
+			seats.remove_at(i)
+			return
+
+
+func seat_of(player_idx: int) -> Seat:
+	for st in seats:
+		if st.ctrl == player_idx:
+			return st
+	return null
+
+
+func team_has_seat(team: int) -> bool:
+	for st in seats:
+		if st.team == team:
+			return true
+	return false
+
+
+func _local_seat(human_in: InputFrame) -> void:
+	var ls := seat(0)
+	if human_team < 0:
+		if ls != null:
+			remove_seat(0)
 		return
-	var want := ctrl
-	var e_switch := human_in.switch_btn and not _p_switch
-	_p_switch = human_in.switch_btn
-	if off_team == human_team:
-		if ball.holder >= 0 and players[ball.holder].team == human_team:
-			want = ball.holder
-		elif ball.state == Ball.St.PASS and ball.pass_to >= 0 and players[ball.pass_to].team == human_team:
-			want = ball.pass_to
-		elif ball.state == Ball.St.LOOSE or ball.state == Ball.St.SHOT:
-			if e_switch or want < 0:
-				want = _nearest_of_team(human_team, ball.pos, -1)
-		if want == inbounder and phase == Ph.INBOUND:
-			want = human_team * 5 + (0 if inbounder % 5 != 0 else 1)
+	if ls == null or ls.team != human_team:
+		ls = add_seat(0, human_team)
+	ls.live = human_in != null
+	if human_in != null:
+		ls.inp.copy_from(human_in)
 	else:
-		if want < 0 or players[want].team != human_team or e_switch:
-			var target := ball.pos
-			if ball.state == Ball.St.PASS and ball.pass_to >= 0:
-				target = players[ball.pass_to].pos
-			want = _nearest_of_team(human_team, target, want if e_switch else -1)
-	if want < 0 or players[want].team != human_team:
-		want = human_team * 5
-	ctrl = want
-	for p in players:
-		p.human = p.idx == ctrl
+		ls.inp.clear()
 
 
-func on_possession_change() -> void:
-	# on defence the person takes the man guarding the ball
-	if human_team >= 0 and off_team != human_team and ball.holder >= 0:
-		ctrl = human_team * 5 + ai.matchup_of(ball.holder) % 5
+func _update_control() -> void:
+	for st in seats:
+		var want := st.ctrl
+		if want >= 0 and (players[want].team != st.team or _other_has(st, want)):
+			want = -1
+		var e_switch := st.inp.switch_btn and not st.p_switch
+		st.p_switch = st.inp.switch_btn
+		if off_team == st.team:
+			var pick := -1
+			if ball.holder >= 0 and players[ball.holder].team == st.team:
+				pick = ball.holder
+			elif ball.state == Ball.St.PASS and ball.pass_to >= 0 and players[ball.pass_to].team == st.team:
+				pick = ball.pass_to
+			if pick >= 0:
+				if _claimant(pick, st.team) == st:
+					want = pick
+			elif ball.state == Ball.St.LOOSE or ball.state == Ball.St.SHOT:
+				if e_switch or want < 0:
+					want = _nearest_free(st, ball.pos, -1)
+			if want == inbounder and phase == Ph.INBOUND:
+				want = -1
+		else:
+			if want < 0 or e_switch:
+				var target := ball.pos
+				if ball.state == Ball.St.PASS and ball.pass_to >= 0:
+					target = players[ball.pass_to].pos
+				want = _nearest_free(st, target, want if e_switch else -1)
+		if want < 0:
+			want = _nearest_free(st, ball.pos, -1)
+		st.ctrl = want
+	var ls := seat(0)
+	ctrl = ls.ctrl if ls != null else -1
 
 
-func _nearest_of_team(team: int, pt: Vector3, skip: int) -> int:
+func _other_has(st: Seat, idx: int) -> bool:
+	for o in seats:
+		if o != st and o.ctrl == idx:
+			return true
+	return false
+
+
+## Which seat of a team follows the ball to player `idx`.
+func _claimant(idx: int, team: int) -> Seat:
+	var own := seat_of(idx)
+	if own != null:
+		return own
+	var best: Seat = null
+	var bd := 1e9
+	for st in seats:
+		if st.team != team:
+			continue
+		var d := 50.0
+		if st.ctrl >= 0:
+			d = MathX.flat_dist(players[st.ctrl].pos, players[idx].pos)
+			if st.ctrl == ball.passer and ball.state == Ball.St.PASS:
+				d = -1.0      # the passer's seat goes with the pass
+		if d < bd:
+			bd = d
+			best = st
+	return best
+
+
+func _nearest_free(st: Seat, pt: Vector3, skip: int) -> int:
 	var best := -1
 	var bd := 1e9
 	for p in players:
-		if p.team != team or p.idx == skip or p.idx == inbounder:
+		if p.team != st.team or p.idx == skip or p.idx == inbounder or _other_has(st, p.idx):
 			continue
 		var d := MathX.flat_dist(p.pos, pt)
 		if d < bd:
 			bd = d
 			best = p.idx
 	return best
+
+
+func on_possession_change() -> void:
+	# on defence a person takes the man guarding the ball
+	if ball.holder < 0:
+		return
+	for st in seats:
+		if st.team != off_team:
+			var want := st.team * 5 + ai.matchup_of(ball.holder) % 5
+			if not _other_has(st, want):
+				st.ctrl = want
+				if st.id == 0:
+					ctrl = want
+			return
 
 
 # ------------------------------------------------------------ queries
@@ -237,7 +374,25 @@ func lane_open(p: Player) -> bool:
 
 
 func can_shoot(p: Player) -> bool:
-	return phase == Ph.LIVE
+	return phase == Ph.LIVE or is_ft_shooter(p)
+
+
+func is_ft_shooter(p: Player) -> bool:
+	return phase == Ph.FT and ft_shooter == p.idx
+
+
+## True while the rules forbid touching the ball: a shot on its way down
+## above the rim, or a ball on the rim.
+func shot_protected() -> bool:
+	var b := ball
+	if phase != Ph.LIVE and phase != Ph.FT:
+		return false
+	if b.state == Ball.St.SHOT:
+		return b.past_apex and b.pos.y > Court.RIM_H + Ball.R * 0.5
+	if b.state == Ball.St.LOOSE and reb_pending:
+		var c := Court.rim(signf(b.pos.x))
+		return b.pos.y > Court.RIM_H - 0.02 and MathX.flat_dist(b.pos, c) < Court.RIM_R + Ball.R
+	return false
 
 
 func dead_ball_carry(_p: Player) -> bool:
@@ -260,6 +415,10 @@ func on_shot_start(p: Player) -> void:
 
 func green_window(p: Player) -> float:
 	var w := 0.036 * p.shoot_k
+	if p.shot == Player.Shot.FREE:
+		return 0.032 * p.shoot_k
+	if p.shot == Player.Shot.HOOK:
+		w *= 0.9
 	if p.shot == Player.Shot.FADE:
 		w *= 0.8
 	if p.hop_t > 0.0:
@@ -387,6 +546,10 @@ func shot_prob(p: Player, contest: float) -> float:
 			base = 0.80 * p.finish_k
 		Player.Shot.FLOATER:
 			base = 0.50
+		Player.Shot.HOOK:
+			base = lerpf(0.58, 0.44, MathX.remap01(d, 1.5, 4.5)) * p.finish_k
+		Player.Shot.FREE:
+			base = minf(0.74 * p.shoot_k, 0.9)
 		_:
 			if d < 5.5:
 				base = lerpf(0.60, 0.46, MathX.remap01(d, 1.5, 5.5))
@@ -403,7 +566,7 @@ func shot_prob(p: Player, contest: float) -> float:
 	if p.shot == Player.Shot.LAYUP:
 		prob = base
 	elif q <= w:
-		prob = maxf(base + 0.42, 0.92)
+		prob = maxf(base + 0.42, 0.92 if p.shot != Player.Shot.FREE else 0.95)
 	else:
 		prob = base * (1.0 - 0.8 * MathX.remap01(q, w, 0.20))
 	prob *= 1.0 - 0.55 * contest
@@ -414,14 +577,19 @@ func launch_shot(p: Player) -> void:
 	var sx := attack_sx(p.team)
 	var rimp := Court.rim(sx)
 	var from := ball.pos
-	var contest := _contest(p, from)
+	var ft := p.shot == Player.Shot.FREE
+	var contest := 0.0 if ft else _contest(p, from)
+	if p.shot == Player.Shot.HOOK:
+		contest *= 0.75
 	var prob := shot_prob(p, contest)
 	var make := rng.randf() < prob
 	var pts := 3 if Court.is_three(p.sh_origin, sx) else 2
+	if ft:
+		pts = 1
 	var entry := 0.84
 	if p.shot == Player.Shot.LAYUP:
 		entry = 1.12
-	elif p.shot == Player.Shot.FLOATER:
+	elif p.shot == Player.Shot.FLOATER or p.shot == Player.Shot.HOOK:
 		entry = 1.02
 	var d := MathX.flat_dist(from, rimp)
 	if d > 8.5:
@@ -458,11 +626,22 @@ func launch_shot(p: Player) -> void:
 	ball.shot_side = sx
 	ball.last_touch = p.idx
 	ball.last_team = p.team
-	stats[p.team]["fga"] += 1
+	if ft:
+		stats[p.team]["fta"] += 1
+		ft_left -= 1
+		if ft_left <= 0:
+			# the last one is live off the rim
+			phase = Ph.LIVE
+			ph_t = 0.0
+			ft_shooter = -1
+	else:
+		stats[p.team]["fga"] += 1
 	if pts == 3:
 		stats[p.team]["tpa"] += 1
 	if p.shot == Player.Shot.LAYUP:
 		stats[p.team]["layup"] += 1
+	if p.shot == Player.Shot.HOOK:
+		stats[p.team]["hook"] += 1
 	ev("shot", {"by": p.idx, "pts": pts, "contest": contest, "prob": prob, "make": make, "kind": p.shot})
 	sfx("shot", 0.4)
 
@@ -512,6 +691,8 @@ func _collide_players() -> void:
 			var va := a.vel.dot(n)
 			var vb := b.vel.dot(n)
 			var closing := va - vb
+			if a.team != b.team and closing > 0.0:
+				_contact_foul(a, b, n)
 			if closing > 0.0:
 				a.vel -= n * closing * sa * 0.9
 				b.vel += n * closing * sb * 0.9
@@ -549,6 +730,7 @@ func _contacts() -> void:
 			b.pos = h.body.ball_pos
 		b.vel = h.vel
 		_strips(h)
+		_arm_hits(h)
 		return
 	if b.state == Ball.St.DRIBBLE:
 		var dr := players[b.holder]
@@ -575,17 +757,18 @@ func _touch(p: Player) -> bool:
 	var mine := b.state == Ball.St.DRIBBLE and b.holder == p.idx
 	if mine:
 		return false
-	if p.state == Player.St.STUN or phase == Ph.SCORED or phase == Ph.DEAD:
+	if p.state == Player.St.STUN or phase == Ph.SCORED or phase == Ph.DEAD or phase == Ph.FT:
 		return false
-	if b.state == Ball.St.SHOT:
+	var protected := shot_protected()
+	if protected and not p.human:
+		return false   # the CPU knows the rule and keeps its hands off
+	if b.state == Ball.St.SHOT and not protected:
 		if p.idx == b.shooter or p.team == players[b.shooter].team:
 			return false
-		if b.past_apex or b.t_free > 0.55:
+		if b.shot_pts == 1:
 			return false
 	if b.state == Ball.St.PASS and p.idx == b.passer and b.t_free < 0.3:
 		return false
-	if (b.state == Ball.St.LOOSE) and b.pos.y > Court.RIM_H - 0.15 and absf(b.pos.x) > Court.RIM_X - 0.6 and absf(b.pos.z) < 0.6:
-		return false   # on the rim: hands off
 	var same := b.last_team == p.team
 	# hands
 	for i in 2:
@@ -593,6 +776,9 @@ func _touch(p: Player) -> bool:
 		var d := hp.distance_to(b.pos)
 		if d > Ball.R + 0.10:
 			continue
+		if protected:
+			_goaltend(p)
+			return true
 		match b.state:
 			Ball.St.LOOSE:
 				if p.grab_cd <= 0.0 and (p.state == Player.St.FREE or p.state == Player.St.LEAP) and (b.vel - p.vel).length() < 13.0:
@@ -691,7 +877,7 @@ func _touch(p: Player) -> bool:
 
 
 func difficulty_of(p: Player) -> float:
-	return 1.0 if p.team == human_team else difficulty
+	return 1.0 if team_has_seat(p.team) else difficulty
 
 
 func _deflect(p: Player, hand_pos: Vector3, e: float) -> void:
@@ -731,7 +917,12 @@ func _strips(h: Player) -> void:
 			chance = 0.30
 		elif h.state == Player.St.SHOT:
 			chance = 0.22 if not h.jumped else 0.0
-		if rng.randf() < chance:
+		var roll := rng.randf()
+		if roll > 1.0 - REACH_FOUL and not foul_pend and h.shot != Player.Shot.FREE:
+			# got arm instead of ball
+			_foul(p, h, h.state == Player.St.SHOT and h.jumped, "REACH-IN FOUL")
+			return
+		if roll < chance:
 			stats[p.team]["stl"] += 1
 			stats[h.team]["to"] += 1
 			ev("steal", {"by": p.idx})
@@ -751,9 +942,26 @@ func _rules(dt: float) -> void:
 				clock += dt
 				shot_clock = 24.0
 				bc_t = 0.0
-			clock = maxf(clock - dt, 0.0)
+			var ft_air := b.state == Ball.St.SHOT and b.shot_pts == 1
+			if not ft_air:
+				clock = maxf(clock - dt, 0.0)
 			if b.state != Ball.St.SHOT and not reb_pending:
 				shot_clock = maxf(shot_clock - dt, 0.0)
+			if foul_pend:
+				# the whistle has gone; wait to see whether the shot counts
+				var v := players[foul_victim]
+				if b.ev_score != 0.0:
+					foul_pend = false
+					_scored(b.ev_score)
+					if not _next_is_period:
+						_dead_for_ft(v.idx, 1, "AND ONE")
+					return
+				var in_flight := b.state == Ball.St.SHOT or (reb_pending and b.state == Ball.St.LOOSE and b.pos.y > 2.5 and b.t_free < 4.0)
+				var still_up := b.state == Ball.St.HELD and b.holder == v.idx and v.state == Player.St.SHOT
+				if not in_flight and not still_up:
+					foul_pend = false
+					_dead_for_ft(v.idx, foul_pts, "%d SHOTS" % foul_pts)
+					return
 			if b.ev_score != 0.0:
 				_scored(b.ev_score)
 				return
@@ -808,6 +1016,8 @@ func _rules(dt: float) -> void:
 			if ph_t > 1.5:
 				if _next_is_period:
 					_next_period()
+				elif _next_ft:
+					_setup_ft(true)
 				else:
 					_setup_inbound(_next_inb_team, _next_inb_spot, true)
 		Ph.INBOUND:
@@ -822,6 +1032,23 @@ func _rules(dt: float) -> void:
 					inbounder = -1
 			if inb_t <= 0.0 and b.state == Ball.St.HELD and b.holder == inbounder:
 				_violation(inb_team, _next_inb_spot, "5 SECONDS")
+		Ph.FT:
+			if b.state == Ball.St.HELD:
+				return
+			if ft_gap <= 0.0:
+				if b.ev_score != 0.0:
+					var t := players[ft_shooter].team
+					score[t] += 1
+					stats[t]["ftm"] += 1
+					ev("score", {"team": t, "pts": 1, "sx": b.ev_score, "clean": not b.touched_rim, "by": ft_shooter})
+					sfx("swish" if not b.touched_rim else "net", 0.8)
+					ft_gap = 1.0
+				elif b.bounces > 0 or b.t_free > 3.0:
+					ft_gap = 0.6
+			else:
+				ft_gap -= dt
+				if ft_gap <= 0.0:
+					_ft_give()
 		Ph.OVER:
 			pass
 
@@ -831,11 +1058,18 @@ func _scored(sx: float) -> void:
 	var pts := 2
 	if ball.shooter >= 0 and players[ball.shooter].team == team:
 		pts = ball.shot_pts
-		stats[team]["fgm"] += 1
+	_award(team, pts, sx, not ball.touched_rim)
+
+
+func _award(team: int, pts: int, sx: float, clean: bool) -> void:
+	if ball.shooter >= 0 and players[ball.shooter].team == team:
+		if pts == 1:
+			stats[team]["ftm"] += 1
+		else:
+			stats[team]["fgm"] += 1
 		if pts == 3:
 			stats[team]["tpm"] += 1
 	score[team] += pts
-	var clean := not ball.touched_rim
 	ev("score", {"team": team, "pts": pts, "sx": sx, "clean": clean, "by": ball.shooter})
 	sfx("swish" if clean else "net", 1.0)
 	reb_pending = false
@@ -848,10 +1082,14 @@ func _scored(sx: float) -> void:
 		_end_period()
 
 
-func _violation(team: int, spot: Vector3, text: String) -> void:
+func _violation(team: int, spot: Vector3, text: String, turnover := true) -> void:
 	if team < 0:
 		team = off_team
-	stats[team]["to"] += 1
+	if turnover:
+		stats[team]["to"] += 1
+	foul_pend = false
+	_next_ft = false
+	_next_sc = 24.0
 	show_banner(text, 1.5)
 	sfx("whistle", 1.0)
 	phase = Ph.DEAD
@@ -890,6 +1128,7 @@ func _next_period() -> void:
 		ev("over")
 		return
 	quarter += 1
+	team_fouls = [0, 0]
 	clock = quarter_len if quarter <= 4 else 120.0
 	var t := quarter % 2    # alternate who starts
 	_setup_inbound(t, Vector3(-Court.HALF_L * attack_sx(t), 0, 2.2), true)
@@ -906,7 +1145,11 @@ func _setup_inbound(team: int, spot: Vector3, cut: bool) -> void:
 	phase = Ph.INBOUND
 	ph_t = 0.0
 	inb_t = 5.0
-	shot_clock = 24.0
+	shot_clock = _next_sc
+	_next_sc = 24.0
+	_next_ft = false
+	foul_pend = false
+	ft_shooter = -1
 	reb_pending = false
 	front_est = false
 	bc_t = 0.0
@@ -973,5 +1216,229 @@ func _setup_inbound(team: int, spot: Vector3, cut: bool) -> void:
 	ai.on_dead_ball()
 	if cut:
 		ev("cut")
-	if human_team >= 0:
-		ctrl = -1
+	for st in seats:
+		st.ctrl = -1
+	ctrl = -1
+
+
+# ------------------------------------------------------------ fouls
+## Two opponents ran into each other (n points from a to b).
+func _contact_foul(a: Player, b: Player, n: Vector3) -> void:
+	if phase != Ph.LIVE or foul_pend or tick_n - _last_foul_tick < 40:
+		return
+	var s: Player = null      # the man with the ball
+	var d: Player = null
+	var nd := n               # from the defender to him
+	if a.has_ball() or (a.state == Player.St.SHOT and ball.shooter == a.idx and ball.state == Ball.St.SHOT):
+		s = a
+		d = b
+		nd = -n
+	elif b.has_ball() or (b.state == Player.St.SHOT and ball.shooter == b.idx and ball.state == Ball.St.SHOT):
+		s = b
+		d = a
+	if s == null or d.state == Player.St.STUN:
+		return
+	var d_in := d.vel.dot(nd)          # the defender's speed into him
+	var s_in := -s.vel.dot(nd)         # his speed into the defender
+	var sx := attack_sx(s.team)
+	var set_def := d.grounded() and d.speed() < 1.1 and Court.hoop_dist(d.pos, sx) > 1.25
+	if s.state == Player.St.SHOT:
+		if s.shot == Player.Shot.FREE:
+			return
+		var running := s.shot == Player.Shot.LAYUP or s.shot == Player.Shot.DUNK
+		if running and set_def and s_in > 3.0 and d_in < 0.4:
+			_foul(s, d, false, "CHARGE")
+		elif (d.grounded() and d_in > 1.7 and d_in > s_in * 0.7) or (not d.grounded() and d_in > 0.85):
+			_foul(d, s, s.jumped, "")
+	elif s.state == Player.St.DRIBBLE:
+		if d_in + s_in > 4.6 and d_in > 3.6 and d_in > s_in + 1.5:
+			_foul(d, s, false, "BLOCKING FOUL")
+		elif set_def and s_in > 5.0 and d_in < 0.3:
+			_foul(s, d, false, "CHARGE")
+
+
+## A jumping or swiping defender's hand on the shooter's arm.
+func _arm_hits(h: Player) -> void:
+	if phase != Ph.LIVE or foul_pend or h.state != Player.St.SHOT or not h.jumped or h.shot == Player.Shot.FREE:
+		return
+	var el := h.body.j[Body.EL_R if h.hand == 1 else Body.EL_L]
+	var wr := h.body.j[Body.HA_R if h.hand == 1 else Body.HA_L]
+	for p in players:
+		if p.team == h.team or p.arm_hit_tick == last_shot_tick:
+			continue
+		if p.grounded() and p.steal_t <= 0.0:
+			continue
+		for i in 2:
+			var hp := p.body.hand(i)
+			if hp.distance_to(ball.pos) < Ball.R + 0.06:
+				continue      # that is the ball
+			var c := MathX.seg_closest(el, wr.lerp(el, 0.25), hp)
+			if c.distance_to(hp) < 0.085:
+				p.arm_hit_tick = last_shot_tick
+				if rng.randf() < 0.55:
+					_foul(p, h, true, "")
+					return
+				break
+
+
+func _foul(by: Player, on: Player, shooting: bool, text: String) -> void:
+	_last_foul_tick = tick_n
+	by.pf += 1
+	stats[by.team]["pf"] += 1
+	team_fouls[by.team] += 1
+	var offensive := by.team == off_team
+	ev("foul", {"by": by.idx, "on": on.idx, "shooting": shooting, "off": offensive})
+	if offensive:
+		_violation(by.team, by.pos, text if text != "" else "OFFENSIVE FOUL")
+		return
+	if shooting:
+		sfx("whistle", 1.0)
+		show_banner("SHOOTING FOUL", 1.4)
+		foul_pend = true
+		foul_victim = on.idx
+		foul_pts = 3 if Court.is_three(on.sh_origin, attack_sx(on.team)) else 2
+		return
+	if team_fouls[by.team] >= BONUS:
+		sfx("whistle", 1.0)
+		_dead_for_ft(on.idx, 2, (text if text != "" else "FOUL") + " - BONUS")
+		return
+	var sc := maxf(shot_clock, 14.0)
+	_violation(by.team, on.pos, text if text != "" else "FOUL", false)
+	_next_sc = sc
+	# a foul on the floor is always taken from the side
+	var z := Court.HALF_W * (1.0 if on.pos.z >= 0.0 else -1.0)
+	_next_inb_spot = Vector3(clampf(on.pos.x, -Court.HALF_L + 2.0, Court.HALF_L - 2.0), 0, z)
+
+
+func _dead_for_ft(shooter: int, n: int, text: String) -> void:
+	phase = Ph.DEAD
+	ph_t = 0.0
+	reb_pending = false
+	_next_is_period = false
+	_next_ft = true
+	ft_shooter = shooter
+	ft_total = n
+	ft_left = n
+	if text != "":
+		show_banner(text, 1.5)
+	if ball.holder >= 0:
+		players[ball.holder].lose_ball()
+
+
+## Line everybody up for free throws.
+func _setup_ft(cut: bool) -> void:
+	var sh := players[ft_shooter]
+	var team := sh.team
+	var sx := attack_sx(team)
+	phase = Ph.FT
+	_next_ft = false
+	off_team = team
+	inbounder = -1
+	reb_pending = false
+	front_est = true
+	shot_clock = 24.0
+	var lz := Court.LANE_HALF_W + 0.45
+	var d_spots := [Vector3(Court.HALF_L - 2.25, 0, lz), Vector3(Court.HALF_L - 2.25, 0, -lz), Vector3(Court.HALF_L - 4.35, 0, lz),
+		Vector3(Court.FT_X - 3.6, 0, 1.6), Vector3(Court.FT_X - 5.2, 0, -2.4)]
+	var o_spots := [Vector3(Court.HALF_L - 3.3, 0, lz), Vector3(Court.HALF_L - 3.3, 0, -lz),
+		Vector3(Court.FT_X - 2.6, 0, -3.4), Vector3(Court.FT_X - 3.0, 0, 3.6)]
+	var oi := 0
+	var di := 0
+	var rim_f := Court.hoop_floor(sx)
+	for k in 5:
+		var slot := 4 - k                 # bigs take the low spots
+		var o := players[team * 5 + slot]
+		if o.idx != ft_shooter:
+			var pt: Vector3 = o_spots[oi]
+			oi += 1
+			pt = Vector3(pt.x * sx, 0, pt.z)
+			o.place(pt, MathX.yaw_of(rim_f - pt))
+		var d := players[(1 - team) * 5 + slot]
+		var dp: Vector3 = d_spots[di]
+		di += 1
+		dp = Vector3(dp.x * sx, 0, dp.z)
+		d.place(dp, MathX.yaw_of(rim_f - dp))
+	var line := Vector3((Court.FT_X - 0.28) * sx, 0, 0)
+	sh.place(line, MathX.yaw_of(rim_f - line))
+	ai.on_dead_ball()
+	for st in seats:
+		st.ctrl = -1
+	ctrl = -1
+	_ft_give()
+	for p in players:
+		if p.idx != ft_shooter:
+			p.cmd.reset()
+			p.solve_pose(DT)
+	if cut:
+		ev("cut")
+
+
+## Hand the shooter the ball for his next free throw.
+func _ft_give() -> void:
+	var sh := players[ft_shooter]
+	ph_t = 0.0
+	ft_gap = 0.0
+	ball.state = Ball.St.HELD
+	ball.holder = sh.idx
+	ball.vel = Vector3.ZERO
+	ball.last_touch = sh.idx
+	ball.last_team = sh.team
+	ball.shooter = -1
+	sh.vel = Vector3.ZERO
+	sh.pos.y = 0.0
+	sh.set_state(Player.St.HOLD)
+	sh.can_dribble = false
+	sh.hand = 1
+	ball.pos = sh.pos + Vector3(0, 1.1, 0)
+	sh.body.ball_pos = ball.pos
+	sh.body._ball_was = false
+	sh.cmd.reset()
+	sh.cmd.ball_held = true
+	sh.cmd.ball_local = Vector3(0.24, 0.10, 0.13)
+	sh.solve_pose(DT)
+	ball.pos = sh.body.ball_pos
+	show_banner("FREE THROW %d OF %d" % [ft_total - ft_left + 1, ft_total], 1.3)
+
+
+## A hand on a shot that was on its way down, or on the rim.
+func _goaltend(p: Player) -> void:
+	var b := ball
+	var sx := signf(b.pos.x)
+	var sh_team := players[b.shooter].team if b.shooter >= 0 else off_team
+	var ftp := phase == Ph.FT
+	sfx("whistle", 1.0)
+	ev("goaltend", {"by": p.idx})
+	if p.team != sh_team:
+		# on the defence: the basket counts
+		var pts := maxi(b.shot_pts, 1)
+		var pend := foul_pend
+		var victim := foul_victim
+		b.state = Ball.St.LOOSE
+		b.vel = Vector3(-sx * 1.5, 1.0, 0.0)
+		reb_pending = false
+		show_banner("GOALTENDING", 1.6)
+		if ftp:
+			score[sh_team] += 1
+			stats[sh_team]["ftm"] += 1
+			ev("score", {"team": sh_team, "pts": 1, "sx": sx, "clean": false, "by": b.shooter})
+			ft_gap = 1.0
+			return
+		_award(sh_team, pts, sx, false)
+		phase = Ph.SCORED
+		ph_t = 0.0
+		foul_pend = false
+		_next_inb_team = 1 - sh_team
+		_next_inb_spot = Vector3(Court.HALF_L * sx, 0, 2.2)
+		_next_is_period = false
+		if pend:
+			_dead_for_ft(victim, 1, "GOALTENDING - AND ONE")
+	else:
+		b.state = Ball.St.LOOSE
+		b.vel = Vector3(-sx * 1.5, 1.0, 0.0)
+		if ftp:
+			show_banner("BASKET INTERFERENCE", 1.6)
+			ft_gap = 1.0 if ft_left > 0 else 0.0
+			if ft_left <= 0:
+				_violation(p.team, Vector3(Court.HALF_L * sx, 0, 2.2), "BASKET INTERFERENCE")
+			return
+		_violation(p.team, Vector3(Court.HALF_L * sx, 0, 2.2), "BASKET INTERFERENCE")

@@ -27,7 +27,7 @@ func _init() -> void:
 		var b := m.ball
 		var t := "%6.2f" % (n / 60.0)
 		if m.phase != last_phase:
-			print(t, " PHASE ", ["LIVE", "DEAD", "INBOUND", "SCORED", "OVER"][m.phase], "  ", m.banner if m.banner_t > 0 else "")
+			print(t, " PHASE ", ["LIVE", "DEAD", "INBOUND", "SCORED", "OVER", "FT"][m.phase], "  ", m.banner if m.banner_t > 0 else "")
 			last_phase = m.phase
 		var key := b.state * 100 + b.holder
 		if b.state == Ball.St.DRIBBLE or (b.state == Ball.St.HELD and last_state == Ball.St.DRIBBLE and b.holder == last_holder):

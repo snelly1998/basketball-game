@@ -43,6 +43,25 @@ static func apply(m: Match, name: String) -> void:
 			m.ball.pos = p0.pos + Vector3(0.3, 1.1, 0)
 			m.ball.state = Ball.St.LOOSE
 			m.give_ball(p0)
+		"ft":
+			# straight to the line for two shots
+			m.freeze_clock = false
+			m.scenario = ""
+			m._dead_for_ft(4, 2, "SHOOTING FOUL")
+			m.ph_t = 1.0
+		"hook":
+			for p in m.players:
+				p.place(Vector3(-13.0 + p.idx * 0.9, 0, -7.0), PI * 0.5)
+			var hk := m.players[4]
+			var hdf := m.players[9]
+			hk.place(Vector3(Court.RIM_X - 3.4, 0, 2.6), 0.0)
+			hdf.place(Vector3(Court.RIM_X - 2.3, 0, 1.9), PI)
+			m.phase = Match.Ph.LIVE
+			m.inbounder = -1
+			m.off_team = 0
+			m.ball.pos = hk.pos + Vector3(0.3, 1.1, 0)
+			m.ball.state = Ball.St.LOOSE
+			m.give_ball(hk)
 		"one_on_one":
 			for p in m.players:
 				p.place(Vector3(-13.0 + p.idx * 0.9, 0, -7.0), PI * 0.5)
@@ -95,6 +114,19 @@ static func drive(m: Match, p: Player) -> bool:
 			if p.idx != 0:
 				return true
 			p.inp.shoot = t > 1.0 and (p.state != Player.St.SHOT or p.st_t < p.sh_ideal)
+			return true
+		"hook":
+			if p.idx == 9:
+				p.inp.stance = true
+				return true
+			if p.idx != 4:
+				return true
+			# dribble across the lane, then shoot on the move
+			if p.has_ball() and p.state != Player.St.SHOT:
+				p.inp.move = Vector3(0.15, 0, -1.0)
+				p.inp.shoot = t > 1.6
+			elif p.state == Player.St.SHOT:
+				p.inp.shoot = p.st_t < p.sh_ideal
 			return true
 		"one_on_one":
 			return p.idx != 0 and p.idx != 5

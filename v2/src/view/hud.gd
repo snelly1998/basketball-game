@@ -66,6 +66,11 @@ func _draw() -> void:
 	_txt(Vector2(W * 0.5 - 34 * us, y0 + 46 * us), cs, int(22 * us), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, 90 * us)
 	var sc := int(ceil(m.shot_clock))
 	_txt(Vector2(W * 0.5 + 38 * us, y0 + 41 * us), str(sc), int(28 * us), Color(1.0, 0.75, 0.2) if sc > 5 else Color(1.0, 0.3, 0.25), HORIZONTAL_ALIGNMENT_CENTER, 60 * us)
+	# team fouls (yellow once the other team is in the bonus)
+	for t in 2:
+		var fx := x0 + (80 * us if t == 0 else bw - 80 * us)
+		var fc := Color(1.0, 0.8, 0.25) if m.team_fouls[t] >= Match.BONUS else Color(0.6, 0.65, 0.75)
+		_txt(Vector2(fx, y0 + bh + 15 * us), "FOULS %d" % m.team_fouls[t], int(12 * us), fc, HORIZONTAL_ALIGNMENT_CENTER, 140 * us)
 	# possession dot
 	if m.off_team >= 0:
 		var px := x0 + (118 * us if m.off_team == 0 else bw - 118 * us)

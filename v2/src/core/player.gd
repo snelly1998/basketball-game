@@ -3,7 +3,7 @@ class_name Player
 ## pose it asks of its body. Driven only by its InputFrame.
 
 enum St { FREE, DRIBBLE, HOLD, SHOT, PASS, LEAP, STUN }
-enum Shot { JUMPER, FADE, FLOATER, LAYUP, DUNK }
+enum Shot { JUMPER, FADE, FLOATER, LAYUP, DUNK, HOOK, FREE }
 
 const TYPES := {
 	"T": {"name": "Tiny Tim", "size": 0.93, "speed": 1.07, "arm": 1.0, "jump": 1.02, "shoot": 1.08, "finish": 0.92},
@@ -69,6 +69,8 @@ var screening := false
 var hands_up := false
 var jumped := false
 var just_landed := false
+var pf := 0                   # personal fouls
+var arm_hit_tick := -1
 var contest_k := 0.0          # how strongly this defender contested the last shot
 
 # dribble
@@ -330,7 +332,8 @@ func _free(dt: float, e_steal: bool, e_jump: bool) -> void:
 		cmd.crouch = 0.18
 	var reach := false
 	var bd := b.pos.distance_to(body.j[Body.CHEST])
-	if b.state == Ball.St.LOOSE and grab_cd <= 0.0 and bd < 2.0 * size and b.pos.y < 2.9 + pos.y and m.phase == Match.Ph.LIVE:
+	var hands_off := m.shot_protected() and not human
+	if b.state == Ball.St.LOOSE and grab_cd <= 0.0 and bd < 2.0 * size and b.pos.y < 2.9 + pos.y and m.phase == Match.Ph.LIVE and not hands_off:
 		reach = true
 	if b.state == Ball.St.PASS and (b.pass_to == idx or team != b.last_team) and bd < 3.2 and b.passer != idx:
 		reach = true
@@ -411,6 +414,8 @@ func _leap(dt: float) -> void:
 		return
 	var chest := body.j[Body.CHEST]
 	var near := b.pos.distance_to(chest) < 1.7 * size and b.holder != idx
+	if m.shot_protected() and not human:
+		near = false
 	for i in 2:
 		var sd := -1.0 if i == 0 else 1.0
 		if near and (b.state != Ball.St.HELD or m.players[b.holder].team != team):
@@ -487,6 +492,8 @@ func _hold(dt: float, e_shoot: bool, e_pass: bool) -> void:
 		return
 	if e_shoot and m.can_shoot(self):
 		_begin_shot()
+		return
+	if m.is_ft_shooter(self):
 		return
 	if e_pass or inp.pass_to >= 0:
 		var t := inp.pass_to if inp.pass_to >= 0 else m.pick_pass_target(self, inp.move)
@@ -879,6 +886,32 @@ func lose_ball(why := "") -> void:
 		set_state(St.FREE)
 
 
+## A hook is on when the shooter is moving across the lane, or a taller
+## player has a defender tight between him and the hoop.
+func _hook_on(hd: Vector3, d: float) -> bool:
+	var side := MathX.right(MathX.yaw_of(hd))
+	if absf(MathX.flat(vel).dot(side)) > 1.4 or (absf(inp.move.dot(side)) > 0.75 and inp.move.dot(hd) < 0.5):
+		return true
+	if kind == "T" or d > 4.0:
+		return false
+	for o in m.players:
+		if o.team == team:
+			continue
+		var rel := MathX.flat(o.pos - pos)
+		if rel.length() < 1.15 and rel.dot(hd) > 0.25:
+			return true
+	return false
+
+
+## Facing for a hook: side-on, the ball arm away from the hoop.
+func _hook_yaw(hd: Vector3) -> float:
+	var base := MathX.yaw_of(hd)
+	var a := wrapf(base + PI * 0.5, -PI, PI)
+	if MathX.right(a).dot(hd) * side_sign() > 0.0:
+		a = wrapf(base - PI * 0.5, -PI, PI)
+	return a
+
+
 ## Sprint + stick sideways: pick the ball up into a two-foot hop.
 func _hop(dir_sign: float) -> void:
 	var r := MathX.right(MathX.yaw_of(hoop_dir()))
@@ -912,11 +945,22 @@ func _begin_shot() -> void:
 		else:
 			shot = Shot.FLOATER
 			sh_gather = 0.13
+	elif d > 1.3 and d < 4.8 and not behind and grounded() and _hook_on(hd, d):
+		shot = Shot.HOOK
+		sh_gather = 0.20
+		var lat := MathX.flat(vel).dot(MathX.right(MathX.yaw_of(hd)))
+		if absf(inp.move.dot(MathX.right(MathX.yaw_of(hd)))) > 0.5:
+			lat = inp.move.dot(MathX.right(MathX.yaw_of(hd)))
+		if absf(lat) > 0.4:
+			hand = 1 if lat > 0.0 else 0     # the arm away from the hoop
 	elif d < 1.9 and not behind:
 		shot = Shot.LAYUP
 		sh_gather = 0.16
 	elif toward < -1.2 or (inp.move.length() > 0.5 and inp.move.dot(hd) < -0.6):
 		shot = Shot.FADE
+	if m.is_ft_shooter(self):
+		shot = Shot.FREE
+		sh_gather = 0.22
 	set_state(St.SHOT)
 	jumped = false
 	sh_rel_t = -1.0
@@ -959,9 +1003,13 @@ func _shot(dt: float, e_pass: bool) -> void:
 			var keep := Vector3.ZERO
 			if shot == Shot.FADE:
 				keep = -hd * 1.4
+			if shot == Shot.HOOK:
+				var fv := MathX.flat(vel)
+				if fv.length() > 1.6:
+					keep = fv.normalized() * 1.6
 			if grounded():
 				_locomote(keep.normalized() if keep != Vector3.ZERO else Vector3.ZERO, keep.length(), 20.0, dt)
-			yaw = MathX.turn_toward(yaw, MathX.yaw_of(hd), 12.0 * dt)
+			yaw = MathX.turn_toward(yaw, _hook_yaw(hd) if shot == Shot.HOOK else MathX.yaw_of(hd), 12.0 * dt)
 		cmd.crouch = 0.55 * MathX.smooth(st_t / maxf(sh_gather, 0.05))
 		if running:
 			cmd.crouch *= 0.6
@@ -986,10 +1034,14 @@ func _shot(dt: float, e_pass: bool) -> void:
 				Shot.FADE:
 					var back := -hd * 1.9
 					vel = Vector3(back.x, 2.85 * jump_k, back.z)
+				Shot.HOOK:
+					vel = Vector3(vel.x * 0.6, 2.75 * jump_k, vel.z * 0.6)
+				Shot.FREE:
+					vel = Vector3(0.0, 1.9, 0.0)
 				_:
 					vel = Vector3(vel.x * 0.35, 2.95 * jump_k, vel.z * 0.35)
 	else:
-		yaw = MathX.turn_toward(yaw, MathX.yaw_of(hd), 6.0 * dt)
+		yaw = MathX.turn_toward(yaw, _hook_yaw(hd) if shot == Shot.HOOK else MathX.yaw_of(hd), 6.0 * dt)
 	var ta := st_t - sh_gather      # time since takeoff
 	meter = st_t / sh_ideal
 
@@ -1039,7 +1091,36 @@ func _shot(dt: float, e_pass: bool) -> void:
 		ext = MathX.smooth(MathX.remap01(st_t, sh_rel_t, sh_rel_t + 0.06))
 	if shot == Shot.FADE:
 		cmd.lean = -0.22 * up_k
-	if running:
+	if shot == Shot.HOOK:
+		# the arm sweeps from the hip, out to the side and over the head
+		var u := MathX.remap01(st_t, sh_gather * 0.4, sh_ideal + 0.05)
+		var a0 := Vector3(0.10, 0.05, sd * 0.30)
+		var a1 := Vector3(0.02, 0.66, sd * 0.56)
+		var a2 := Vector3(0.0, 1.24, -sd * 0.06)
+		var loc := a0.lerp(a1, MathX.smooth(clampf(u * 2.0, 0.0, 1.0))).lerp(a2, MathX.smooth(clampf(u * 2.0 - 1.0, 0.0, 1.0)))
+		cmd.roll = -sd * 0.16 * up_k      # lean toward the hoop shoulder
+		cmd.knee_drive = -1 if hand == 1 else 1
+		if held:
+			cmd.ball_held = true
+			cmd.ball_local = loc
+			cmd.ball_hl = 0.04
+			cmd.hand_mode[hand] = PoseCmd.Hand.BALL
+			cmd.hand_normal[hand] = (-Vector3.UP * 0.75 + body.cr * sd * 0.6).normalized()
+			if u < 0.25:
+				cmd.hand_mode[1 - hand] = PoseCmd.Hand.BALL
+				cmd.hand_normal[1 - hand] = (body.cr * -sd * 0.9 - body.cf * 0.3).normalized()
+			else:
+				cmd.hand_mode[1 - hand] = PoseCmd.Hand.LOCAL
+				cmd.hand_pos[1 - hand] = Vector3(0.12, 0.02, -sd * 0.44)   # arm bar to the hoop side
+				cmd.hand_hl[1 - hand] = 0.08
+		else:
+			cmd.hand_mode[hand] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[hand] = Vector3(0.02, 0.60, -sd * 0.26)
+			cmd.hand_hl[hand] = 0.08
+			cmd.hand_mode[1 - hand] = PoseCmd.Hand.LOCAL
+			cmd.hand_pos[1 - hand] = Vector3(0.12, -0.05, -sd * 0.40)
+			cmd.hand_hl[1 - hand] = 0.10
+	elif running:
 		cmd.knee_drive = 1 if hand == 1 else -1
 		var kk := MathX.smooth(MathX.remap01(ta, -0.05, 0.16))
 		var loc := Vector3(0.24, 0.10, sd * 0.14).lerp(Vector3(0.30, 1.16, sd * 0.16), kk)

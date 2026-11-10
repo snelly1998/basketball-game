@@ -111,6 +111,10 @@ func think(p: Player, dt: float) -> void:
 	if m.phase == Match.Ph.DEAD or m.phase == Match.Ph.OVER or m.phase == Match.Ph.SCORED:
 		return
 	var b := m.ball
+	if m.phase == Match.Ph.FT:
+		if p.idx == m.ft_shooter:
+			_free_throw(p, me)
+		return
 	if b.holder == p.idx:
 		if m.is_inbounder(p):
 			_inbound(p, me)
@@ -476,6 +480,17 @@ func _start_shot(p: Player, me: Mem, k: float) -> void:
 	me.rel_set = false
 
 
+func _free_throw(p: Player, me: Mem) -> void:
+	if p.state == Player.St.SHOT:
+		if not me.rel_set:
+			me.rel_set = true
+			me.release_at = p.sh_ideal + me.rel_err
+		p.inp.shoot = p.st_t < me.release_at
+	elif p.state == Player.St.HOLD and m.ph_t > 1.7:
+		_start_shot(p, me, m.difficulty_of(p))
+		me.rel_err *= 1.3
+
+
 # ----------------------------------------------------------- off the ball
 func _off_ball(p: Player, me: Mem, dt: float) -> void:
 	var b := m.ball
@@ -598,7 +613,7 @@ func _loose(p: Player, me: Mem) -> void:
 		var reach := p.body.stand_h + p.body.spine + p.body.arm_len
 		var fd := MathX.flat_dist(b.pos, p.pos)
 		if b.state == Ball.St.LOOSE and fd < 1.1 and b.pos.y > reach - 0.1 and b.pos.y < reach + 0.75 and b.vel.y < 1.0 \
-				and p.state == Player.St.FREE:
+				and p.state == Player.St.FREE and not m.shot_protected():
 			p.inp.jump = true
 	else:
 		# get back or hold a spot
