@@ -10,6 +10,8 @@ const Court = preload("res://scripts/court.gd")
 const HANG_TIME := 0.55
 const GREEN_TIME_K := 1.15  # release lands just after the top of the jump
 const FAKE_TIME := 0.15     # let go of the shot before this and it's a pump fake
+const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER",
+	"POST FADE", "POST HOP"]
 const NO_FAKE := ["DUNK", "POST DUNK", "ALLEY-OOP", "HOP SHOT", "HOP LAYUP", "POST HOP", "SPIN JUMPER", "DROP STEP"]
 
 var p: Player
@@ -121,7 +123,7 @@ func begin_shot(kind: String, by_stick: bool) -> void:
 	p.tap_release = false
 	var sp := p.shot_params()
 	var jump_at: float = sp["jump_at"] + (0.14 if p._step_motion else 0.0)
-	p.meter_time = (jump_at + sp["vy"] / Player.GRAVITY * GREEN_TIME_K) / p.game.GREEN_CENTER
+	p.meter_time = (jump_at + sp["vy"] / Player.GRAVITY * green_time_k()) / p.game.GREEN_CENTER
 	p.shot_fill = 0.0
 	p.shot_released = false
 	p.shot_jumped = false
@@ -136,6 +138,13 @@ func begin_shot(kind: String, by_stick: bool) -> void:
 	p.posting = false
 	p.protecting = false
 	p.game.on_shot_start(p)
+
+
+## Where in the jump the green release is (1 = the top): a created jumper
+## sets its own release point.
+func green_time_k() -> float:
+	var cj := p.custom_jumper()
+	return float(cj["release_at"]) if not cj.is_empty() else GREEN_TIME_K
 
 
 func jump_time() -> float:
@@ -193,7 +202,7 @@ func update_shot(inp, shoot_edge: bool, stick_on: bool) -> void:
 		p.shot_type = "SPIN JUMPER"
 		p.state_t = 0.0
 		var sp := p.shot_params()
-		p.meter_time = (float(sp["jump_at"]) + float(sp["vy"]) / Player.GRAVITY * GREEN_TIME_K) / p.game.GREEN_CENTER
+		p.meter_time = (float(sp["jump_at"]) + float(sp["vy"]) / Player.GRAVITY * green_time_k()) / p.game.GREEN_CENTER
 		p.ai_release_at = p.game.GREEN_CENTER - 0.02 + randfn(0.0, p.skill_sigma)
 		return
 	if not p.shot_jumped and not p.shot_released and p.state_t >= jt:
@@ -253,4 +262,7 @@ func set_point() -> Vector3:
 			return Vector3(0.14 * h, 2.02, 0.34)
 		"HOOK", "POST HOOK":
 			return Vector3(0.5 * h, 2.2, -0.02)
+	var cj := p.custom_jumper()
+	if not cj.is_empty():
+		return cj["ball_release"]
 	return Vector3(0.1, 1.98, 0.18)

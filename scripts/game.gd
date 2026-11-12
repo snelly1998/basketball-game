@@ -39,6 +39,7 @@ const Defense = preload("res://scripts/match/defense.gd")
 const Coaching = preload("res://scripts/match/coaching.gd")
 const Scenarios = preload("res://scripts/match/scenarios.gd")
 const Geom = preload("res://scripts/util/geom.gd")
+const AnimStore = preload("res://scripts/creator/anim_store.gd")
 const PhysWorld = preload("res://scripts/physics/phys_world.gd")
 const Ragdolls = preload("res://scripts/physics/ragdolls.gd")
 const BodyColliders = preload("res://scripts/physics/body_colliders.gd")
@@ -169,9 +170,18 @@ func setup(cam: Camera3D, p_autoplay := false, body_types := [[], []]) -> void:
 			body_colliders.add_player(p, phys_world)
 			teams[t].append(p)
 	user_player = teams[human_team][0]
+	if not autoplay:
+		# the moves and jumpshot made in the creator, for the user's team
+		apply_custom(human_team, AnimStore.equipped(AnimStore.load_all()))
 	possession.reset_positions(0)
 	possession.inbound(0, Vector3(-1.0, 0.0, 0.0))
 	show_banner("TIP-OFF  ·  HOME BALL", 2.0)
+
+
+## Created dribble moves and a jumpshot (AnimStore.equipped) for a team.
+func apply_custom(team: int, eq: Dictionary) -> void:
+	for p in teams[team]:
+		p.set_custom(eq)
 
 
 # ---------------------------------------------------------------- helpers

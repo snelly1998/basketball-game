@@ -113,6 +113,21 @@ static func dribble_palm_height(u: float, d: Dictionary) -> float:
 	return _hermite(low, float(d["hc"]), 0.0, vc * b, (s - (tf - b)) / b)
 
 
+## A created jumper's ball: from the catch down to its dip, up to its set
+## point by the take-off, then on to the release point at the green.
+func _custom_jumper_ball(cj: Dictionary) -> Vector3:
+	var jt: float = p.shooting.jump_time()
+	var t: float = p.state_t
+	var t_dip := jt * 0.6
+	var t_set := jt + 0.06
+	var t_rel := jt + float(p.shot_params()["vy"]) / Player.GRAVITY * p.shooting.green_time_k()
+	if t < t_dip:
+		return p._gather_from.lerp(cj["ball_dip"], smoothstep(0.0, t_dip, t))
+	if t < t_set:
+		return (cj["ball_dip"] as Vector3).lerp(cj["ball_set"], smoothstep(t_dip, t_set, t))
+	return (cj["ball_set"] as Vector3).lerp(cj["ball_release"], smoothstep(t_set, maxf(t_rel, t_set + 0.01), t))
+
+
 static func _hermite(p0: float, p1: float, m0: float, m1: float, k: float) -> float:
 	var k2 := k * k
 	var k3 := k2 * k
@@ -139,6 +154,12 @@ func update_ball_local(dt: float) -> void:
 			pocket = Vector3(0.35 * p.shot_hand, 1.3, 0.1)
 		var a := p._gather_from.lerp(pocket, clampf(k * 2.0, 0.0, 1.0))
 		var target_pt := a.lerp(p.shooting.set_point(), clampf(k * 2.0 - 1.0, 0.0, 1.0))
+		var cj := p.custom_jumper()
+		if not cj.is_empty():
+			# the hands follow the created path and the ball stays on the
+			# shooting palm (the rig puts it there), so it never floats ahead
+			p.jumper_target = _custom_jumper_ball(cj)
+			target_pt = p.ball_local if p.rig != null and p.rig._feet_ready else p.jumper_target
 		if p.rig != null and p.rig.video_ball.is_finite():
 			target_pt = target_pt.lerp(p.rig.video_ball, p.rig._js_w)    # the real player's hands
 		if p.shot_type in Player.DUNKS and p.jump_y > 0.05:

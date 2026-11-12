@@ -179,6 +179,12 @@ var _db_off := 0.0
 var _db_palm_off := 0.0
 
 var steal_cd := 0.0
+## Created in the move and jumpshot creator (scripts/creator/): base move ->
+## its dribble move layer, and the jumper (empty: the stock ones).
+var custom_moves := {}
+var custom_shot := {}
+var _custom_params := {}    # shot type -> SHOTS entry with the created jumper's timing
+var jumper_target := Vector3.INF   # a created jumper: where the hands take the ball (the ball rides the palm)
 ## Body types you pick from before the game. size scales the whole body
 ## (height, legs, reach), arm on top of that, speed and burst the legs.
 const BODIES := {
@@ -258,7 +264,37 @@ func held_ball_world() -> Vector3:
 
 
 func shot_params() -> Dictionary:
+	if _custom_params.has(shot_type):
+		return _custom_params[shot_type]
 	return SHOTS[shot_type]
+
+
+## Equips created moves and a jumpshot (AnimStore.equipped's format).
+func set_custom(eq: Dictionary) -> void:
+	custom_moves = eq.get("moves", {})
+	custom_shot = eq.get("shot", {})
+	_custom_params = {}
+	if custom_shot.is_empty():
+		return
+	# the jump and gather are the created jumper's, scaled from the stock
+	# jumper's so a stepback or a fade keeps its own feel
+	for kind in shooting.JUMP_SHOTS:
+		var sp: Dictionary = SHOTS[kind].duplicate()
+		sp["vy"] = float(sp["vy"]) * float(custom_shot["jump"]) / float(SHOTS["JUMPER"]["vy"])
+		sp["jump_at"] = float(sp["jump_at"]) * float(custom_shot["gather"]) / float(SHOTS["JUMPER"]["jump_at"])
+		_custom_params[kind] = sp
+
+
+## The created jumper when this shot uses it, else empty.
+func custom_jumper() -> Dictionary:
+	return custom_shot if _custom_params.has(shot_type) else {}
+
+
+## How long a timed move lasts: a created hesitation sets its own.
+func move_duration(kind: String) -> float:
+	if custom_moves.has(kind) and kind == "HESITATION":
+		return float(custom_moves[kind]["dur"])
+	return MOVES[kind]["t"]
 
 
 func is_one_hand_shot() -> bool:

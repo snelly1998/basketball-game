@@ -110,7 +110,7 @@ func read_post_moves(inp, move3: Vector3) -> void:
 func update_move_timer(dt: float) -> void:
 	if p.move_kind == "":
 		return
-	var dur: float = Player.MOVES[p.move_kind]["t"]
+	var dur: float = p.move_duration(p.move_kind)
 	if p.move_kind == "SPIN" or p.move_kind == "POST SPIN":
 		if p._spin_wait >= 0.0:
 			p._spin_wait += dt
