@@ -91,6 +91,7 @@ var team_fouls := [0, 0]
 var foul_shot := {}                # a shooting foul waiting on the shot: {"shooter", "by", "t"}
 var ft := {}                       # free throws: {"shooter", "left", "total", "t", "released"}
 var last_shot := {}                # feedback for the HUD
+var last_passer = null             # who threw the last pass (the CPU won't swing it straight back)
 var banner := ""
 var banner_t := 0.0
 var live_contest := 0.0            # contest on the user's shot while the meter runs

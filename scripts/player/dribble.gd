@@ -210,7 +210,7 @@ func update_ball_local(dt: float) -> void:
 	p.dribble_top = top
 	var prev := p.dribble_phase
 	# hesitations, spins and stepbacks palm the ball at the top for a beat
-	var hold := p.move_kind != "" and not (p.move_kind == "HESITATION" and p.move_t > 0.3)
+	var hold := (p.move_kind != "" and not (p.move_kind == "HESITATION" and p.move_t > 0.3)) or p.ball_still
 	if p._spin_wait >= 0.0 and not ball_in_palm():
 		# spin called with the ball away: hurry it back up to the hand
 		p.dribble_phase += freq * dt * 1.7
@@ -256,6 +256,14 @@ func update_ball_local(dt: float) -> void:
 	elif p.protecting:
 		fwd = 0.12
 		lateral = p.dribble_side * 0.4
+	elif not p.crossing:
+		# a defender right in front: a real handler keeps the ball back by the
+		# hip, out wide, instead of out in front where his feet are. Once
+		# he's beaten (beside or behind) the ball goes back out ahead.
+		var dk := _front_threat()
+		if dk > 0.0:
+			fwd = lerpf(fwd, 0.14, dk)
+			lateral = lerpf(lateral, p.dribble_side * 0.4, dk)
 	# behind the back the palm wraps the ball round the hips before the push:
 	# a longer beat in the hand, and not the crossover's quick snap
 	var btb := p.crossing and p.cross_style == "BEHIND THE BACK"
@@ -411,6 +419,20 @@ func update_ball_local(dt: float) -> void:
 		p.dribble_palm_dy = palm_y - y
 	# ball spin follows the bounce
 	p.game.ball.spin_visual(p.right_vec(), 9.0, dt)
+
+
+## 0..1: how close an opponent is in front of the dribbler (within 1.5 m,
+## inside a 120 degree cone ahead).
+func _front_threat() -> float:
+	var best := 0.0
+	var fwd := p.forward_vec()
+	for o in p.game.teams[1 - p.team]:
+		var rel := Vector3(o.pos.x - p.pos.x, 0.0, o.pos.z - p.pos.z)
+		var d := rel.length()
+		if d > 1.5 or d < 0.01 or rel.dot(fwd) / d < 0.5:
+			continue
+		best = maxf(best, clampf((1.5 - d) / 0.6, 0.0, 1.0))
+	return best
 
 
 ## The push: the ball leaves the palm with the speed that brings it to the

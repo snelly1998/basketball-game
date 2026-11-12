@@ -10,8 +10,10 @@ const Geom = preload("res://scripts/util/geom.gd")
 # court, sideline offset), by position: the point guard up top, the two wings
 # and the centre across the free-throw line extended (the centre at the high
 # post), and the power forward running the baseline to the ball's side.
-# The high post sits just above the lane so the centre isn't standing in it.
-const SPOTS := [Vector2(7.4, 0.0), Vector2(4.4, 5.0), Vector2(4.4, -5.0), Vector2(0.7, 3.6), Vector2(4.8, 0.0)]
+# The point and the wings stand a step outside the arc (7.24 m), where a
+# catch is a three, not a long two. The high post sits just above the lane so
+# the centre isn't standing in it.
+const SPOTS := [Vector2(8.0, 0.0), Vector2(5.4, 5.4), Vector2(5.4, -5.4), Vector2(0.7, 3.6), Vector2(4.8, 0.0)]
 const BASELINE_RUNNER := 3
 # Defence: a 2-3 zone, the same way round: two guards up at the elbows
 # extended, the forwards on the blocks out toward the short corners, and

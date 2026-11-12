@@ -41,6 +41,7 @@ func _grab(p) -> void:
 	g.ball.vel = Vector3.ZERO
 	g.ball.last_touch_team = p.team
 	g.ball.rim_touched = false
+	p.from_pass = was_pass
 	p.on_catch(g.ball.position)
 	if p.team != g.offense:
 		_change_possession(p.team)
@@ -167,6 +168,7 @@ func inbound(team: int, spot: Vector3, from_oob := false) -> void:
 	g.ball.is_pass = false
 	g.ball.rim_touched = false
 	g.ball.last_touch_team = team
+	best.from_pass = false
 	best.on_catch(best.global_transform * Vector3(0.3, 1.0, 0.3))
 	g.grace = 99.0 if from_oob else 1.5
 	if g.user_player != null:

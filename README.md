@@ -478,6 +478,53 @@ one. To watch them with the CPU playing, run with `-- --autoplay --custom`.
 
 ![Create a move](docs/screenshots/create-a-move.png)
 
+## How the CPU plays
+
+The CPU tries to play the way real teams do, and `tests/match_stats.gd`
+measures it over seeded CPU-vs-CPU games (shots by zone, FG%, contests,
+turnovers by type and where they happened, offensive rebound rate, how much
+players sprint, stamina):
+
+```
+godot --headless --fixed-fps 60 --path . -s tests/match_stats.gd -- --seed=1 --minutes=6
+```
+
+- **Passes in the air.** The man it's thrown to goes to meet it where it was
+  aimed (a lead pass never leads him over a line). His teammates hold their
+  spots and the defence holds the zone; only a defender near the ball's path
+  goes for it, and the zone man whose area the catch is in closes out, chopping
+  his steps at the end so he doesn't fly by or run into the catcher.
+- **Ball security.** A caught ball (or a rebound) stays in the hands until the
+  player starts to dribble, moves or makes a move: no travel, and no dribble
+  in traffic. With a defender on top of him the CPU chins it and looks for the
+  outlet. Dribbling, it goes round a defender's shoulder instead of into his
+  legs, pulls up rather than charging into a man square in its way, switches
+  the ball to the hand away from him when there's room, and backs out with a
+  retreat dribble when he's right on top of it. With a defender close in front,
+  the ball is kept back by the hip, out wide.
+- **Shot selection.** Each look is judged by its expected points (rim, short
+  two, long two and three, how open, how tired, catch-and-shoot or not), against
+  a bar that drops as the shot clock runs down. A teammate with a clearly
+  better shot gets the ball; the CPU won't swing it straight back to the man
+  who just passed it. A hard closeout gets attacked off the dribble when the
+  lane to the rim is open. The 1-3-1's point and wings stand a step outside the
+  arc.
+- **Defence.** The zone picks the ball up around the top of the key, not in the
+  backcourt (TIGHT D presses further up). The man on the ball stays about an
+  arm's length off, plays where the handler is going, and gives ground at once
+  when the handler gets into his body.
+- **Rebounds.** When a shot goes up, defenders box out the nearest man (body
+  between him and the rim); the offence's guards who aren't crashing leak back
+  to half court.
+- **Stamina.** Sprinting drains it (about 20 s flat out empties it), dribble
+  moves and jumps cost a little, jogging, standing and dead balls give it back.
+  Below 55% a player loses up to 12% of his top speed, 25% of his burst, 8% of
+  his jump and 22% of his green window. The bar sits under your player's tag;
+  tired CPU players stop sprinting except over long distances.
+- **Shooting off the move.** A catch-and-shoot jumper (off a pass, no dribble
+  move first) gets a 12% wider green window; a pull-up started at a run loses
+  up to 20% of it.
+
 ## How shooting works
 
 Hold shoot and the player gathers, rises and the meter fills. Release with the
