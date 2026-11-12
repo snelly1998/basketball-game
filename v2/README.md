@@ -15,7 +15,7 @@ Open the `v2` folder in Godot 4.4 or newer (built and tested on 4.5.1) and press
 | Dribble moves (crossover, between the legs, behind the back, hesi, spin, stepback) | Arrow keys | Right stick |
 | Hop step | Sprint + arrow to the side | Sprint + right stick to the side |
 | Shoot (hold, release in the green) | Space | X / Square |
-| Pass / switch player on defense | E | A / Cross |
+| Pass / switch player on defense (MY PLAYER ONLY: call for the ball) | E | A / Cross |
 | Jump, block, rebound | Q | Y / Triangle |
 | Defensive stance / protect the ball | C | Left trigger |
 | Call for a screen | F | B / Circle |
@@ -26,6 +26,19 @@ Open the `v2` folder in Godot 4.4 or newer (built and tested on 4.5.1) and press
 A **green** is a release right in the green part of the meter that goes in: the meter and the label turn green, the shooter lights up and holds the follow-through (and turns away before it lands if you let go of the stick), the ball leaves a green trail, and the net flashes green with a ring off the rim. Once a green is in the air or has dropped, press 1-4 (D-pad up, right, down, left) to celebrate: shimmy, flex, night night or a side-step dance. The inbound waits for the celebration. CPU shooters celebrate most of their greens too.
 
 The shot you get depends on where you are and how you are moving: jumper, fadeaway, floater, layup, dunk, or a hook when you shoot while moving across the lane.
+
+## My Player
+
+You have your own player. He starts at **60 overall** and you take him to **99** by playing.
+
+- **MY PLAYER** in the menu: name, build (T, M or L), position on the home five, and 14 ratings: close shot, mid-range, three point, free throw, dunk, ball handle, passing, speed, vertical, stamina, perimeter D, steal, block, rebound. Overall is their average.
+- Every finished game pays **upgrade points**: 15 for the game and 10 for a win (at 3-minute quarters; shorter games pay less, longer ones more, up to double), plus 1 per point, 1.5 per rebound and 2 per assist, steal and block by your player. ROOKIE pays x0.8, ALL-STAR x1.3. The final screen shows what you earned.
+- Spend them on the MY PLAYER screen: Right / Enter adds one (hold it to keep going), Left undoes what you added this visit. +1 costs 1 point up to 70, 2 up to 80, 3 up to 90 and 4 to 99, so all of it takes 1344 points: about 30 to 40 games of 3-minute quarters.
+- **YOU CONTROL**: WHOLE TEAM switches players like before (your player is marked ME); MY PLAYER ONLY keeps you on your guy all game, the CPU plays the other four, and Pass / A calls for the ball.
+- Every CPU player is 75 in everything, which is exactly how the game played before ratings. So a 60 is a rookie next to them and a 99 is the best player on the floor.
+- Saved in `user://my_player.json` (on Windows `%APPDATA%\Godot\app_userdata\Stick Ball 5v5\`). Your player plays in your offline games and in games you host; joining somebody else's game does not use him yet.
+
+The ratings are in `src/core/ratings.gd` (each turns into a multiplier that is 1.0 at 75), the save and the pay-out in `src/career/career.gd`.
 
 ## Rules
 
@@ -54,11 +67,15 @@ The host runs the match (`Match.tick`) and sends 30 snapshots a second; everyone
 godot --headless -s tests/sim_test.gd -- --seed=1          # full CPU vs CPU game, prints box score
 godot --headless -s tests/sim_test.gd -- --seed=1 --bot    # same, with a bot using the human control path
 godot --headless -s tests/trace.gd -- --seed=1             # play-by-play of the opening minutes
+godot --headless -s tests/career_test.gd                   # My Player: ratings, points, save and load
+godot --headless -s tests/career_test.gd -- --games=4      # plus games with your player at 60 and at 99 (--team: whole five)
 godot res://main.tscn -- --autoplay --seed=3               # watch CPU vs CPU
 godot res://main.tscn -- --autoplay --scenario=one_on_one --camera=close:9 --follow=0
 godot --headless res://main.tscn -- --host --quit-after=14          # online test: a host ...
 godot --headless res://main.tscn -- --join=127.0.0.1 --net-bot --quit-after=8   # ... and a joining bot
 ```
+
+My Player options for `main.tscn`: `--career=path.json` (another save), `--no-career`, `--lock` (MY PLAYER ONLY), `--my-player-screen`.
 
 Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|hook|ft|one_on_one|green1..green4` (a green three and celebration 1-4), `--meter=N` (show player N's meter while watching).
 

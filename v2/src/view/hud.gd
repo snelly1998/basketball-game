@@ -9,6 +9,7 @@ var alpha := 1.0
 var show_help := false
 var paused := false
 var net_text := ""
+var career: Career            # set when a finished game has paid your player
 var names := ["HOME", "AWAY"]
 var cols := [Color(0.25, 0.55, 1.0), Color(0.95, 0.25, 0.2)]
 var _font: Font
@@ -123,6 +124,12 @@ func _draw() -> void:
 				var hs := cam.unproject_position(hp)
 				_txt(hs, "CELEBRATE: 1-4 / D-PAD", int(15 * u), Color(0.35, 1.0, 0.5), HORIZONTAL_ALIGNMENT_CENTER, 360 * u)
 
+	# ---- your own player, when you are playing somebody else ----
+	if m.my_idx >= 0 and m.my_idx != m.ctrl and cam != null and m.phase != Match.Ph.OVER:
+		var mp := rig.joint(m.my_idx, Body.HEAD, alpha) + Vector3.UP * 0.42
+		if not cam.is_position_behind(mp):
+			_txt(cam.unproject_position(mp), "ME", int(15 * u), Color(1.0, 0.88, 0.3), HORIZONTAL_ALIGNMENT_CENTER, 120 * u)
+
 	if net_text != "":
 		_txt(Vector2(16 * u, size.y - 18 * u), net_text, int(16 * u), Color(0.75, 0.82, 0.95, 0.9), HORIZONTAL_ALIGNMENT_LEFT, 900 * u)
 
@@ -143,7 +150,19 @@ func _draw() -> void:
 			win_t = "%s WINS" % names[0 if m.score[0] > m.score[1] else 1]
 		_txt(Vector2(W * 0.5, size.y * 0.45), win_t, int(80 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, W)
 		_txt(Vector2(W * 0.5, size.y * 0.55), "%d - %d" % [m.score[0], m.score[1]], int(48 * u), Color(0.9, 0.9, 0.95), HORIZONTAL_ALIGNMENT_CENTER, W)
-		_txt(Vector2(W * 0.5, size.y * 0.66), "Press Enter / Start for the menu", int(22 * u), Color(0.8, 0.85, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
+		if career != null and not career.last.is_empty():
+			var L: Dictionary = career.last["line"]
+			var cy := size.y * 0.63
+			_txt(Vector2(W * 0.5, cy), "%s:  %d PTS   %d REB   %d AST   %d STL   %d BLK   %d-%d FG" % [career.name, L["pts"], L["reb"], L["ast"], L["stl"], L["blk"], L["fgm"], L["fga"]],
+				int(24 * u), Color(0.92, 0.94, 1.0), HORIZONTAL_ALIGNMENT_CENTER, W)
+			var pay := "+%d GAME" % career.last["game"]
+			if career.last["won"]:
+				pay += "   +%d WIN" % career.last["win"]
+			pay += "   +%d STATS   =   +%d UPGRADE POINTS" % [career.last["perf"], career.last["total"]]
+			_txt(Vector2(W * 0.5, cy + 40 * u), pay, int(28 * u), Color(1.0, 0.88, 0.3), HORIZONTAL_ALIGNMENT_CENTER, W)
+			_txt(Vector2(W * 0.5, cy + 76 * u), "%d OVERALL   %d POINTS TO SPEND IN MY PLAYER" % [career.overall(), career.points],
+				int(20 * u), Color(0.8, 0.85, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
+		_txt(Vector2(W * 0.5, size.y * (0.66 if career == null else 0.80)), "Press Enter / Start for the menu", int(22 * u), Color(0.8, 0.85, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
 	if paused or show_help:
 		draw_rect(Rect2(0, 0, W, size.y), Color(0, 0, 0, 0.6))
 		_txt(Vector2(W * 0.5, 190 * u), "PAUSED" if paused else "CONTROLS", int(54 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, W)

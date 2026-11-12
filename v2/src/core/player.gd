@@ -49,6 +49,8 @@ var spd_k := 1.0
 var jump_k := 1.0
 var shoot_k := 1.0
 var finish_k := 1.0
+var rat := Ratings.make()      # 75 everywhere for the CPU; your own player's come from Career
+var box := {}                  # this game's line: pts reb ast stl blk to fgm fga tpm tpa
 
 var pos := Vector3.ZERO
 var vel := Vector3.ZERO
@@ -144,6 +146,26 @@ func setup(match_: Match, i: int, team_: int, slot_: int, kind_: String) -> void
 	shoot_k = t["shoot"]
 	finish_k = t["finish"]
 	body.setup(size, t["arm"])
+	box = {"pts": 0, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "to": 0, "fgm": 0, "fga": 0, "tpm": 0, "tpa": 0}
+
+
+## Give this player ratings (75 everywhere is how the CPU plays).
+func apply_ratings(rt: Ratings) -> void:
+	rat = rt
+	var t: Dictionary = TYPES[kind]
+	spd_k = t["speed"] * rat.k("speed")
+	jump_k = t["jump"] * rat.k("vert")
+
+
+## Shooting multiplier for the shot being taken: the body type's touch times
+## the rating for that kind of shot.
+func shot_k() -> float:
+	match shot:
+		Shot.FREE:
+			return shoot_k * rat.k("ft")
+		Shot.LAYUP, Shot.FLOATER, Shot.HOOK, Shot.DUNK:
+			return rat.k("close")
+	return shoot_k * rat.k("three" if Court.is_three(sh_origin, m.attack_sx(team)) else "mid")
 
 
 func place(p: Vector3, y: float) -> void:
@@ -232,7 +254,7 @@ func think(dt: float) -> void:
 	_p_jump = inp.jump
 	_p_stick = stick_on
 	if inp.sprint and speed() > RUN:
-		stamina = maxf(stamina - 0.07 * dt, 0.0)
+		stamina = maxf(stamina - 0.07 * dt / rat.k("stamina"), 0.0)
 	else:
 		stamina = minf(stamina + 0.05 * dt, 1.0)
 
@@ -358,7 +380,7 @@ func _free(dt: float, e_steal: bool, e_jump: bool) -> void:
 	var reach := false
 	var bd := b.pos.distance_to(body.j[Body.CHEST])
 	var hands_off := m.shot_protected() and not human
-	if b.state == Ball.St.LOOSE and grab_cd <= 0.0 and bd < 2.0 * size and b.pos.y < 2.9 + pos.y and m.phase == Match.Ph.LIVE and not hands_off:
+	if b.state == Ball.St.LOOSE and grab_cd <= 0.0 and bd < 2.0 * size * rat.k("rebound") and b.pos.y < 2.9 + pos.y and m.phase == Match.Ph.LIVE and not hands_off:
 		reach = true
 	if b.state == Ball.St.PASS and (b.pass_to == idx or team != b.last_team) and bd < 3.2 and b.passer != idx:
 		reach = true
@@ -774,7 +796,7 @@ func _push() -> void:
 		protect_sw = false
 		if burst > 0.0:
 			# the body goes with the ball
-			vel += r * (-sd) * burst * spd_k
+			vel += r * (-sd) * burst * spd_k * rat.k("handle")
 			burst_t = 0.45
 		if next == "spin":
 			spin_dir = -sd      # turn the back toward the old ball side
@@ -782,7 +804,7 @@ func _push() -> void:
 			burst_t = 0.0
 		if next == "stepback":
 			var back := -hoop_dir()
-			vel = back * 5.2 * spd_k
+			vel = back * 5.2 * spd_k * rat.k("handle")
 			vel.y = 1.5
 			hop_t = 0.9
 		if next == "hesi":
@@ -974,7 +996,7 @@ func _begin_shot() -> void:
 	if d < 4.3 and toward > 2.2 and not behind and grounded():
 		if d < 3.6:
 			shot = Shot.LAYUP
-			if (inp.sprint or toward > 4.6) and reach_top > Court.RIM_H + 0.10 and d > 1.0 and d < 3.3 and m.lane_open(self):
+			if (inp.sprint or toward > 4.6) and reach_top > Court.RIM_H + 0.10 - rat.over("dunk") * 0.004 and d > 1.0 and d < 3.3 + rat.over("dunk") * 0.02 and m.lane_open(self):
 				shot = Shot.DUNK
 			sh_gather = clampf((d - (2.7 if shot == Shot.LAYUP else 2.9)) / maxf(toward, 3.0), 0.08, 0.34)
 		else:

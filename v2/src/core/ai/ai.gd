@@ -33,6 +33,8 @@ var m: Match
 var mem: Array[Mem] = []
 var screen_call := [0.0, 0.0]       # time left on a called screen, per team
 var screener := [-1, -1]
+var pass_call := [-1, -1]           # a person calling for the ball, per team
+var pass_call_t := [0.0, 0.0]
 var _hist: Array[Vector3] = []      # ball handler position history (reaction delay)
 var _hist_v: Array[Vector3] = []
 
@@ -90,6 +92,20 @@ func set_spot(team: int, slot: int) -> Vector3:
 	return Vector3(l.x * sx, 0, l.z * sx)
 
 
+## Once a tick, before anyone thinks (also when people control some players).
+func begin_tick(dt: float) -> void:
+	_record()
+	for t in 2:
+		screen_call[t] = maxf(screen_call[t] - dt, 0.0)
+		pass_call_t[t] = maxf(pass_call_t[t] - dt, 0.0)
+
+
+## A person locked to one player asks the teammate with the ball for it.
+func call_pass(team: int, idx: int) -> void:
+	pass_call[team] = idx
+	pass_call_t[team] = 1.2
+
+
 func think(p: Player, dt: float) -> void:
 	var me := mem[p.idx]
 	me.move_cd = maxf(me.move_cd - dt, 0.0)
@@ -101,10 +117,6 @@ func think(p: Player, dt: float) -> void:
 	me.freeze_t = maxf(me.freeze_t - dt, 0.0)
 	me.steal_cd = maxf(me.steal_cd - dt, 0.0)
 	me.pass_cd = maxf(me.pass_cd - dt, 0.0)
-	if p.idx == 0:
-		_record()
-		for t in 2:
-			screen_call[t] = maxf(screen_call[t] - dt, 0.0)
 	p.screening = false
 	if m.scenario != "" and Scenarios.drive(m, p):
 		return
@@ -201,11 +213,11 @@ func _shot_value(p: Player, pt: Vector3, open_d: float) -> float:
 	elif not three:
 		base = 0.39
 	elif d < 8.3:
-		base = 0.385 * p.shoot_k
+		base = 0.385 * p.shoot_k * p.rat.k("three")
 	else:
-		base = lerpf(0.33, 0.02, MathX.remap01(d, 8.3, 12.0))
+		base = lerpf(0.33, 0.02, MathX.remap01(d, 8.3, 12.0)) * p.rat.k("three")
 	if not three:
-		base *= lerpf(1.0, p.shoot_k, MathX.remap01(d, 2.0, 5.0))
+		base *= lerpf(p.rat.k("close"), p.shoot_k * p.rat.k("mid"), MathX.remap01(d, 2.0, 5.0))
 	var open := MathX.remap01(open_d, 0.9, 2.5)
 	return base * lerpf(0.42, 1.0, open) * (3.0 if three else 2.0)
 
@@ -274,6 +286,14 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 		me.drive_t = 0.0
 		me.move_cd = m.rng.randf_range(0.5, 1.4)
 	var since := (m.tick_n - me.caught_tick) * Match.DT
+
+	# ---- a teammate is calling for it ----
+	var caller: int = pass_call[p.team]
+	if pass_call_t[p.team] > 0.0 and caller >= 0 and caller != p.idx and b.state == Ball.St.HELD and m.phase == Match.Ph.LIVE:
+		pass_call_t[p.team] = 0.0
+		p.inp.pass_to = caller
+		me.pass_cd = 0.6
+		return
 
 	var in_front := p.pos.x * sx > 0.4
 	var sc := m.shot_clock

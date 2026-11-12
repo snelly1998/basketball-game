@@ -18,6 +18,8 @@ class Seat:
 	var inp := InputFrame.new()
 	var p_switch := false
 	var live := true          # false: the seat exists but the CPU plays for it this tick
+	var lock := -1            # >= 0: always plays this player (your own player), no switching
+	var p_pass := false
 
 const DT := 1.0 / 60.0
 
@@ -76,6 +78,18 @@ var net_green := -1.0       # set on a machine that only displays a remote match
 var _next_sc := 24.0
 var _last_foul_tick := -1000
 var scenario := ""
+var ast_by := -1             # the last completed pass: who threw it, who caught it, when
+var ast_to := -1
+var ast_tick := -1000
+var my_idx := -1             # your own player (Career), -1: none in this match
+var lock_my := false         # the person at this machine only ever plays my_idx
+
+
+## Put your own player in this match: his ratings, and (optionally) you play only him.
+func set_my_player(idx: int, rt: Ratings, lock := false) -> void:
+	my_idx = idx
+	lock_my = lock
+	players[idx].apply_ratings(rt)
 var scen_t := 0.0
 var freeze_clock := false
 
@@ -129,6 +143,7 @@ func tick(human_in: InputFrame) -> void:
 	banner_t = maxf(banner_t - dt, 0.0)
 	_local_seat(human_in)
 	_update_control()
+	ai.begin_tick(dt)
 	for p in players:
 		var st := seat_of(p.idx)
 		p.human = st != null
@@ -140,6 +155,10 @@ func tick(human_in: InputFrame) -> void:
 	for st in seats:
 		if st.live and st.inp.screen and off_team == st.team and phase == Ph.LIVE:
 			ai.call_screen(st.team)
+		var e_pass := st.inp.pass_btn and not st.p_pass
+		st.p_pass = st.inp.pass_btn
+		if st.live and st.lock >= 0 and e_pass and off_team == st.team and phase == Ph.LIVE and ball.holder != st.lock:
+			ai.call_pass(st.team, st.lock)
 	if phase == Ph.FT:
 		# nobody moves on a free throw; a slow shooter is made to shoot
 		for p in players:
@@ -226,6 +245,7 @@ func _local_seat(human_in: InputFrame) -> void:
 		return
 	if ls == null or ls.team != human_team:
 		ls = add_seat(0, human_team)
+	ls.lock = my_idx if (lock_my and my_idx >= 0 and players[my_idx].team == human_team) else -1
 	ls.live = human_in != null
 	if human_in != null:
 		ls.inp.copy_from(human_in)
@@ -235,6 +255,10 @@ func _local_seat(human_in: InputFrame) -> void:
 
 func _update_control() -> void:
 	for st in seats:
+		if st.lock >= 0:
+			# your own player: you play him and nobody else (the CPU inbounds for you)
+			st.ctrl = -1 if (phase == Ph.INBOUND and inbounder == st.lock) else st.lock
+			continue
 		var want := st.ctrl
 		if want >= 0 and (players[want].team != st.team or _other_has(st, want)):
 			want = -1
@@ -313,6 +337,8 @@ func on_possession_change() -> void:
 	if ball.holder < 0:
 		return
 	for st in seats:
+		if st.lock >= 0:
+			continue
 		if st.team != off_team:
 			var want := st.team * 5 + ai.matchup_of(ball.holder) % 5
 			if not _other_has(st, want):
@@ -417,9 +443,9 @@ func on_shot_start(p: Player) -> void:
 func green_window(p: Player) -> float:
 	if net_green >= 0.0:
 		return net_green
-	var w := 0.036 * p.shoot_k
+	var w := 0.036 * p.shot_k()
 	if p.shot == Player.Shot.FREE:
-		return 0.032 * p.shoot_k
+		return 0.032 * p.shot_k()
 	if p.shot == Player.Shot.HOOK:
 		w *= 0.9
 	if p.shot == Player.Shot.FADE:
@@ -460,6 +486,13 @@ func give_ball(p: Player) -> void:
 	if ball.state == Ball.St.PASS and ball.passer >= 0 and players[ball.passer].team == p.team and ball.passer != p.idx:
 		stats[p.team]["pass"] += 1
 		passes_this_poss += 1
+		ast_by = ball.passer
+		ast_to = p.idx
+		ast_tick = tick_n
+	elif ast_to != p.idx:
+		ast_by = -1
+	if reb_pending:
+		_box(p.idx, "reb")
 	gain_n += 1
 	ball.state = Ball.St.HELD
 	ball.holder = p.idx
@@ -500,7 +533,7 @@ func throw_pass(p: Player, t: int) -> void:
 	var r := players[t]
 	var from := ball.pos
 	var d := MathX.flat_dist(from, r.pos)
-	var spd := 12.5 + minf(d, 12.0) * 0.35
+	var spd := (12.5 + minf(d, 12.0) * 0.35) * p.rat.k("pass")
 	var T := maxf(d / spd, 0.12)
 	var aim := r.pos + MathX.flat(r.vel) * T * 0.85
 	aim = Court.clamp_in(aim, 0.5)
@@ -535,6 +568,7 @@ func _contest(p: Player, from: Vector3) -> float:
 			k = maxf(k, 1.0 - MathX.remap01(h.distance_to(from), 0.22, 1.25))
 		if front > 0.0:
 			k = maxf(k, 0.30 * (1.0 - MathX.remap01(fd, 0.7, 1.9)))
+		k = minf(k * o.rat.k("defense"), 1.0)
 		c = maxf(c, k)
 		o.contest_k = k
 	return c
@@ -546,13 +580,13 @@ func shot_prob(p: Player, contest: float) -> float:
 	var base := 0.0
 	match p.shot:
 		Player.Shot.LAYUP:
-			base = 0.80 * p.finish_k
+			base = 0.80 * p.finish_k * p.shot_k()
 		Player.Shot.FLOATER:
-			base = 0.50
+			base = 0.50 * p.shot_k()
 		Player.Shot.HOOK:
-			base = lerpf(0.58, 0.44, MathX.remap01(d, 1.5, 4.5)) * p.finish_k
+			base = lerpf(0.58, 0.44, MathX.remap01(d, 1.5, 4.5)) * p.finish_k * p.shot_k()
 		Player.Shot.FREE:
-			base = minf(0.74 * p.shoot_k, 0.9)
+			base = minf(0.74 * p.shot_k(), 0.93)
 		_:
 			if d < 5.5:
 				base = lerpf(0.60, 0.46, MathX.remap01(d, 1.5, 5.5))
@@ -560,7 +594,7 @@ func shot_prob(p: Player, contest: float) -> float:
 				base = lerpf(0.46, 0.39, MathX.remap01(d, 5.5, 7.6))
 			else:
 				base = lerpf(0.39, 0.03, MathX.remap01(d, 7.6, 13.0))
-			base *= p.shoot_k
+			base *= p.shot_k()
 			if p.shot == Player.Shot.FADE:
 				base *= 0.85
 	var w := green_window(p)
@@ -643,8 +677,10 @@ func launch_shot(p: Player) -> void:
 			ft_shooter = -1
 	else:
 		stats[p.team]["fga"] += 1
+		_box(p.idx, "fga")
 	if pts == 3:
 		stats[p.team]["tpa"] += 1
+		_box(p.idx, "tpa")
 	if p.shot == Player.Shot.LAYUP:
 		stats[p.team]["layup"] += 1
 	if p.shot == Player.Shot.HOOK:
@@ -665,6 +701,7 @@ func dunk(p: Player) -> void:
 	ball.last_touch = p.idx
 	ball.last_team = p.team
 	stats[p.team]["fga"] += 1
+	_box(p.idx, "fga")
 	stats[p.team]["dunk"] += 1
 	ev("shot", {"by": p.idx, "pts": 2, "contest": 0.0, "prob": 1.0, "make": true, "kind": Player.Shot.DUNK})
 	sfx("dunk", 1.0)
@@ -781,7 +818,12 @@ func _touch(p: Player) -> bool:
 	for i in 2:
 		var hp := p.body.hand(i)
 		var d := hp.distance_to(b.pos)
-		if d > Ball.R + 0.10:
+		var reach := 0.10
+		if b.state == Ball.St.SHOT:
+			reach += p.rat.over("block") * 0.002
+		elif b.state == Ball.St.LOOSE:
+			reach += p.rat.over("rebound") * 0.002
+		if d > Ball.R + reach:
 			continue
 		if protected:
 			_goaltend(p)
@@ -799,9 +841,11 @@ func _touch(p: Player) -> bool:
 						give_ball(p)
 						return true
 				elif p.state == Player.St.FREE or p.state == Player.St.LEAP:
-					if (b.vel - p.vel).length() < 9.0 or rng.randf() < 0.35 * difficulty_of(p):
+					if (b.vel - p.vel).length() < 9.0 or rng.randf() < 0.35 * difficulty_of(p) * p.rat.k("steal") / players[b.passer].rat.k("pass"):
 						stats[p.team]["stl"] += 1
 						stats[1 - p.team]["to"] += 1
+						_box(p.idx, "stl")
+						_box(b.passer, "to")
 						ev("steal", {"by": p.idx})
 						give_ball(p)
 					else:
@@ -809,6 +853,7 @@ func _touch(p: Player) -> bool:
 					return true
 			Ball.St.SHOT:
 				stats[p.team]["blk"] += 1
+				_box(p.idx, "blk")
 				ev("block", {"by": p.idx})
 				sfx("block", 0.9)
 				_deflect(p, hp, 0.5)
@@ -817,7 +862,7 @@ func _touch(p: Player) -> bool:
 				# a hand got to the dribble
 				if p.steal_t <= 0.0:
 					continue
-				var chance := 0.6
+				var chance := 0.6 * p.rat.k("steal") / _handle_k(players[b.holder])
 				if p.steal_t > 0.0 and p.steal_hit:
 					continue
 				p.steal_hit = true
@@ -825,6 +870,8 @@ func _touch(p: Player) -> bool:
 					var dr := players[b.holder]
 					stats[p.team]["stl"] += 1
 					stats[dr.team]["to"] += 1
+					_box(p.idx, "stl")
+					_box(dr.idx, "to")
 					ev("steal", {"by": p.idx})
 					dr.lose_ball("poked")
 					_deflect(p, hp, 0.45)
@@ -873,6 +920,7 @@ func _touch(p: Player) -> bool:
 		if b.state == Ball.St.DRIBBLE:
 			var dr2 := players[b.holder]
 			stats[dr2.team]["to"] += 1
+			_box(dr2.idx, "to")
 			dr2.lose_ball("body")
 		elif b.state == Ball.St.PASS:
 			b.state = Ball.St.LOOSE
@@ -881,6 +929,17 @@ func _touch(p: Player) -> bool:
 		sfx("poke", 0.4)
 		return b.state == Ball.St.LOOSE
 	return false
+
+
+## How hard a ball handler is to strip: 1.0 at a 75 handle, more above it.
+func _handle_k(h: Player) -> float:
+	return maxf(1.0 + h.rat.over("handle") * 0.012, 0.3)
+
+
+## Add to one player's line for this game.
+func _box(idx: int, key: String, n := 1) -> void:
+	if idx >= 0 and idx < players.size():
+		players[idx].box[key] = int(players[idx].box.get(key, 0)) + n
 
 
 func difficulty_of(p: Player) -> float:
@@ -924,6 +983,7 @@ func _strips(h: Player) -> void:
 			chance = 0.30
 		elif h.state == Player.St.SHOT:
 			chance = 0.22 if not h.jumped else 0.0
+		chance *= p.rat.k("steal") / _handle_k(h)
 		var roll := rng.randf()
 		if roll > 1.0 - REACH_FOUL and not foul_pend and h.shot != Player.Shot.FREE:
 			# got arm instead of ball
@@ -932,6 +992,8 @@ func _strips(h: Player) -> void:
 		if roll < chance:
 			stats[p.team]["stl"] += 1
 			stats[h.team]["to"] += 1
+			_box(p.idx, "stl")
+			_box(h.idx, "to")
 			ev("steal", {"by": p.idx})
 			h.lose_ball("strip")
 			_deflect(p, hp, 0.3)
@@ -1048,6 +1110,7 @@ func _rules(dt: float) -> void:
 					var t := players[ft_shooter].team
 					score[t] += 1
 					stats[t]["ftm"] += 1
+					_box(ft_shooter, "pts")
 					ev("score", {"team": t, "pts": 1, "sx": b.ev_score, "clean": not b.touched_rim, "by": ft_shooter, "green": b.green})
 					sfx("swish" if not b.touched_rim else "net", 0.8)
 					ft_gap = 1.0
@@ -1082,8 +1145,14 @@ func _award(team: int, pts: int, sx: float, clean: bool) -> void:
 			stats[team]["ftm"] += 1
 		else:
 			stats[team]["fgm"] += 1
+			_box(ball.shooter, "fgm")
+			if ast_by >= 0 and ast_to == ball.shooter and players[ast_by].team == team and tick_n - ast_tick < 60 * 6:
+				_box(ast_by, "ast")
 		if pts == 3:
 			stats[team]["tpm"] += 1
+			_box(ball.shooter, "tpm")
+		_box(ball.shooter, "pts", pts)
+	ast_by = -1
 	score[team] += pts
 	ev("score", {"team": team, "pts": pts, "sx": sx, "clean": clean, "by": ball.shooter, "green": ball.green})
 	sfx("swish" if clean else "net", 1.0)
@@ -1435,6 +1504,7 @@ func _goaltend(p: Player) -> void:
 		if ftp:
 			score[sh_team] += 1
 			stats[sh_team]["ftm"] += 1
+			_box(b.shooter, "pts")
 			ev("score", {"team": sh_team, "pts": 1, "sx": sx, "clean": false, "by": b.shooter})
 			ft_gap = 1.0
 			return
