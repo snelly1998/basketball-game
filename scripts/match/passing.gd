@@ -126,7 +126,13 @@ func _alley_pass(p) -> bool:
 	var from := Vector3(r.pos.x - hoop.x, 0.0, r.pos.z - hoop.z)
 	if from.length() < 0.1:
 		from = Vector3(-g.attack_side(p.team), 0.0, 0.0)
-	var spot := Vector3(hoop.x, 0.0, hoop.z) + from.normalized() * 1.1
+	# the lob comes down in front of the rim, never behind the glass
+	var out := Vector3(-g.attack_side(p.team), 0.0, 0.0)
+	var dir := from.normalized()
+	if dir.dot(out) < 0.45:
+		var zs := signf(dir.z) if absf(dir.z) > 0.01 else 1.0
+		dir = out * 0.45 + Vector3(0.0, 0.0, zs * sqrt(1.0 - 0.45 * 0.45))
+	var spot := Vector3(hoop.x, 0.0, hoop.z) + dir * 1.1
 	var start: Vector3 = p.held_ball_world()
 	var target := spot + Vector3(0.0, 3.1, 0.0)
 	# float it long enough for the receiver to get there and go up

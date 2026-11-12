@@ -19,9 +19,12 @@ func _best_pass(p, g) -> Array:
 	var best_s := -999.0
 	var best_open := 0.0
 	var hoop: Vector3 = g.hoop_of(p.team)
+	var side: float = g.attack_side(p.team)
 	for t in g.teams[p.team]:
 		if t == p:
 			continue
+		if g.frontcourt and t.pos.x * side < 0.6:
+			continue    # back over half court would be a backcourt violation
 		var open := brain.nearest_opp_dist(t, g)
 		var lane := 0.0
 		for o in g.teams[1 - p.team]:
@@ -66,6 +69,8 @@ func handler(p, g, inp, m: Dictionary, dt: float) -> void:
 			inp.shoot = not p.shot_released and p.shot_fill < p.ai_release_at
 		return
 	m["rel_set"] = false
+	if p.lane_t > 1.9:
+		m["post"] = minf(m["post"], 0.01)     # three seconds: make the post move now
 	if m["post"] > 0.0 and p.state == AIBrain.S_NORMAL:
 		_post_up(p, g, inp, m, dt, hoop)
 		return
@@ -77,6 +82,13 @@ func handler(p, g, inp, m: Dictionary, dt: float) -> void:
 	if m["decide"] <= 0.0:
 		m["decide"] = randf_range(0.3, 0.7)
 		_handler_decide(p, g, m, d_hoop, near_def, hoop, s)
+	if p.lane_t > 2.0 and p.state == AIBrain.S_NORMAL and not m["wants_shot"] and m["wants_pass"] < 0:
+		# nearly three seconds in the lane: put it up or move it
+		var out := _best_pass(p, g)
+		if Formations.no_shot_spot(p.pos, s) and out[0] >= 0:
+			m["wants_pass"] = out[0]
+		else:
+			m["wants_shot"] = true
 	if m["drive"] and d_hoop < 2.3:
 		m["drive"] = false
 		if near_def > 0.9 or randf() < 0.3:
@@ -104,10 +116,19 @@ func handler(p, g, inp, m: Dictionary, dt: float) -> void:
 		m["target"] = past
 		m["drive"] = true
 
-	if m["wants_shot"] and p.state == AIBrain.S_NORMAL and Formations.behind_board(p.pos, s):
-		# no shot from under the glass: step back out in front of the rim first
-		brain.seek(p, Vector3(hoop.x - s * 1.3, 0.0, clampf(p.pos.z, -1.0, 1.0)), inp, 0.3, 3.0)
-		return
+	if m["wants_shot"] and p.state == AIBrain.S_NORMAL and Formations.no_shot_spot(p.pos + p.vel * 0.2, s):
+		# no shot from behind the glass or round the baseline: kick it out, or
+		# step back out in front of the rim first
+		m["bad_spot_t"] += dt
+		var kick_out := _best_pass(p, g)
+		if kick_out[0] >= 0 and (kick_out[1] > 1.2 or m["bad_spot_t"] > 0.8 or g.shot_clock < 2.0 or p.lane_t > 2.2):
+			m["wants_shot"] = false
+			m["wants_pass"] = kick_out[0]
+		else:
+			brain.seek(p, Formations.shot_spot(p.pos, s), inp, 0.3, 3.0)
+			return
+	else:
+		m["bad_spot_t"] = 0.0
 	if m["wants_shot"] and p.state == AIBrain.S_NORMAL:
 		m["wants_shot"] = false
 		m["drive"] = false
@@ -147,6 +168,15 @@ func _handler_decide(p, g, m: Dictionary, d_hoop: float, near_def: float, hoop: 
 			var bp := _best_pass(p, g)
 			if bp[0] >= 0 and bp[1] > 2.0:
 				m["wants_pass"] = bp[0]
+		return
+	if Formations.no_shot_spot(p.pos, s):
+		# round the back of the rim: get back out in front, or swing it
+		var bp0 := _best_pass(p, g)
+		if bp0[0] >= 0 and bp0[1] > 1.6 and randf() < 0.5:
+			m["wants_pass"] = bp0[0]
+		else:
+			m["target"] = Formations.shot_spot(p.pos, s)
+			m["drive"] = true
 		return
 	var focus: int = g.coaching[p.team]["focus"]
 	var range_ok := d_hoop < (7.9 if p.is_shooter else 5.2)
@@ -203,7 +233,7 @@ func _handler_decide(p, g, m: Dictionary, d_hoop: float, near_def: float, hoop: 
 	var t: Vector3 = Geom.flat(p.pos).lerp(base, 0.3) + Vector3(randf_range(-1.8, 1.8), 0.0, randf_range(-1.8, 1.8))
 	t.x = clampf(t.x, -Court.HALF_L + 1.0, Court.HALF_L - 1.0)
 	t.z = clampf(t.z, -Court.HALF_W + 0.6, Court.HALF_W - 0.6)
-	m["target"] = t
+	m["target"] = Formations.in_front(t, s)
 
 
 ## Lob or bounce it when a defender sits in the passing lane.
@@ -231,7 +261,8 @@ func _post_up(p, g, inp, m: Dictionary, dt: float, hoop: Vector3) -> void:
 		return
 	m["post"] = 0.0
 	m["decide"] = randf_range(0.3, 0.6)
-	if Formations.behind_board(p.pos, signf(hoop.x)) and m["post_move"] in ["shoot", "drop"]:
+	var bad_spot := Formations.no_shot_spot(p.pos, signf(hoop.x))
+	if bad_spot and m["post_move"] in ["shoot", "drop"]:
 		m["post_move"] = "spin"
 	match m["post_move"]:
 		"shoot":
@@ -252,7 +283,7 @@ func _post_up(p, g, inp, m: Dictionary, dt: float, hoop: Vector3) -> void:
 			var bp := _best_pass(p, g)
 			if bp[0] >= 0:
 				m["wants_pass"] = bp[0]
-			else:
+			elif not bad_spot:
 				inp.shoot = true
 
 
@@ -269,6 +300,8 @@ func off_ball(p, g, inp, m: Dictionary, dt: float) -> void:
 	var s: float = g.attack_side(p.team)
 	var handler = g.ball.holder
 	var spot := Formations.spot_for(p.team, p.idx, g)
+	if m["cutting"] > 0.0 and p.lane_t > 1.8:
+		m["cutting"] = 0.0      # three seconds: clear out
 	if m["cutting"] > 0.0:
 		m["cutting"] -= dt
 		brain.seek(p, m["cut_target"], inp, 0.3, 2.0)
@@ -289,7 +322,10 @@ func off_ball(p, g, inp, m: Dictionary, dt: float) -> void:
 	# spacing: don't crowd the ball
 	if Geom.flat_dist(spot, handler.pos) < 2.6:
 		spot += Geom.flat(spot - handler.pos).normalized() * 2.2
-	brain.seek(p, spot + m["drift"], inp, 0.4, 4.0)
+	spot = Formations.in_front(spot + m["drift"], s)
+	if Formations.in_lane(spot, s) and p.lane_t > 1.2:
+		spot = Formations.lane_exit(p.pos, s)
+	brain.seek(p, spot, inp, 0.4, 4.0)
 
 
 func screener(p, g, inp, holder) -> void:

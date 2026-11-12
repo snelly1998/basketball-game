@@ -40,7 +40,7 @@ func memory(p) -> Dictionary:
 			"contest_delay": -1.0, "steal_cd": randf_range(1.0, 3.0), "drift": Vector3.ZERO,
 			"guard": p.pos, "cross": false, "flick": Vector3.ZERO, "call_screen": 0.0,
 			"spread": 1.0, "rel_set": false, "fake": false, "post": 0.0, "post_move": "",
-			"alley": false, "intense": false,
+			"alley": false, "intense": false, "bad_spot_t": 0.0,
 		}
 	return _mem[p]
 
@@ -75,7 +75,12 @@ func think(p, g, dt: float):
 	elif holder == null:
 		rebounding.loose_ball(p, g, inp, m)
 	elif holder.team == p.team:
-		if holder != p and (p.screen_t > 0.0 or p.roll_t > 0.0):
+		if holder != p and p.lane_t > 2.0 and p.alley_t <= 0.0:
+			# three seconds in the lane: whatever he was doing, get out
+			p.clear_screen()
+			seek(p, Formations.lane_exit(p.pos, g.attack_side(p.team)), inp, 0.1, 0.5)
+			inp.sprint = true
+		elif holder != p and (p.screen_t > 0.0 or p.roll_t > 0.0):
 			offense.screener(p, g, inp, holder)
 		elif holder == p:
 			offense.handler(p, g, inp, m, dt)

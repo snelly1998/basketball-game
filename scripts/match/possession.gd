@@ -23,6 +23,7 @@ func _change_possession(team: int) -> void:
 	g.count_8 = 0.0
 	for p in g.players:
 		p.clear_screen()
+		p.lane_t = 0.0
 	if g.user_player != null and team != g.human_team:
 		g.user_player = g.closest_to_ball(g.human_team)
 
@@ -130,6 +131,7 @@ func inbound(team: int, spot: Vector3, from_oob := false) -> void:
 	g.offense = team
 	for p in g.players:
 		p.clear_screen()
+		p.lane_t = 0.0
 	g.shot_clock = Game.SHOT_CLOCK
 	g.frontcourt = false
 	g.count_8 = 0.0
