@@ -26,6 +26,7 @@ func classify_flick(flick: Vector3) -> String:
 
 func _begin_move(kind: String) -> void:
 	p.move_cd = 0.3
+	p.stamina.spend(p.stamina.MOVE_COST)
 	p.last_move = kind
 	p.last_move_t = 0.0
 	match kind:
@@ -110,7 +111,7 @@ func read_post_moves(inp, move3: Vector3) -> void:
 func update_move_timer(dt: float) -> void:
 	if p.move_kind == "":
 		return
-	var dur: float = Player.MOVES[p.move_kind]["t"]
+	var dur: float = p.move_duration(p.move_kind)
 	if p.move_kind == "SPIN" or p.move_kind == "POST SPIN":
 		if p._spin_wait >= 0.0:
 			p._spin_wait += dt

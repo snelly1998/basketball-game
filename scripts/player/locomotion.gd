@@ -61,7 +61,7 @@ func locomote(target: Vector3, dt: float, defending: bool) -> void:
 	var want_spd := want * lerpf(1.0, 0.6, clampf(absf(ang) / (PI * 0.6), 0.0, 1.0))
 	var a := brake
 	if want_spd > spd:
-		a = (ACCEL_JOG if spd < Player.RUN_SPEED * p.speed_k * 0.9 else ACCEL_SPRINT) * p.burst_k
+		a = (ACCEL_JOG if spd < Player.RUN_SPEED * p.speed_k * 0.9 else ACCEL_SPRINT) * p.burst_k * p.stamina.burst_mult()
 		if defending:
 			a *= 1.2
 	spd = move_toward(spd, want_spd, a * dt)
@@ -92,8 +92,10 @@ func update_facing(dt: float) -> void:
 	elif p.has_ball():
 		face = to_hoop
 	face.y = 0.0
+	p.face_want = p.facing
 	if face.length() > 0.01:
 		var want := atan2(face.x, face.z)
+		p.face_want = want
 		var rate := 5.5 if p.has_ball() else 7.5
 		if p.state == Player.State.SHOOTING or p.move_kind == "FACE UP":
 			rate = 10.0

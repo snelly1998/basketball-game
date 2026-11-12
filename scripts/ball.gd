@@ -30,6 +30,7 @@ var rim_touched := false       # rim or board touched since the last shot
 var is_pass := false
 var pass_team := -1
 var pass_to = null               # who a pass is thrown to
+var pass_aim := Vector3.INF      # where on the floor the passer aimed it (the receiver goes there)
 var prev_pos := Vector3.ZERO     # last tick's position, for swept catches
 var interception_rolls := {}   # player -> true once that defender has had a go
 var intercept_p := 0.35        # chance a defender in reach picks off this pass
@@ -41,6 +42,7 @@ var spin := Vector3.ZERO       # angular velocity to give the body on the next p
 var _pulled_pos := Vector3.INF
 var _pulled_vel := Vector3.ZERO
 var _frozen := true
+var _was_in_hand := false
 var _guard := SnapGuard.new()     # eases the drawn ball over a jump of the holder's hands
 
 
@@ -108,6 +110,8 @@ func pull(dt: float) -> void:
 			"floor":
 				if vn > 1.0:
 					hit_floor.emit()
+			"player":
+				last_touch_team = tag["team"]     # off somebody's leg or body
 	body.contacts.clear()
 	if rolling:
 		# rolling on the boards: the floor's grip slows it, as before
@@ -126,8 +130,15 @@ func pull(dt: float) -> void:
 func push(dt: float) -> void:
 	if holder == null:
 		dribble_free = false
-	# the drawn ball: in the hand it eases over a jump, in flight the engine owns it
-	_mesh.global_position = _guard.filter(0, position, dt, holder != null and not dribble_free)
+	# the drawn ball: in the hand the holder's rig places it on his hands
+	# (draw_held, after his arms are solved); in flight the engine owns it,
+	# and it eases off whatever offset the hands left it with
+	var in_hand: bool = holder != null and not dribble_free
+	if not in_hand:
+		var at := _guard.carry(0, position, vel, dt) if _was_in_hand else _guard.filter(0, position, dt, false)
+		at.y = maxf(at.y, R)
+		_mesh.global_position = at
+	_was_in_hand = in_hand
 	if holder != null and not dribble_free:
 		if not _frozen:
 			body.freeze = true
@@ -135,6 +146,11 @@ func push(dt: float) -> void:
 		body.global_position = position
 		_pulled_pos = Vector3.INF
 		return
+	# nobody's ball (not a pass or a shot on its way): bodies are solid to it
+	var loose: bool = holder == null and not is_pass and (not in_shot or rim_touched)
+	var mask: int = PhysWorld.L_WORLD | PhysWorld.L_RAGDOLL | (PhysWorld.L_PLAYER if loose else 0)
+	if body.collision_mask != mask:
+		body.collision_mask = mask
 	var changed: bool = _frozen or position != _pulled_pos or vel != _pulled_vel
 	if _frozen:
 		body.freeze = false
@@ -154,6 +170,27 @@ func push(dt: float) -> void:
 			body.angular_velocity *= 0.5
 		_pulled_pos = position
 		_pulled_vel = vel
+
+## The held ball as drawn: where the holder's hands have it this frame. A
+## jump (a catch, a hand taking over) is eased, and it never dips into the floor.
+func draw_held(at: Vector3, dt: float) -> Vector3:
+	var out := _guard.filter(0, at, dt, true)
+	out.y = maxf(out.y, R)
+	return out
+
+
+func place_drawn(at: Vector3) -> void:
+	_mesh.global_position = at
+
+
+func drawn_position() -> Vector3:
+	return _mesh.global_position
+
+
+## Where the ball is drawn on this frame, between two steps of the match.
+func drawn_now() -> Vector3:
+	return _mesh.get_global_transform_interpolated().origin
+
 
 func spin_visual(axis: Vector3, rate: float, dt: float) -> void:
 	if axis.length() > 0.001:

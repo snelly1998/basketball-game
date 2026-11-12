@@ -6,6 +6,9 @@ const Game = preload("res://scripts/game.gd")
 const Court = preload("res://scripts/court.gd")
 const Geom = preload("res://scripts/util/geom.gd")
 
+## Jump shots that the feet under you matter for (not finishes or hooks).
+const PULL_UPS := ["JUMPER", "RHYTHM SHOT", "FADEAWAY", "SPIN JUMPER"]
+
 var g: Game
 
 
@@ -63,8 +66,19 @@ func green_half_width(p, contest: float) -> float:
 	var hw: float = sp["hw"]
 	hw *= 1.0 - 0.5 * contest * sp["contest"]
 	hw *= 1.0 - 0.3 * p.shot_contact
+	var cj: Dictionary = p.custom_jumper()
+	if not cj.is_empty():
+		hw *= cj["hw_k"]          # a created jumper: quicker shots, smaller window
 	if dist > 7.6:
 		hw *= clampf(1.0 - (dist - 7.6) * 0.2, 0.3, 1.0)
+	# tired legs: a shorter, shakier shot
+	hw *= p.stamina.release_mult()
+	if p.shot_type in PULL_UPS:
+		# set feet off a pass is the easiest jumper there is; pulling up off a
+		# hard run with the body still going is the hardest
+		if p.shot_cas:
+			hw *= 1.12
+		hw *= 1.0 - 0.2 * clampf((p.shot_speed - 3.0) / 3.0, 0.0, 1.0)
 	return hw
 
 
@@ -91,7 +105,9 @@ func release_shot(p, fill: float) -> void:
 	# how much the contest bites depends on the shot: fades, hooks, floaters
 	# and dunks are harder to bother than a set jumper
 	var contact: float = p.shot_contact
-	var eff: float = clampf(contest * sp["contest"] + contact * 0.45, 0.0, 1.0)
+	var cj: Dictionary = p.custom_jumper()
+	var ck: float = cj["contest_k"] if not cj.is_empty() else 1.0     # a higher release is harder to bother
+	var eff: float = clampf(contest * sp["contest"] * ck + contact * 0.45, 0.0, 1.0)
 	var hw := green_half_width(p, contest)
 	var diff := fill - Game.GREEN_CENTER
 	var ad := absf(diff)
@@ -149,7 +165,7 @@ func release_shot(p, fill: float) -> void:
 		"team": p.team, "grade": grade, "contest": contest, "label": contest_label(contest),
 		"chance": make_p, "fill": fill, "hw": hw, "t": 0.0, "shooter": p,
 		"user": p == g.user_player, "points": 1 if free_throw else (3 if three else 2), "type": kind,
-		"bumped": contact > 0.15,
+		"bumped": contact > 0.15, "cas": p.shot_cas, "energy": p.energy,
 	}
 
 	if g.autoplay:

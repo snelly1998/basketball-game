@@ -5,6 +5,7 @@ extends RefCounted
 const Game = preload("res://scripts/game.gd")
 const Ball = preload("res://scripts/ball.gd")
 const Geom = preload("res://scripts/util/geom.gd")
+const Court = preload("res://scripts/court.gd")
 
 var g: Game
 
@@ -17,6 +18,10 @@ func _init(owner_node: Game) -> void:
 ## (RB + right stick). target_idx picks a teammate (icon pass); -1 picks the
 ## one most in line with dir.
 func do_pass(p, target_idx: int, dir: Vector3, kind := "chest") -> bool:
+	if p.dribble_free:
+		# the ball is on its bounce: it can only be thrown once it's in his hand
+		p.ball_act = {"kind": "pass", "target": target_idx, "dir": dir, "pass": kind, "at": g.sim_time}
+		return false
 	var mates: Array = g.teams[p.team]
 	if kind == "alley":
 		return _alley_pass(p)
@@ -48,20 +53,24 @@ func do_pass(p, target_idx: int, dir: Vector3, kind := "chest") -> bool:
 		"bounce":
 			# off the floor a little past halfway, up into the receiver's hands
 			var t := clampf(dist / 10.0, 0.25, 1.2)
-			var to: Vector3 = best.pos + best.vel * t - start
+			var aim_b := _in_court(best.pos + best.vel * t)
+			g.ball.pass_aim = aim_b
+			var to: Vector3 = aim_b - start
 			to.y = 0.0
 			var t1 := t * 0.55
 			v = to / t
 			v.y = (Ball.R - start.y + 0.5 * 9.8 * t1 * t1) / t1
 			intercept = 0.2
 		"lob":
-			var lead: Vector3 = best.pos + best.vel * clampf(dist / 9.0, 0.5, 1.6)
+			var lead: Vector3 = _in_court(best.pos + best.vel * clampf(dist / 9.0, 0.5, 1.6))
+			g.ball.pass_aim = lead
 			var target := lead + Vector3(0.0, 2.0, 0.0)
 			v = Geom.launch_velocity(start, target, maxf(start.y, target.y) + 1.6 + dist * 0.12)
 			intercept = 0.15
 		"flashy":
 			var t := clampf(dist / 15.0, 0.12, 1.0)
-			var target: Vector3 = best.pos + best.vel * t + Vector3(0.0, 1.2, 0.0)
+			var target: Vector3 = _in_court(best.pos + best.vel * t) + Vector3(0.0, 1.2, 0.0)
+			g.ball.pass_aim = Geom.flat(target)
 			v = (target - start) / t + Vector3(0.0, 0.5 * 9.8 * t, 0.0)
 			intercept = 0.3
 			if p == g.user_player or g.autoplay:
@@ -70,13 +79,19 @@ func do_pass(p, target_idx: int, dir: Vector3, kind := "chest") -> bool:
 			var t := clampf(dist / 13.0, 0.15, 1.3)
 			# chest high and a forearm out in front of him, toward the passer:
 			# his hands come out to take it there
-			var meet: Vector3 = best.pos + best.vel * t
+			var meet: Vector3 = _in_court(best.pos + best.vel * t)
+			g.ball.pass_aim = meet
 			var back := Vector3(start.x - meet.x, 0.0, start.z - meet.z).normalized()
 			var target: Vector3 = meet + back * 0.4 * best.size + Vector3(0.0, 1.2 * best.size, 0.0)
 			v = (target - start) / t + Vector3(0.0, 0.5 * 9.8 * t, 0.0)
 	_launch_pass(p, start, v, intercept)
 	g.ball.pass_to = best
 	return true
+
+
+## A lead pass never sends the receiver over a line to catch it.
+static func _in_court(at: Vector3) -> Vector3:
+	return Vector3(clampf(at.x, -Court.HALF_L + 0.5, Court.HALF_L - 0.5), 0.0, clampf(at.z, -Court.HALF_W + 0.5, Court.HALF_W - 0.5))
 
 
 func _launch_pass(p, start: Vector3, v: Vector3, intercept: float) -> void:
@@ -92,6 +107,7 @@ func _launch_pass(p, start: Vector3, v: Vector3, intercept: float) -> void:
 	g.ball.interception_rolls = {}
 	g.ball.pass_to = null
 	g.ball.prev_pos = start
+	g.last_passer = p
 	p.catch_cd = 0.4
 	g.stats["passes"] = g.stats.get("passes", 0) + 1
 
@@ -122,7 +138,13 @@ func _alley_pass(p) -> bool:
 	var from := Vector3(r.pos.x - hoop.x, 0.0, r.pos.z - hoop.z)
 	if from.length() < 0.1:
 		from = Vector3(-g.attack_side(p.team), 0.0, 0.0)
-	var spot := Vector3(hoop.x, 0.0, hoop.z) + from.normalized() * 1.1
+	# the lob comes down in front of the rim, never behind the glass
+	var out := Vector3(-g.attack_side(p.team), 0.0, 0.0)
+	var dir := from.normalized()
+	if dir.dot(out) < 0.45:
+		var zs := signf(dir.z) if absf(dir.z) > 0.01 else 1.0
+		dir = out * 0.45 + Vector3(0.0, 0.0, zs * sqrt(1.0 - 0.45 * 0.45))
+	var spot := Vector3(hoop.x, 0.0, hoop.z) + dir * 1.1
 	var start: Vector3 = p.held_ball_world()
 	var target := spot + Vector3(0.0, 3.1, 0.0)
 	# float it long enough for the receiver to get there and go up

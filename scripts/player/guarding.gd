@@ -55,7 +55,8 @@ func predict_ball(t: float) -> Vector3:
 ## to where the ball will be, and carry the body toward that spot.
 func contest_jump() -> void:
 	p.set_state(Player.State.CONTEST)
-	p.vy = 3.6
+	p.vy = 3.6 * (1.0 - 0.08 * p.stamina.tired())   # tired legs jump lower
+	p.stamina.spend(p.stamina.JUMP_COST)
 	var top := 2.3 * p.size * lerpf(1.0, p.rig.arm_k if p.rig else 1.0, 0.4)
 	var best := INF
 	p.contest_aim = Vector3.INF

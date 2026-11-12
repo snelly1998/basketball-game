@@ -37,13 +37,13 @@ More options after `--`: `--seed=N` replays the same game (run with
 L Larry; skips the picker), `--scenario=block_layup`, `solo_layup`, `dribble_moves`,
 `still_moves`, `guarded_moves`, `walk_dribble`, `solo_dunk`, `solo_jumper`, `contest_jumper`,
 `solo_moves` (every dribble move, nobody guarding, then a turn-around),
-`foul_layup` (late help flies into a layup), `foul_jumper` (the beaten man
+`off_ball` / `on_ball` (one player without, or with, the ball jogs, stops, cuts, reverses and sprints while his man shadows him; add `--mm=off` for the old loop blends and `--camera=follow --follow=1` to stay on him), `foul_layup` (late help flies into a layup), `foul_jumper` (the beaten man
 runs into a pull-up from behind), `one_on_one` (CPU against
 CPU, one possession at a time, rotating through the lineup) or `lineup` runs a
 set play, and `--zoom=F` tightens the camera. For recordings,
 `--slowmo=0.34@A-B` plays match time A to B seconds in slow motion (the match
-still steps exactly as at full speed, so it is the same play, with every body
-part blended between steps), and `--camera=fixed:x,y,z,lx,ly,lz` holds a still
+still steps at 60 Hz, so it is the same play; the engine blends every body
+part between steps), and `--camera=fixed:x,y,z,lx,ly,lz` holds a still
 camera.
 
 ## Rules
@@ -58,10 +58,19 @@ camera.
   8 seconds to get the ball over half court, and no going back over it once
   the offence has brought it into the frontcourt (a defensive touch or a shot
   ends that).
+- Three seconds: an attacker can't stay in the lane longer than 3 seconds
+  while his team has the ball in the frontcourt. A shot clears the count, a
+  pass in the air pauses it, and the shooter is let off while he shoots. The
+  other team throws it in from the sideline at the free-throw line extended.
 - Goaltending: a defender touching a shot on its way down above the rim near
   the basket counts the basket.
-- The backboard is solid glass, front, back and edges, and the CPU won't shoot
-  from under it.
+- The backboard is solid glass, front, back and edges.
+- The CPU plays by the rules: it never shoots from behind the backboard, under
+  it, or round the baseline behind the rim (it steps back out in front or
+  kicks it out), and alley-oop lobs come down in front of the rim. It clears
+  out of the lane before three seconds, never passes back over half court once
+  it's in the frontcourt, doesn't jump at a shot above the rim before it hits
+  the ring (goaltending), and keeps the handler off the lines.
 - Shooting fouls come from the bodies. A defender who runs into a shooter, or
   flies into him sideways on a contest or block, from any side, is called for
   the foul; one who goes straight up keeps his verticality and isn't. The hit
@@ -313,6 +322,46 @@ hand-built, because a 2K-style player has to go exactly where the stick says.
   match and counts makes, rim-ins, rim-outs, rim and glass hits, stuck balls
   and ragdolls.
 
+### Nothing through anything
+
+What is drawn is kept solid, and `tests/clip_probe.gd` measures it: every
+tick it takes the meshes as placed (each bone a capsule, the head and the ball
+spheres) and counts frames where the ball is inside a body, the floor, the rim
+or the glass, a held ball is off the hands, two players' bones overlap, a
+forearm cuts through its own trunk or the legs cross through each other, or a
+bone is drawn longer or shorter than it is.
+
+```
+godot --headless --fixed-fps 60 --path . -s tests/clip_probe.gd -- --seed=1 --frames=7200 [--verbose] [--scenario=X]
+```
+
+- **Bones keep their length.** The snap guard eases a limb's two ends and the
+  way it bends; the elbow or knee is then solved between them at the bones'
+  own lengths (`StickFigure._smooth_snaps`). The last 3 cm of a limb's reach
+  is eased into (`RigMath.ik`'s `soft`), so a knee doesn't pop as a leg
+  straightens.
+- **Limbs stay out of bodies** (`StickFigure._limbs_clear`). A forearm that
+  would cut through the player's own trunk, head or thigh, or through anyone
+  against him, is held out at the surface; a leg swinging through the other
+  leg, another player's leg or his own dribble goes round it. A planted foot
+  never moves: the knee gives instead. The push is eased in and out so
+  touching doesn't jolt.
+- **The held ball is in the hand** (`StickFigure._ball_in_hands`). It is drawn
+  on the hand that has it (an arm that lags or can't reach takes the ball with
+  it), kept out of the floor and the holder's own body, and the hands are then
+  put on the ball where it's drawn. A catch eases the ball into the hands and
+  a release eases it off them (`SnapGuard.carry`).
+- **A loose ball hits bodies** (`scripts/physics/body_colliders.gd`). A ball
+  nobody has (a deflection, a rebound, a fumble) bounces off legs, trunks and
+  heads in the physics engine, and whoever it came off touched it last.
+  Passes and shots on their way are left to the match's own hands, blocks and
+  interceptions.
+- **Every frame is drawn between steps.** The match steps 60 times a second;
+  with physics interpolation on (`project.godot`) the engine blends every body
+  part and the ball from the last step to the next for each frame it draws,
+  so a 144 Hz screen shows 144 different frames a second, and slow motion is
+  the same blend stretched out. The camera follows the blended picture.
+
 ### Contact physics
 
 Steals, deflections and blocks are decided by real contact, not dice:
@@ -393,6 +442,89 @@ The motion is tuned to measurements of real players rather than to feel alone.
 godot --headless --path . -s tests/feel_test.gd
 ```
 
+## Create a move / create a jumpshot
+
+On the team picker press **C** (or **Y** on a pad) to open the creator.
+
+- **Create a move** starts from the game's own crossover, between the legs,
+  behind the back or hesitation. You key the hips (across, sink, forward), the
+  forward and side lean at up to six keyframes, and the one step the move
+  takes (when the foot lifts and lands, and where). A hesitation also sets its
+  length; the hand switches run at the dribble's own speed.
+- **Create a jumpshot** sets the shooting arm (how far the shoulder raises it,
+  the elbow bend and flare) at four frames: the dip, the set point, the
+  release and the follow-through. Then the gather time, the jump height, the
+  release point (100% is the top of the jump), the knee dip, how far apart the
+  feet are and the off leg's kick.
+
+The stick figure plays it from behind, the side and above as you edit, with
+the feet's support and the balance point drawn from above. Every change is
+checked for realism (`scripts/creator/realism.gd`), and anything a real body
+can't do is listed with the reason and can't be saved: knees past 120 degrees,
+hips thrown faster than 2.2 m/s, a spine folded or bent sideways too far, the
+weight outside the feet, legs that scissor or a lunge further than they reach,
+a step faster than a foot moves, between the legs without the feet split far
+enough for the ball, a move that doesn't end in a dribble stance, an elbow
+bent backwards or past 150 degrees, a chicken wing, a set point below the
+shoulder or behind the head, a release that doesn't extend the elbow or comes
+on the way down, a dunk-height jump, or a dip too deep for the gather.
+
+Saving equips it for your team (one move per base move, one jumpshot); the
+list on the first screen equips (E) and deletes (X) saved ones. They're kept in
+`user://custom_anims.json`. A created jumpshot changes the shot a little in
+both directions: a higher release point is harder to contest (up to 15%), and
+a quicker shot has a smaller green window (up to 12%), a slower one a bigger
+one. To watch them with the CPU playing, run with `-- --autoplay --custom`.
+
+![Create a move](docs/screenshots/create-a-move.png)
+
+## How the CPU plays
+
+The CPU tries to play the way real teams do, and `tests/match_stats.gd`
+measures it over seeded CPU-vs-CPU games (shots by zone, FG%, contests,
+turnovers by type and where they happened, offensive rebound rate, how much
+players sprint, stamina):
+
+```
+godot --headless --fixed-fps 60 --path . -s tests/match_stats.gd -- --seed=1 --minutes=6
+```
+
+- **Passes in the air.** The man it's thrown to goes to meet it where it was
+  aimed (a lead pass never leads him over a line). His teammates hold their
+  spots and the defence holds the zone; only a defender near the ball's path
+  goes for it, and the zone man whose area the catch is in closes out, chopping
+  his steps at the end so he doesn't fly by or run into the catcher.
+- **Ball security.** A caught ball (or a rebound) stays in the hands until the
+  player starts to dribble, moves or makes a move: no travel, and no dribble
+  in traffic. With a defender on top of him the CPU chins it and looks for the
+  outlet. Dribbling, it goes round a defender's shoulder instead of into his
+  legs, pulls up rather than charging into a man square in its way, switches
+  the ball to the hand away from him when there's room, and backs out with a
+  retreat dribble when he's right on top of it. With a defender close in front,
+  the ball is kept back by the hip, out wide.
+- **Shot selection.** Each look is judged by its expected points (rim, short
+  two, long two and three, how open, how tired, catch-and-shoot or not), against
+  a bar that drops as the shot clock runs down. A teammate with a clearly
+  better shot gets the ball; the CPU won't swing it straight back to the man
+  who just passed it. A hard closeout gets attacked off the dribble when the
+  lane to the rim is open. The 1-3-1's point and wings stand a step outside the
+  arc.
+- **Defence.** The zone picks the ball up around the top of the key, not in the
+  backcourt (TIGHT D presses further up). The man on the ball stays about an
+  arm's length off, plays where the handler is going, and gives ground at once
+  when the handler gets into his body.
+- **Rebounds.** When a shot goes up, defenders box out the nearest man (body
+  between him and the rim); the offence's guards who aren't crashing leak back
+  to half court.
+- **Stamina.** Sprinting drains it (about 20 s flat out empties it), dribble
+  moves and jumps cost a little, jogging, standing and dead balls give it back.
+  Below 55% a player loses up to 12% of his top speed, 25% of his burst, 8% of
+  his jump and 22% of his green window. The bar sits under your player's tag;
+  tired CPU players stop sprinting except over long distances.
+- **Shooting off the move.** A catch-and-shoot jumper (off a pass, no dribble
+  move first) gets a 12% wider green window; a pull-up started at a run loses
+  up to 20% of it.
+
 ## How shooting works
 
 Hold shoot and the player gathers, rises and the meter fills. Release with the
@@ -429,7 +561,7 @@ match, ready to send to network peers later.
 | `scripts/match/bodies.gd` | Players never overlapping, nobody under the rim, bumps between opponents |
 | `scripts/match/fouls.gd` | Shooting fouls, charges, the and-one, free throws |
 | `scripts/match/possession.gd` | Catches and rebounds, changes of possession, dead balls, throw-ins |
-| `scripts/match/court_rules.gd` | Out of bounds, 8 seconds, over-and-back, the shot clock, quarters |
+| `scripts/match/court_rules.gd` | Out of bounds, 8 seconds, over-and-back, three seconds, the shot clock, quarters |
 | `scripts/match/scoring.gd` | Baskets, goaltending, the ball hitting the floor |
 | `scripts/match/shot_model.gd` | The green window, the contest and the make chance |
 | `scripts/match/passing.gd` | Chest, bounce, lob, no-look and alley-oop passes; calling for a screen |
@@ -455,6 +587,8 @@ match, ready to send to network peers later.
 | `scripts/human_input.gd` | Keyboard and gamepad mapping |
 | `scripts/player_input.gd` | The input struct shared by humans, CPU and (later) network peers |
 | `scripts/hud.gd` | Scoreboard, shot meter, contest readout, banners |
+| `scripts/team_menu.gd` | Picking your five before tip-off |
+| `scripts/creator/` | Create a move / create a jumpshot: the editor (`creator_menu.gd`), the realism checks and preview poses (`realism.gd`), saving and equipping (`anim_store.gd`) |
 
 Tuning lives at the top of each file: top speeds in `player.gd`, momentum in
 `player/locomotion.gd`, the green window and make chances in
@@ -470,8 +604,31 @@ same lines mean the same game, frame for frame.
 godot --headless --fixed-fps 60 --path . -s tests/regress_trace.gd -- --seed=1 --frames=3600 [--scenario=foul_layup]
 ```
 
+`tests/creator_test.gd` checks that every creator template passes the
+realism checks, that each kind of unrealistic edit is caught, and plays two
+minutes with created moves and a jumpshot equipped.
+
 ## Online play
 
 Not built yet. The game is structured for it: every player, human or CPU, is
 driven by a `PlayerInput` each tick, so a host can run the match and peers only
 send inputs. See [docs/NETWORKING.md](docs/NETWORKING.md) for the plan.
+
+## Motion matching
+
+Every player is posed by motion matching, the technique behind the movement
+in sports games like 2K and FIFA: a few times a second each player searches
+about fifteen minutes of real motion capture (walks, jogs, runs, backpedals,
+side steps, starts, stops and cuts; dribbling forward, back, sideways, through
+turns, drives and feints; defensive slides and zig-zags) for the frame whose
+next second of travel and facing best fits where the game is taking him, and
+whose feet are moving the way his are, then plays on from there. Takes are
+tagged for who may use them (off the ball, with it, guarding it); with the
+ball, takes bouncing it in the same hand match first, and the dribble keeps
+time with the capture's footsteps. Switches between frames are hidden by
+inertialization (the old pose's offset decays away on a spring), so there is
+no crossfade mush. The game still moves the player; the capture only poses
+the body, and physics, IK, dribble moves and shots work as before.
+Defenders and dribblers keep their low stance on top of it.
+See `scripts/mocap/motion_matcher.gd` and `assets/mocap/MOTION_MATCHING.md`
+(sources and credits). `--mm=off` turns it off to compare.

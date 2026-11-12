@@ -7,6 +7,7 @@ const Hud = preload("res://scripts/hud.gd")
 const Court = preload("res://scripts/court.gd")
 const TeamMenu = preload("res://scripts/team_menu.gd")
 const Player = preload("res://scripts/player.gd")
+const StickFigure = preload("res://scripts/stick_figure.gd")
 
 const SIM_HZ := 60.0
 
@@ -26,6 +27,7 @@ const CAM_NAMES := ["BROADCAST", "DRIVE", "CLOSE", "FOLLOW", "FIXED"]
 var fixed_at := Vector3.ZERO
 var fixed_look := Vector3.ZERO
 var follow_off := Vector3(0.0, 1.4, 6.5)   # --camera=follow: fixed offset from the player being shown
+var follow_idx := -1                       # --follow=N: follow players[N] instead of the user or the ball
 var cam_mode: int = CamMode.BROADCAST
 var _prev_cam_key := false
 var _look := Vector3.ZERO
@@ -34,18 +36,18 @@ var showcase := false       # demo recording: CPU vs CPU, the camera alternates
 var _showcase_t := 0.0
 var _skip := 0.0
 const SHOWCASE_CUT := 15.0
+# The match ticks in _physics_process, once per physics engine step (60 a
+# second), and the engine draws every frame in between by blending each body
+# part and the ball from the last step to the next (physics interpolation, on
+# in project.godot), so the picture is as smooth as the screen's refresh rate.
 # --slowmo=F@A-B: slow motion by F between match times A and B (s). The match
-# still steps at 60 Hz exactly as at full speed, so a replay is the same play;
-# the frames in between are drawn by blending every body part between steps.
-# The match ticks in _physics_process, once per physics engine step, so the
-# engine and the match always move together: slow motion and --skip change
-# how many engine steps run per real second, never the step itself.
+# still steps at 60 Hz exactly as at full speed, so a replay is the same play:
+# slow motion and --skip change how many engine steps run per real second,
+# never the step itself.
 var slow_f := 1.0
 var slow_a := INF
 var slow_b := INF
-var _slow_c := 0
-var _snap_prev := {}
-var _snap_next := {}
+var _last_pos := {}       # node -> where it was last step, to spot a teleport
 
 
 func _ready() -> void:
@@ -54,12 +56,16 @@ func _ready() -> void:
 	for a in args:
 		if a.begins_with("--seed="):
 			seed(int(a.substr(7)))        # same seed, same game (with --fixed-fps 60)
+		if a == "--mm=off":
+			StickFigure.use_mm = false    # off-ball bodies from the old loop blends
 	Engine.physics_ticks_per_second = int(SIM_HZ)
 	Engine.max_physics_steps_per_frame = 64
 	_build_environment()
 	cam = Camera3D.new()
 	cam.fov = 46.0
 	cam.position = Vector3(0, 10.5, 17.5)
+	# the camera moves every drawn frame, following the blended picture
+	cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(cam)
 	cam.current = true
 
@@ -106,6 +112,9 @@ func _start(args: PackedStringArray, home: Array, away: Array) -> void:
 	game = Game.new()
 	add_child(game)
 	game.setup(cam, args.has("--autoplay"), [home, away])
+	if args.has("--custom") and args.has("--autoplay"):
+		# watch the created moves and jumpshot on the home team with the CPU playing
+		game.apply_custom(game.human_team, Game.AnimStore.equipped(Game.AnimStore.load_all()))
 
 	# floor ring under the player you control
 	var torus := TorusMesh.new()
@@ -119,6 +128,7 @@ func _start(args: PackedStringArray, home: Array, away: Array) -> void:
 	ring.mesh = torus
 	ring.material_override = rm
 	ring.scale = Vector3(1, 0.05, 1)
+	ring.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(ring)
 
 	var layer := CanvasLayer.new()
@@ -147,6 +157,8 @@ func _start(args: PackedStringArray, home: Array, away: Array) -> void:
 				var v: PackedFloat64Array = a.get_slice(":", 1).split_floats(",")
 				if v.size() == 3:
 					follow_off = Vector3(v[0], v[1], v[2])
+		if a.begins_with("--follow="):
+			follow_idx = int(a.substr(9))
 		if a == "--showcase":
 			showcase = true
 			hud.show_help = false
@@ -222,6 +234,13 @@ func _step_match() -> void:
 	game.tick(1.0 / SIM_HZ)
 	for p in game.players:
 		p.rig.update_pose(1.0 / SIM_HZ)
+	# a body or the ball put somewhere else (an inbound, a reset) is drawn
+	# there at once, not swept across the court between two steps
+	for n in game.players + [game.ball._mesh]:
+		var at: Vector3 = n.global_position
+		if _last_pos.has(n) and at.distance_to(_last_pos[n]) > 1.2:
+			n.reset_physics_interpolation()
+		_last_pos[n] = at
 
 
 func _physics_process(_delta: float) -> void:
@@ -238,17 +257,7 @@ func _physics_process(_delta: float) -> void:
 	if paused:
 		return
 	var slow: bool = slow_f < 0.999 and game.sim_time >= slow_a and game.sim_time < slow_b
-	if slow:
-		_apply_snap(_snap_next)     # back to the true state before stepping
-		_snap_prev = _take_snap()
-		_step_match()
-		_snap_next = _take_snap()
-		_slow_c = 0
-	else:
-		if _slow_c >= 0 and not _snap_next.is_empty():
-			_apply_snap(_snap_next)
-			_snap_next = {}
-		_step_match()
+	_step_match()
 	var n := maxi(1, int(round(1.0 / slow_f)))
 	_set_rate(1.0 / n if slow else 1.0)
 
@@ -279,14 +288,13 @@ func _process(delta: float) -> void:
 		_set_rate(clampf((_skip - game.sim_time) * SIM_HZ, 1.0, 50.0))
 		return
 	PhysicsServer3D.set_active(not paused)
-	if Engine.time_scale < 0.999 and not paused:
-		_slow_blend()
 	_update_camera(delta)       # delta is already slowed by Engine.time_scale
 
 	var up = game.user_player
 	ring.visible = up != null
 	if up != null:
-		ring.position = Vector3(up.pos.x, 0.02, up.pos.z)
+		var at: Vector3 = up.get_global_transform_interpolated().origin
+		ring.position = Vector3(at.x, 0.02, at.z)
 
 	if _shot_frame >= 0:
 		_shot_frame -= 1
@@ -299,47 +307,8 @@ func _process(delta: float) -> void:
 			get_tree().quit()
 
 
-## One frame of slow motion: every n-th frame the match takes its normal
-## 1/60 s step (from the true positions, in _physics_process); the frames
-## between show every body part blended from the last step to the next.
-func _slow_blend() -> void:
-	var n := maxi(1, int(round(1.0 / slow_f)))
-	_slow_c += 1
-	var k := minf(float(_slow_c) / n, 1.0)
-	for node in _snap_next:
-		if _snap_prev.has(node) and is_instance_valid(node):
-			var a: Transform3D = _snap_prev[node]
-			var b: Transform3D = _snap_next[node]
-			# a 60th of a second turns a limb only a little, so blending the axes
-			# is close to a true rotation and keeps each bone's stretch
-			var bb := Basis(a.basis.x.lerp(b.basis.x, k), a.basis.y.lerp(b.basis.y, k), a.basis.z.lerp(b.basis.z, k))
-			node.transform = Transform3D(bb, a.origin.lerp(b.origin, k))
-
-
-func _take_snap() -> Dictionary:
-	var d := {}
-	var stack: Array = [game.ball]
-	for p in game.players:
-		stack.append(p)
-	while not stack.is_empty():
-		var n = stack.pop_back()
-		if n is CollisionObject3D:
-			continue           # the engine's bodies move themselves
-		if n is Node3D:
-			d[n] = n.transform
-		for c in n.get_children():
-			stack.append(c)
-	return d
-
-
-func _apply_snap(d: Dictionary) -> void:
-	for node in d:
-		if is_instance_valid(node):
-			node.transform = d[node]
-
-
 func _update_camera(delta: float) -> void:
-	var target: Vector3 = game.ball.position
+	var target: Vector3 = game.ball.drawn_now()      # as drawn this frame, between steps
 	_focus = _focus.lerp(target, 1.0 - exp(-3.0 * delta))
 	var desired: Vector3
 	var look: Vector3
@@ -359,7 +328,10 @@ func _update_camera(delta: float) -> void:
 		look = fixed_look
 	elif cam_mode == CamMode.FOLLOW:
 		var who = game.user_player if game.user_player != null else game.ball.holder
-		var at: Vector3 = who.pos if who != null else _focus
+		if follow_idx >= 0 and follow_idx < game.players.size():
+			who = game.players[follow_idx]
+		var at: Vector3 = who.get_global_transform_interpolated().origin if who != null else _focus
+		at.y = 0.0
 		var up: float = who.jump_y if who != null else 0.0
 		desired = Vector3(at.x, up * 0.6, at.z) + follow_off
 		look = Vector3(at.x, 1.1 + up * 0.8, at.z)

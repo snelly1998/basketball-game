@@ -3,13 +3,20 @@ extends RefCounted
 ## and running cadence and ground contact from real gait numbers.
 
 
-static func ik(a: Vector3, t: Vector3, l1: float, l2: float, pole: Vector3, fallback := Vector3.ZERO) -> Array:
+## soft > 0: the last `soft` metres of reach are eased into (the limb never
+## quite locks straight), so the middle joint doesn't pop sideways as a limb
+## at full stretch gains or loses a centimetre.
+static func ik(a: Vector3, t: Vector3, l1: float, l2: float, pole: Vector3, fallback := Vector3.ZERO, soft := 0.0) -> Array:
 	var to := t - a
 	var d := to.length()
 	if d < 0.001:
 		return [a + pole.normalized() * l1, t]
 	var dir := to / d
 	var dc := clampf(d, absf(l1 - l2) + 0.01, l1 + l2 - 0.002)
+	if soft > 0.0:
+		var knee_at := l1 + l2 - soft
+		if d > knee_at:
+			dc = knee_at + (soft - 0.002) * (1.0 - exp(-(d - knee_at) / soft))
 	var end := a + dir * dc
 	var cos_a := clampf((l1 * l1 + dc * dc - l2 * l2) / (2.0 * l1 * dc), -1.0, 1.0)
 	var sin_a := sqrt(1.0 - cos_a * cos_a)
@@ -40,6 +47,18 @@ static func turn_toward(a: Vector3, b: Vector3, k: float, max_ang: float) -> Vec
 	if axis.length() < 0.0001:
 		axis = a.cross(Vector3.UP if absf(a.y) < 0.9 else Vector3.RIGHT)
 	return a.rotated(axis.normalized(), minf(ang * k, max_ang)).normalized()
+
+
+## How far to push something out of a surface it is `l` from when it needs to
+## be `need` away: nothing beyond need + m, the full overlap well inside, and a
+## smooth start between, so touching doesn't jolt.
+static func soft_push(l: float, need: float, m: float) -> float:
+	if l >= need + m:
+		return 0.0
+	if l <= need - m:
+		return need - l
+	var x := need + m - l
+	return x * x / (4.0 * m)
 
 
 static func approach(cur: float, target: float, rate: float, dt: float) -> float:

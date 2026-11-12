@@ -1,10 +1,12 @@
 extends RefCounted
-## Lines and clocks: out of bounds, the 8-second count, over-and-back, the
-## shot clock, quarters and overtime.
+## Lines and clocks: out of bounds, the 8-second count, over-and-back, three
+## seconds in the lane, the shot clock, quarters and overtime.
 
 const Game = preload("res://scripts/game.gd")
 const Ball = preload("res://scripts/ball.gd")
 const Court = preload("res://scripts/court.gd")
+const Player = preload("res://scripts/player.gd")
+const Formations = preload("res://scripts/ai/formations.gd")
 
 const OT_LEN := 60.0
 
@@ -38,10 +40,12 @@ func cpu_line_sense(inputs: Dictionary) -> void:
 	var m := Vector2(inp.move.x, inp.move.y)
 	var lim_x := Court.HALF_L - 0.9
 	var lim_z := Court.HALF_W - 0.9
-	if absf(h.pos.x) > lim_x and m.x * signf(h.pos.x) > 0.0:
-		m.x = -signf(h.pos.x) * 0.3
-	if absf(h.pos.z) > lim_z and m.y * signf(h.pos.z) > 0.0:
-		m.y = -signf(h.pos.z) * 0.3
+	# where his momentum is taking him, not just where he is
+	var ahead: Vector3 = h.pos + Vector3(h.vel.x, 0.0, h.vel.z) * 0.3
+	if absf(ahead.x) > lim_x and m.x * signf(ahead.x) >= 0.0:
+		m.x = -signf(ahead.x) * 0.5
+	if absf(ahead.z) > lim_z and m.y * signf(ahead.z) >= 0.0:
+		m.y = -signf(ahead.z) * 0.5
 	var side := float(g.attack_side(h.team))
 	if g.frontcourt and h.team == g.offense and h.pos.x * side < 1.2 and m.x * side < 0.0:
 		m.x = side * 0.3
@@ -54,7 +58,7 @@ func check_court_rules(dt: float) -> void:
 	if h != null and h != g.inbounder and h.jump_y < 0.02:
 		if absf(h.pos.x) > Court.HALF_L - 0.05 or absf(h.pos.z) > Court.HALF_W - 0.05:
 			if g.autoplay:
-				print("  stepped out t%d %s at %.2f,%.2f state %s move %s" % [h.team, h.role, h.pos.x, h.pos.z, h.state, h.move_kind])
+				print("  stepped out t%d %s at %.2f,%.2f state %s move %s held %.2f still %s vel %s tgt %s" % [h.team, h.role, h.pos.x, h.pos.z, h.state, h.move_kind, h.held_t, h.ball_still, str(h.vel), str(g.ai.memory(h)["target"])])
 			g.possession.dead_ball(1 - h.team, h.pos, 1.0, "OUT OF BOUNDS")
 			return
 	if g.inbounder != null:
@@ -79,6 +83,32 @@ func check_court_rules(dt: float) -> void:
 		if g.count_8 > 8.0:
 			g.count8_on = false
 			g.possession.dead_ball(1 - g.offense, Vector3(-side * 2.0, 0.0, Court.HALF_W), 1.0, "8 SECOND VIOLATION")
+			return
+	check_three_seconds(dt)
+
+
+## Three seconds: an attacker can't stay in the lane for more than three
+## seconds while his team has the ball in the frontcourt. A shot going up
+## clears the count, it waits while a pass is in the air, and a player is let
+## off while he's shooting. Set plays (scenarios) other than 1-on-1 skip it.
+func check_three_seconds(dt: float) -> void:
+	if g.scenario != "" and g.scenario != "one_on_one":
+		return
+	var side := float(g.attack_side(g.offense))
+	for p in g.players:
+		if p.team != g.offense or not g.frontcourt or g.ball.in_shot or not Formations.in_lane(p.pos, side):
+			p.lane_t = 0.0
+			continue
+		if g.ball.holder == null or p.state == Player.State.SHOOTING:
+			continue
+		p.lane_t += dt
+		if p.lane_t > 3.0:
+			if g.autoplay:
+				print("  three seconds t%d %s at %.2f,%.2f" % [p.team, p.role, p.pos.x, p.pos.z])
+			for q in g.players:
+				q.lane_t = 0.0
+			g.possession.dead_ball(1 - g.offense, Vector3(side * (Court.HALF_L - Court.LANE_LEN), 0.0, Court.HALF_W), 1.0, "3 SECONDS")
+			return
 
 
 func update_clocks(dt: float) -> void:

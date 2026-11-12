@@ -39,8 +39,10 @@ const Defense = preload("res://scripts/match/defense.gd")
 const Coaching = preload("res://scripts/match/coaching.gd")
 const Scenarios = preload("res://scripts/match/scenarios.gd")
 const Geom = preload("res://scripts/util/geom.gd")
+const AnimStore = preload("res://scripts/creator/anim_store.gd")
 const PhysWorld = preload("res://scripts/physics/phys_world.gd")
 const Ragdolls = preload("res://scripts/physics/ragdolls.gd")
+const BodyColliders = preload("res://scripts/physics/body_colliders.gd")
 
 const QUARTER_LEN := 180.0
 const SHOT_CLOCK := 24.0
@@ -89,6 +91,7 @@ var team_fouls := [0, 0]
 var foul_shot := {}                # a shooting foul waiting on the shot: {"shooter", "by", "t"}
 var ft := {}                       # free throws: {"shooter", "left", "total", "t", "released"}
 var last_shot := {}                # feedback for the HUD
+var last_passer = null             # who threw the last pass (the CPU won't swing it straight back)
 var banner := ""
 var banner_t := 0.0
 var live_contest := 0.0            # contest on the user's shot while the meter runs
@@ -113,6 +116,7 @@ var coach: Coaching
 var scenarios: Scenarios
 var ragdolls: Ragdolls
 var phys_world: PhysWorld            # the solid court for the physics engine
+var body_colliders: BodyColliders    # the players' bodies, solid to a loose ball
 
 
 func _init() -> void:
@@ -139,6 +143,8 @@ func setup(cam: Camera3D, p_autoplay := false, body_types := [[], []]) -> void:
 	add_child(phys_world)
 	ball = Ball.new()
 	ball.world = phys_world
+	body_colliders = BodyColliders.new()
+	add_child(body_colliders)
 	add_child(ball)
 	court.ball = ball
 	sfx = Sfx.new()
@@ -162,11 +168,21 @@ func setup(cam: Camera3D, p_autoplay := false, body_types := [[], []]) -> void:
 			if body_types[t].size() == 5:
 				p.set_body(body_types[t][i])
 			players.append(p)
+			body_colliders.add_player(p, phys_world)
 			teams[t].append(p)
 	user_player = teams[human_team][0]
+	if not autoplay:
+		# the moves and jumpshot made in the creator, for the user's team
+		apply_custom(human_team, AnimStore.equipped(AnimStore.load_all()))
 	possession.reset_positions(0)
 	possession.inbound(0, Vector3(-1.0, 0.0, 0.0))
 	show_banner("TIP-OFF  ·  HOME BALL", 2.0)
+
+
+## Created dribble moves and a jumpshot (AnimStore.equipped) for a team.
+func apply_custom(team: int, eq: Dictionary) -> void:
+	for p in teams[team]:
+		p.set_custom(eq)
 
 
 # ---------------------------------------------------------------- helpers
@@ -267,6 +283,7 @@ func tick(dt: float) -> void:
 	if user_player != null and user_player.state == Player.State.SHOOTING and not user_player.shot_released and ball.holder == user_player:
 		live_contest = shot_model.contest_at(user_player, user_player.held_ball_world())[0]
 	ragdolls.step(dt)
+	body_colliders.step()
 	ball.push(dt)             # what the match did to the ball, for the engine's next step
 
 

@@ -9,6 +9,7 @@ const RigMath = preload("res://scripts/rig/rig_math.gd")
 
 const BALL_R := 0.12
 const ARM_REACH := StickFigure.UPPER_ARM + StickFigure.FOREARM
+const PALM_HOLD := Vector3(0.02, -0.11, -0.07)    # the shooting hand under the ball on a jumper
 
 var rig: StickFigure
 
@@ -29,6 +30,10 @@ func place(fr: RigFrame, dt: float) -> void:
 			p.ball_local = nb
 			g.ball.position = p.held_ball_world()
 	var ball_l: Vector3 = p.ball_local
+	# a created jumper: the shooting hand goes where its path is, the ball
+	# sits on that palm and the guide hand stays on the ball
+	var on_palm: bool = fr.with_ball and fr.st == StickFigure.S_SHOOTING and not p.shot_released \
+		and not p.custom_jumper().is_empty() and p.jumper_target.is_finite()
 	var dhand: float = p.dribble_hand()
 	fr.elbows = [Vector3.ZERO, Vector3.ZERO]
 	fr.hands = [Vector3.ZERO, Vector3.ZERO]
@@ -63,6 +68,9 @@ func place(fr: RigFrame, dt: float) -> void:
 					follow = Vector3(0.0, 0.3, 0.5)
 				"HOOK", "POST HOOK":
 					follow = Vector3(s * 0.25, 0.58, 0.0)
+		var cj: Dictionary = p.custom_jumper() if fr.st == StickFigure.S_SHOOTING else {}
+		if not cj.is_empty() and s > 0.0:
+			follow = cj["follow"]         # the created jumper's follow-through
 		free = free.lerp(fr.sh[i] + follow, rig._w_follow)
 		free = free.lerp(fr.sh[i] + Vector3(-s * 0.06, -0.08, 0.56), rig._w_pass)
 		rig._hand_free[i] = rig._hand_free[i].lerp(free, 1.0 - exp(-11.0 * dt))
@@ -71,6 +79,8 @@ func place(fr: RigFrame, dt: float) -> void:
 		if fr.mw > 0.001:
 			var ov := maxf(maxf(maxf(rig._w_up, rig._w_pass), maxf(rig._w_follow, rig._w_shoot)),
 				maxf(maxf(rig._w_reach, rig._w_screen), maxf(rig._w_intense, maxf(rig._w_post, rig._w_protect))))
+			if rig._mo_mm and not fr.defending:
+				ov = maxf(ov, rig._w_def * 0.75)    # off-ball capture walks with its arms down; a defender's are out
 			if rig._js_on and rig._js_name != "jumper":
 				ov = 0.0      # a layup or dunk from video: the real player's arms, ball and all
 			arm_mw = fr.mw * (1.0 - ov)
@@ -87,13 +97,17 @@ func place(fr: RigFrame, dt: float) -> void:
 						rig._contact_last[i] = ball_l + Vector3(0.0, -0.12, -0.04)
 				else:
 					want = 1.0
-					rig._contact_last[i] = ball_l + (Vector3(0.02, -0.11, -0.07) if s > 0.0 else Vector3(-0.12, -0.01, -0.01))
+					if s > 0.0:
+						rig._contact_last[i] = (p.jumper_target if on_palm else ball_l) + PALM_HOLD
+					else:
+						rig._contact_last[i] = ball_l + Vector3(-0.12, -0.01, -0.01)
 			elif fr.st == StickFigure.S_NORMAL and is_equal_approx(dhand, s) and not p.spin_loose:
 				want = 1.0
 				# the ball away on its bounce, the palm waits where it will take it
 				# back rather than shadowing it down to the floor
 				var pb: Vector3 = p.dribble_palm_at if p.dribble_free else Vector3(ball_l.x, ball_l.y + p.dribble_palm_dy, ball_l.z)
 				rig._contact_last[i] = pb + Vector3(0.0, BALL_R / p.size + 0.01, 0.0)
+		rig._hold[i] = want > 0.0
 		# letting go of the ball after a push or a hand switch, the arm follows
 		# through and eases off; taking it is quick
 		var om := 22.0 if want > rig._contact_w[i] else 10.0
@@ -133,7 +147,12 @@ func place(fr: RigFrame, dt: float) -> void:
 			free_now = free_now.lerp(tgt, rig._catch_w * (1.0 - behind * far * 0.8))
 		var hand := free_now.lerp(rig._contact_last[i], rig._contact_w[i])
 		var pole := Vector3(s * 0.7, -0.5, -0.5).lerp(Vector3(s * 0.2, -0.3, -1.0), rig._w_gait * (1.0 - rig._w_def))
-		pole = pole.lerp(Vector3(s * 0.3, -0.45, 0.6), maxf(rig._w_up, maxf(rig._w_shoot, rig._w_follow)))
+		var shoot_pole := Vector3(s * 0.3, -0.45, 0.6)
+		if not cj.is_empty() and s > 0.0:
+			# the created jumper's elbow: its flare and bend through the frames
+			shoot_pole = cj["pole_release"] if p.shot_released or p.state_t > p.shooting.jump_time() + 0.06 \
+				else (cj["pole_dip"] as Vector3).lerp(cj["pole_set"], clampf(p.state_t / maxf(p.shooting.jump_time(), 0.05), 0.0, 1.0))
+		pole = pole.lerp(shoot_pole, maxf(rig._w_up, maxf(rig._w_shoot, rig._w_follow)))
 		if arm_mw > 0.001:
 			var me: Vector3 = fr.mo["elbow_l" if i == 0 else "elbow_r"]
 			var out := me - (fr.sh[i] + hand) * 0.5
@@ -144,10 +163,17 @@ func place(fr: RigFrame, dt: float) -> void:
 			rig._arm_pole[i] = pole.normalized()
 		else:
 			rig._arm_pole[i] = RigMath.turn_toward(rig._arm_pole[i], pole.normalized(), 1.0 - exp(-16.0 * dt), 9.0 * dt)
-		hand = rig.absorb(2 + i, hand, dt, 0.035)
+		var absorbed := rig.absorb(2 + i, hand, dt, 0.035)
+		if not (p.dribble_free and fr.with_ball and is_equal_approx(dhand, s)):
+			hand = absorbed     # reaching for the bounce the hand goes straight at the ball
 		var arm := RigMath.ik(fr.sh[i], hand, StickFigure.UPPER_ARM * rig.arm_k, StickFigure.FOREARM * rig.arm_k, rig._arm_pole[i], rig._arm_bend[i])
 		fr.elbows[i] = arm[0]
 		fr.hands[i] = arm[1]
+		if on_palm and i == 1:
+			# where the shooting hand really got to (the reach, the snap
+			# absorber) is where the ball is
+			p.ball_local = p.jumper_target.lerp(arm[1] - PALM_HOLD, rig._contact_w[1])
+			g.ball.position = p.held_ball_world()
 		rig._arm_bend[i] = arm[0] - (fr.sh[i] + arm[1]) * 0.5
 		rig.hand_prev[i] = rig.hand_world[i] if rig._feet_ready else fr.xf * fr.hands[i]
 		rig.hand_world[i] = fr.xf * fr.hands[i]

@@ -16,7 +16,7 @@ var _shot := {}
 var _planned := false
 var _fgm := 0
 var _c := {"shots": 0, "planned_makes": 0, "made": 0, "rimmed_in": 0, "rimmed_out": 0, "rim_hits": 0,
-	"board_hits": 0, "stuck": 0, "ragdolls": 0}
+	"board_hits": 0, "stuck": 0, "ragdolls": 0, "loose_low_s": 0.0}
 var _stuck_t := 0.0
 var _tick_us := 0
 
@@ -72,6 +72,8 @@ func _physics_process(_delta: float) -> bool:
 			print("  STUCK ball at %s @%.1f" % [b.position, game.sim_time])
 	else:
 		_stuck_t = 0.0
+	if b.holder == null and b.position.y < 0.5 and game.phase_is_live():
+		_c["loose_low_s"] += DT       # loose on (or just off) the floor
 	for p in game.players:
 		if p.ragdoll != null and p.ragdoll.age <= DT * 1.5:
 			_c["ragdolls"] += 1
@@ -86,3 +88,4 @@ func _resolve() -> void:
 func _report() -> void:
 	_resolve()
 	print("RESULT frames=%d score=%s  %s  ms/tick=%.3f" % [_f, str(game.score), str(_c), _tick_us / 1000.0 / maxf(_f, 1)])
+	print("STATS %s" % str(game.stats))

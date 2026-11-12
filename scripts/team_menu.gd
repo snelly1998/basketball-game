@@ -6,6 +6,7 @@ extends Control
 signal done(home: Array)
 
 const Player = preload("res://scripts/player.gd")
+const CreatorMenu = preload("res://scripts/creator/creator_menu.gd")
 const ORDER := ["tim", "malcolm", "larry"]
 const ROLES := ["PG", "SG", "SF", "PF", "C"]
 
@@ -23,6 +24,8 @@ var font: Font
 var _held := {}
 var _rows: Array[Rect2] = []
 var _start_rect := Rect2()
+var _create_rect := Rect2()
+var _creator: Control = null
 
 
 func _ready() -> void:
@@ -39,6 +42,9 @@ func _pressed(name: String, down: bool) -> bool:
 
 func _process(_d: float) -> void:
 	size = get_viewport_rect().size
+	if _creator != null:
+		_held.clear()
+		return
 	var up := Input.is_physical_key_pressed(KEY_UP) or Input.is_physical_key_pressed(KEY_W) or Input.is_joy_button_pressed(0, JOY_BUTTON_DPAD_UP) or Input.get_joy_axis(0, JOY_AXIS_LEFT_Y) < -0.6
 	var dn := Input.is_physical_key_pressed(KEY_DOWN) or Input.is_physical_key_pressed(KEY_S) or Input.is_joy_button_pressed(0, JOY_BUTTON_DPAD_DOWN) or Input.get_joy_axis(0, JOY_AXIS_LEFT_Y) > 0.6
 	var lf := Input.is_physical_key_pressed(KEY_LEFT) or Input.is_physical_key_pressed(KEY_A) or Input.is_joy_button_pressed(0, JOY_BUTTON_DPAD_LEFT) or Input.get_joy_axis(0, JOY_AXIS_LEFT_X) < -0.6
@@ -54,7 +60,16 @@ func _process(_d: float) -> void:
 		_cycle(sel, 1)
 	if _pressed("go", go):
 		_start()
+	if _pressed("create", Input.is_physical_key_pressed(KEY_C) or Input.is_joy_button_pressed(0, JOY_BUTTON_Y)):
+		_open_creator()
 	queue_redraw()
+
+
+## Create a move / create a jumpshot, over the picker until it's closed.
+func _open_creator() -> void:
+	_creator = CreatorMenu.new()
+	add_child(_creator)
+	_creator.closed.connect(func(): _creator = null)
 
 
 func _cycle(i: int, d: int) -> void:
@@ -67,7 +82,12 @@ func _start() -> void:
 
 
 func _gui_input(e: InputEvent) -> void:
+	if _creator != null:
+		return
 	if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
+		if _create_rect.has_point(e.position):
+			_open_creator()
+			return
 		for i in _rows.size():
 			if _rows[i].has_point(e.position):
 				sel = i
@@ -137,4 +157,12 @@ func _draw() -> void:
 	sb2.set_corner_radius_all(8)
 	draw_style_box(sb2, _start_rect)
 	_text(Vector2(_start_rect.position.x, y + 33), "TIP OFF  (Enter / A)", 18, C_TEXT, HORIZONTAL_ALIGNMENT_CENTER, 220)
-	_text(Vector2(x0, y + 33), "The CPU picks a mix too.", 15, C_DIM)
+	_create_rect = Rect2(x0, y, 330, 50)
+	var sb3 := StyleBoxFlat.new()
+	sb3.bg_color = C_PANEL
+	sb3.border_color = C_HOME
+	sb3.set_border_width_all(2)
+	sb3.set_corner_radius_all(8)
+	draw_style_box(sb3, _create_rect)
+	_text(Vector2(x0, y + 33), "CREATE A MOVE / JUMPSHOT  (C / Y)", 16, C_TEXT, HORIZONTAL_ALIGNMENT_CENTER, 330)
+	_text(Vector2(x0, y + 76), "The CPU picks a mix too.", 15, C_DIM)

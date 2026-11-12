@@ -23,6 +23,7 @@ func _change_possession(team: int) -> void:
 	g.count_8 = 0.0
 	for p in g.players:
 		p.clear_screen()
+		p.lane_t = 0.0
 	if g.user_player != null and team != g.human_team:
 		g.user_player = g.closest_to_ball(g.human_team)
 
@@ -40,6 +41,7 @@ func _grab(p) -> void:
 	g.ball.vel = Vector3.ZERO
 	g.ball.last_touch_team = p.team
 	g.ball.rim_touched = false
+	p.from_pass = was_pass
 	p.on_catch(g.ball.position)
 	if p.team != g.offense:
 		_change_possession(p.team)
@@ -130,6 +132,7 @@ func inbound(team: int, spot: Vector3, from_oob := false) -> void:
 	g.offense = team
 	for p in g.players:
 		p.clear_screen()
+		p.lane_t = 0.0
 	g.shot_clock = Game.SHOT_CLOCK
 	g.frontcourt = false
 	g.count_8 = 0.0
@@ -165,6 +168,7 @@ func inbound(team: int, spot: Vector3, from_oob := false) -> void:
 	g.ball.is_pass = false
 	g.ball.rim_touched = false
 	g.ball.last_touch_team = team
+	best.from_pass = false
 	best.on_catch(best.global_transform * Vector3(0.3, 1.0, 0.3))
 	g.grace = 99.0 if from_oob else 1.5
 	if g.user_player != null:

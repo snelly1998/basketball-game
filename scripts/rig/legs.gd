@@ -39,6 +39,10 @@ func place(fr: RigFrame, dt: float) -> void:
 	# feet from the clips while running forward on a clip's rhythm
 	var mo_feet_on := fr.mw > 0.6 and spd_w > 1.0 and rig._mo_gait_w > 0.6
 	var mo_feet_stay := fr.mw > 0.35 and spd_w > 0.6 and rig._mo_gait_w > 0.4
+	if rig._mo_mm and not fr.with_ball:
+		# motion matching has real starts, stops and standing feet
+		mo_feet_on = fr.mw > 0.6
+		mo_feet_stay = fr.mw > 0.35
 	if not fr.air and not fr.mo.is_empty() and (mo_feet_on or (rig._mo_feet and mo_feet_stay)):
 		if not rig._mo_feet:
 			rig._mo_feet = true
@@ -202,6 +206,8 @@ func place(fr: RigFrame, dt: float) -> void:
 			rig._abs_last[i] = fw_out
 			rig._abs_vel[i] = Vector3.ZERO
 		rig._foot_was_planted[i] = planted
+		# whatever placed it, the ankle never goes into the floor
+		fw_out.y = maxf(fw_out.y, StickFigure.LIMB_R * p.size)
 		f = fr.to_local * fw_out
 		rig._foot_last_local[i] = f
 		# knees bend forward of the hips, and turn over a few frames when the

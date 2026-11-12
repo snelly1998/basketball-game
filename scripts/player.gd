@@ -9,6 +9,7 @@ extends Node3D
 ##   dribble     the bounce as real physics, the ball through every move
 ##   shooting    picking the shot, the gather, the jump, the release, fakes
 ##   guarding    swipes for the ball, block and contest jumps
+##   stamina     sprinting tires you out: slower legs, a shakier release
 
 const StickFigure = preload("res://scripts/stick_figure.gd")
 const Court = preload("res://scripts/court.gd")
@@ -17,6 +18,7 @@ const Moves = preload("res://scripts/player/moves.gd")
 const Shooting = preload("res://scripts/player/shooting.gd")
 const Dribble = preload("res://scripts/player/dribble.gd")
 const Guarding = preload("res://scripts/player/guarding.gd")
+const Stamina = preload("res://scripts/player/stamina.gd")
 
 enum State { NORMAL, SHOOTING, CONTEST, STEAL, PASSING }
 
@@ -135,6 +137,7 @@ var screen_t := 0.0         # > 0 while this player is setting a screen
 var screen_set := false
 var screen_spot := Vector3.ZERO
 var roll_t := 0.0           # rolling to the rim after the screen
+var lane_t := 0.0           # seconds in the lane on offence (three seconds)
 var alley_t := 0.0          # > 0 while running to catch an alley-oop lob
 var alley_spot := Vector3.ZERO
 
@@ -157,12 +160,17 @@ var _catch_t := 1.0
 var dribble_floor_u := 0.42   # phase of the bounce when the ball hits the floor
 var dribble_palm_dy := 0.0   # how far above the ball the dribbling palm waits while the ball is free
 var dribble_free := false    # the dribble is out of the hand, bouncing in the physics engine
+var dribble_top := DRIBBLE_TOP   # this bounce's height at the hand (ball centre, body units)
+var dribble_chase := Vector3.ZERO   # the step toward a bounce coming up away from the hand (m/s)
+var dribble_reach := 0.0            # how hard the dribbling hand is reaching for the bounce (0-1)
+var ball_act := {}          # a shot or pass called with the dribble away: done once the hand has it
 var dribble_palm_at := Vector3.ZERO   # while it's away: where the palm waits for it (body units, as the ball centre it would hold)
 var _free_kind := ""         # "dribble" or "spin": what decides when the hand takes it back
 var _catch_off := Vector3.ZERO   # caught away from the pocket: the hand brings it in (body units)
 var _free_vel := Vector3.ZERO    # body velocity when the ball left the hand
 var _free_t := 0.0               # seconds the ball has been out of the hand
 var want_vel := Vector3.ZERO     # where the stick is taking the body this tick
+var face_want := 0.0             # the yaw update_facing is turning toward
 const FREE_DV := 1.3             # the most the body's velocity changes while the dribble is away
 var _settle_from := Vector2.ZERO   # where a move left the ball (lateral, forward), easing back to the pocket
 var _settle_t := 1.0
@@ -173,6 +181,12 @@ var _db_off := 0.0
 var _db_palm_off := 0.0
 
 var steal_cd := 0.0
+## Created in the move and jumpshot creator (scripts/creator/): base move ->
+## its dribble move layer, and the jumper (empty: the stock ones).
+var custom_moves := {}
+var custom_shot := {}
+var _custom_params := {}    # shot type -> SHOTS entry with the created jumper's timing
+var jumper_target := Vector3.INF   # a created jumper: where the hands take the ball (the ball rides the palm)
 ## Body types you pick from before the game. size scales the whole body
 ## (height, legs, reach), arm on top of that, speed and burst the legs.
 const BODIES := {
@@ -204,6 +218,12 @@ var body := "malcolm"
 var size := 1.0             # body scale against the standard figure
 var speed_k := 1.0
 var burst_k := 1.0
+var energy := 1.0           # stamina, 1 = fresh (scripts/player/stamina.gd)
+var held_t := 99.0          # seconds since this player caught the ball
+var from_pass := false      # the ball he holds came to him on a pass (catch-and-shoot)
+var ball_still := false     # caught and not put on the floor yet: both hands on it, feet set (no travel)
+var shot_speed := 0.0       # how fast he was moving when the shot started
+var shot_cas := false       # this shot is a catch-and-shoot (off a pass, no dribble move)
 
 # the components
 var locomotion: Locomotion
@@ -211,6 +231,7 @@ var moves: Moves
 var shooting: Shooting
 var dribble: Dribble
 var guarding: Guarding
+var stamina: Stamina
 
 
 func _init() -> void:
@@ -219,6 +240,7 @@ func _init() -> void:
 	shooting = Shooting.new(self)
 	dribble = Dribble.new(self)
 	guarding = Guarding.new(self)
+	stamina = Stamina.new(self)
 
 
 func setup(p_team: int, p_idx: int, p_game, color: Color) -> void:
@@ -252,7 +274,37 @@ func held_ball_world() -> Vector3:
 
 
 func shot_params() -> Dictionary:
+	if _custom_params.has(shot_type):
+		return _custom_params[shot_type]
 	return SHOTS[shot_type]
+
+
+## Equips created moves and a jumpshot (AnimStore.equipped's format).
+func set_custom(eq: Dictionary) -> void:
+	custom_moves = eq.get("moves", {})
+	custom_shot = eq.get("shot", {})
+	_custom_params = {}
+	if custom_shot.is_empty():
+		return
+	# the jump and gather are the created jumper's, scaled from the stock
+	# jumper's so a stepback or a fade keeps its own feel
+	for kind in shooting.JUMP_SHOTS:
+		var sp: Dictionary = SHOTS[kind].duplicate()
+		sp["vy"] = float(sp["vy"]) * float(custom_shot["jump"]) / float(SHOTS["JUMPER"]["vy"])
+		sp["jump_at"] = float(sp["jump_at"]) * float(custom_shot["gather"]) / float(SHOTS["JUMPER"]["jump_at"])
+		_custom_params[kind] = sp
+
+
+## The created jumper when this shot uses it, else empty.
+func custom_jumper() -> Dictionary:
+	return custom_shot if _custom_params.has(shot_type) else {}
+
+
+## How long a timed move lasts: a created hesitation sets its own.
+func move_duration(kind: String) -> float:
+	if custom_moves.has(kind) and kind == "HESITATION":
+		return float(custom_moves[kind]["dur"])
+	return MOVES[kind]["t"]
 
 
 func is_one_hand_shot() -> bool:
@@ -298,6 +350,8 @@ func dribble_hand() -> float:
 func on_catch(world_pos: Vector3) -> void:
 	_catch_local = to_local(world_pos) / size
 	_catch_t = 0.0
+	held_t = 0.0
+	ball_still = true
 	_settle_t = 1.0
 	dribble_phase = 0.0
 	crossing = false
@@ -381,6 +435,7 @@ func sim(dt: float, inp) -> void:
 	_buffer_t = maxf(0.0, _buffer_t - dt)
 	last_move_t += dt
 	_down_tap_t += dt
+	held_t += dt
 	alley_t = maxf(0.0, alley_t - dt)
 	if screen_t > 0.0:
 		screen_t -= dt
@@ -446,6 +501,11 @@ func sim(dt: float, inp) -> void:
 			if state_t >= 0.28:
 				set_state(State.NORMAL)
 
+	# a caught ball stays in the hands until he puts it on the floor: moving,
+	# a dribble move or posting up starts the dribble
+	if ball_still and (not has_ball() or move3.length() > 0.2 or inp.stick_flick.length() > 0.5 \
+			or inp.cross_pressed or inp.stick_spin or posting or protecting or state == State.SHOOTING):
+		ball_still = false
 	if has_ball() and state == State.NORMAL:
 		if posting:
 			moves.read_post_moves(inp, move3)
@@ -453,7 +513,7 @@ func sim(dt: float, inp) -> void:
 			moves.read_dribble_moves(inp, move3)
 
 	# movement
-	var speed := (SPRINT_SPEED if inp.sprint else RUN_SPEED) * speed_k
+	var speed := (SPRINT_SPEED if inp.sprint else RUN_SPEED) * speed_k * stamina.speed_mult()
 	if has_ball():
 		speed *= 0.92
 	if protecting:
@@ -463,6 +523,8 @@ func sim(dt: float, inp) -> void:
 	elif hands_up:
 		speed *= 0.85
 	var target := move3 * speed
+	if ball_still and has_ball():
+		target = Vector3.ZERO      # holding it: feet stay put (pivoting only)
 	var accel := ACCEL
 	var free_run := true        # normal running uses momentum; set moves don't
 	if posting:
@@ -489,7 +551,10 @@ func sim(dt: float, inp) -> void:
 			accel = 30.0         # then explode
 		free_run = false
 	elif move_kind == "SPIN":
-		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9 * speed_k
+		# round the planted foot first, then out the new way
+		var k := clampf(move_t / float(MOVES["SPIN"]["t"]), 0.0, 1.0)
+		target = (move3 if move3.length() > 0.2 else forward_vec()) * RUN_SPEED * 0.9 * speed_k \
+			* lerpf(0.3, 1.0, smoothstep(0.4, 0.8, k))
 		accel = 14.0
 		free_run = false
 	elif move_kind == "POST SPIN":
@@ -532,6 +597,8 @@ func sim(dt: float, inp) -> void:
 		# the ball is on its way to the floor and back: the body can't cut or
 		# stop away from it until it's back in the hand
 		vel = _free_vel + (vel - _free_vel).limit_length(FREE_DV)
+		# and on its way back up he goes to meet it
+		vel += dribble_chase
 	pos += vel * dt
 	pos.x = clampf(pos.x, -Court.HALF_L - 0.8, Court.HALF_L + 0.8)
 	pos.z = clampf(pos.z, -Court.HALF_W - 0.8, Court.HALF_W + 0.8)
@@ -557,6 +624,7 @@ func sim(dt: float, inp) -> void:
 				land_t = 0.08 + 0.14 * minf(_air_peak, 1.0)
 			_air_peak = 0.0
 
+	stamina.update(dt)
 	moves.update_move_timer(dt)
 	locomotion.update_facing(dt)
 	sync_transform()
@@ -588,6 +656,19 @@ func contest_jump() -> void:
 
 func begin_shot(kind: String, by_stick: bool) -> void:
 	shooting.begin_shot(kind, by_stick)
+
+
+## The hand has the bounce back: a shot or pass called while it was away goes now.
+func ball_acts_on_catch() -> void:
+	var a := ball_act
+	ball_act = {}
+	if a.is_empty() or game.sim_time - float(a["at"]) > 0.6 or state != State.NORMAL:
+		return
+	if a["kind"] == "shot":
+		shooting.begin_shot(a["shot"], a["stick"])
+	elif game.do_pass(self, a["target"], a["dir"], a["pass"]):
+		posting = false
+		set_state(State.PASSING)
 
 
 func jump_time() -> float:

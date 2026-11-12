@@ -10,6 +10,8 @@ const Court = preload("res://scripts/court.gd")
 const HANG_TIME := 0.55
 const GREEN_TIME_K := 1.15  # release lands just after the top of the jump
 const FAKE_TIME := 0.15     # let go of the shot before this and it's a pump fake
+const JUMP_SHOTS := ["JUMPER", "RHYTHM SHOT", "STEPBACK", "FADEAWAY", "HOP SHOT", "SPIN JUMPER",
+	"POST FADE", "POST HOP"]
 const NO_FAKE := ["DUNK", "POST DUNK", "ALLEY-OOP", "HOP SHOT", "HOP LAYUP", "POST HOP", "SPIN JUMPER", "DROP STEP"]
 
 var p: Player
@@ -111,17 +113,23 @@ func start_shot_stick(inp, _move3: Vector3, stick: Vector3) -> void:
 
 
 func begin_shot(kind: String, by_stick: bool) -> void:
+	if p.dribble_free:
+		# the ball is on its bounce: he can only go up with it once it's in his hand
+		p.ball_act = {"kind": "shot", "shot": kind, "stick": by_stick, "at": p.game.sim_time}
+		return
 	p.set_state(Player.State.SHOOTING)
 	p.shot_type = kind
 	p.shot_by_stick = by_stick
 	p.tap_release = false
 	var sp := p.shot_params()
 	var jump_at: float = sp["jump_at"] + (0.14 if p._step_motion else 0.0)
-	p.meter_time = (jump_at + sp["vy"] / Player.GRAVITY * GREEN_TIME_K) / p.game.GREEN_CENTER
+	p.meter_time = (jump_at + sp["vy"] / Player.GRAVITY * green_time_k()) / p.game.GREEN_CENTER
 	p.shot_fill = 0.0
 	p.shot_released = false
 	p.shot_jumped = false
 	p.shot_contact = 0.0
+	p.shot_speed = Vector2(p.vel.x, p.vel.z).length()
+	p.shot_cas = p.from_pass and p.held_t < 1.2 and p.last_move_t > p.held_t
 	p.ai_release_at = p.game.GREEN_CENTER - 0.02 + randfn(0.0, p.skill_sigma)
 	p._gather_from = p.ball_local
 	p.crossing = false
@@ -132,6 +140,13 @@ func begin_shot(kind: String, by_stick: bool) -> void:
 	p.posting = false
 	p.protecting = false
 	p.game.on_shot_start(p)
+
+
+## Where in the jump the green release is (1 = the top): a created jumper
+## sets its own release point.
+func green_time_k() -> float:
+	var cj := p.custom_jumper()
+	return float(cj["release_at"]) if not cj.is_empty() else GREEN_TIME_K
 
 
 func jump_time() -> float:
@@ -189,12 +204,14 @@ func update_shot(inp, shoot_edge: bool, stick_on: bool) -> void:
 		p.shot_type = "SPIN JUMPER"
 		p.state_t = 0.0
 		var sp := p.shot_params()
-		p.meter_time = (float(sp["jump_at"]) + float(sp["vy"]) / Player.GRAVITY * GREEN_TIME_K) / p.game.GREEN_CENTER
+		p.meter_time = (float(sp["jump_at"]) + float(sp["vy"]) / Player.GRAVITY * green_time_k()) / p.game.GREEN_CENTER
 		p.ai_release_at = p.game.GREEN_CENTER - 0.02 + randfn(0.0, p.skill_sigma)
 		return
 	if not p.shot_jumped and not p.shot_released and p.state_t >= jt:
 		p.shot_jumped = true
 		p.vy = p.shot_params()["vy"]
+		if p.vy > 0.0:
+			p.stamina.spend(p.stamina.JUMP_COST)
 		if p.shot_type == "FADEAWAY" or p.shot_type == "POST FADE":
 			p.vel = -p.hoop_dir() * 2.4
 	var holding: bool = stick_on if p.shot_by_stick else inp.shoot
@@ -249,4 +266,7 @@ func set_point() -> Vector3:
 			return Vector3(0.14 * h, 2.02, 0.34)
 		"HOOK", "POST HOOK":
 			return Vector3(0.5 * h, 2.2, -0.02)
+	var cj := p.custom_jumper()
+	if not cj.is_empty():
+		return cj["ball_release"]
 	return Vector3(0.1, 1.98, 0.18)

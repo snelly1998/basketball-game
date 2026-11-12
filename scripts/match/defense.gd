@@ -77,6 +77,8 @@ func hand_contacts() -> void:
 				var nv2 := _bounce(g.ball.vel, leg["v"], leg["n"], 0.55, 0.25)
 				if OS.get_environment("LEG_DEBUG") != "":
 					print("    leg %s: ball %.2f,%.2f,%.2f  def-hold %.2f  ball-def %.2f  ball-hold %.2f  phase %.2f  legv %.1f" % [leg["part"], bp.x, bp.y, bp.z, Geom.flat_dist(p.pos, h.pos), Geom.flat_dist(bp, p.pos), Geom.flat_dist(bp, h.pos), h.dribble_phase, leg["v"].length()])
+					var rel := Vector3(p.pos.x - h.pos.x, 0.0, p.pos.z - h.pos.z)
+					print("      hv %.1f (into %.1f) dv %.1f (into %.1f) held %.1f move '%s' cross %s side %.0f lat %.2f fwd %.2f dstate %d" % [Vector2(h.vel.x, h.vel.z).length(), h.vel.dot(rel.normalized()), Vector2(p.vel.x, p.vel.z).length(), -p.vel.dot(rel.normalized()), h.held_t, h.move_kind, h.crossing, h.dribble_side, rel.dot(h.right_vec()), rel.dot(h.forward_vec()), p.state])
 				_knock_loose(h, p, nv2, "OFF THE LEG!" if leg["part"] != "foot" else "OFF THE FOOT!")
 				g.ball.position = leg["at"] + leg["n"] * (Ball.R + leg["r"] + 0.005)
 				return

@@ -63,6 +63,9 @@ func start_scenario(name: String) -> void:
 	if name == "one_on_one":
 		_one_on_one_setup()
 		return
+	if name == "off_ball" or name == "on_ball":
+		_off_ball_setup(name == "on_ball")
+		return
 	if not name in ["block_layup", "solo_layup", "solo_dunk", "solo_jumper", "contest_jumper", "foul_layup", "foul_jumper"]:
 		return
 	var s := float(g.attack_side(0))
@@ -116,6 +119,99 @@ func start_scenario(name: String) -> void:
 				p.pos = Vector3(-hx * 0.55, 0.0, (k - 4.5) * 1.4)
 				p.sync_transform()
 				k += 1
+
+
+## off_ball: one player without the ball runs a fixed route of jogs, stops,
+## cuts, reversals and sprints near centre court, and his man shadows him
+## facing the ball (so he slides and backpedals). The ball handler stands
+## with it far off; everyone else waits at the other end. For looking at the
+## motion matching (--mm=off shows the old loop blends on the same route).
+## on_ball: the same route with the ball, his man guarding it.
+const OFF_BALL_ROUTE := [
+	# seconds, stick (court x, z), sprint
+	[1.5, Vector2.ZERO, false],
+	[2.0, Vector2(1, 0), false],
+	[1.0, Vector2.ZERO, false],
+	[1.2, Vector2(0, 1), true],
+	[1.4, Vector2(0, -1), true],
+	[1.0, Vector2.ZERO, false],
+	[2.0, Vector2(-0.35, 0.3), false],
+	[1.8, Vector2(-1, 0), true],
+	[0.9, Vector2(0.7, -0.7), false],
+	[1.2, Vector2.ZERO, false],
+]
+
+
+func _off_ball_setup(with_ball: bool) -> void:
+	g.possession.reset_positions(0)
+	var holder = g.teams[0][0]
+	var runner = g.teams[0][1]
+	var shadow = g.teams[1][1]
+	var k := 0
+	for p in g.players:
+		if p != holder and p != runner and p != shadow:
+			p.pos = Vector3(-11.0, 0.0, (k - 3.0) * 1.6)
+			p.sync_transform()
+			k += 1
+	holder.pos = Vector3(9.0, 0.0, 5.5)
+	holder.sync_transform()
+	runner.pos = Vector3(-5.0, 0.0, -3.5)
+	runner.facing = PI * 0.5
+	runner.sync_transform()
+	shadow.pos = runner.pos + Vector3(1.4, 0.0, 0.4)
+	shadow.facing = -PI * 0.5
+	shadow.sync_transform()
+	g.possession.inbound(0, holder.pos)
+	if with_ball:
+		holder.pos = Vector3(-11.0, 0.0, 6.0)
+		holder.sync_transform()
+		g.possession.inbound(0, runner.pos)
+		holder = runner
+	g.grace = 99.0
+	g._sc = {"off_ball": true, "t": 0.0, "holder": holder, "runner": runner, "shadow": shadow}
+
+
+func _scenario_off_ball(inputs: Dictionary, dt: float) -> void:
+	g._sc["t"] += dt
+	for p in g.players:
+		var q = inputs[p]
+		q.move = Vector2.ZERO
+		q.sprint = false
+		q.jump_pressed = false
+		q.steal_pressed = false
+		q.hands_up = false
+		q.shoot = false
+		q.pass_pressed = false
+		q.stick_flick = Vector2.ZERO
+		q.shot_stick = Vector2.ZERO
+		q.screen = false
+	if OS.get_environment("MM_TAKES") != "" and Engine.get_physics_frames() % 15 == 0:
+		for p in [g._sc["runner"], g._sc["shadow"]]:
+			if p.rig._mm != null:
+				print("t=%.2f %s %s" % [g._sc["t"], p.name, p.rig._mm.take_name()])
+	var total := 0.0
+	for leg in OFF_BALL_ROUTE:
+		total += leg[0]
+	var t: float = fmod(g._sc["t"], total)
+	var ri = inputs[g._sc["runner"]]
+	for leg in OFF_BALL_ROUTE:
+		if t < leg[0]:
+			ri.move = (leg[1] as Vector2).limit_length(1.0)
+			ri.sprint = leg[2]
+			break
+		t -= leg[0]
+	# his man stays between him and the ball, a step off
+	var r = g._sc["runner"]
+	var hp: Vector3 = g._sc["holder"].pos
+	var spot: Vector3 = r.pos + (hp - r.pos).normalized() * 1.3
+	if g._sc["holder"] == r:
+		# on the ball: between him and the rim, a step and a half off
+		var hoop := g.hoop_of(0)
+		spot = r.pos + (Vector3(hoop.x, 0.0, hoop.z) - r.pos).normalized() * 1.5
+	var sh = g._sc["shadow"]
+	var to := Vector2(spot.x - sh.pos.x, spot.z - sh.pos.z)
+	inputs[sh].move = to.normalized() * clampf(to.length() * 1.5, 0.0, 1.0) if to.length() > 0.1 else Vector2.ZERO
+	inputs[sh].sprint = to.length() > 2.0
 
 
 ## one_on_one: a guard with the ball at the top against one defender, both
@@ -177,6 +273,9 @@ func _scenario_one(inputs: Dictionary, dt: float) -> void:
 
 func scenario_inputs(inputs: Dictionary, dt: float) -> void:
 	if g._sc.is_empty():
+		return
+	if g._sc.has("off_ball"):
+		_scenario_off_ball(inputs, dt)
 		return
 	if g._sc.has("one"):
 		_scenario_one(inputs, dt)
