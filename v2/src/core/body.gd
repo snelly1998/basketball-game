@@ -58,6 +58,10 @@ var _was_moving := false
 var _idle_cool := 0.0
 var _mw := Springs.F.new()          # moving weight 0..1
 var _run := Springs.F.new()         # run factor 0..1
+var _hz_eff := 1.0                  # step cycles per second actually used this tick
+var _lock_w := Springs.F.new()      # how much the steps follow the dribble 0..1
+var _hz_s := Springs.F.new()
+var _lock_n := 1.0                  # gait cycles per dribble: 1 running, 0.5 walking
 
 # --- trunk state ---
 var _crouch := Springs.F.new()
@@ -125,6 +129,10 @@ func place(pos: Vector3, yaw: float) -> void:
 	_poff.reset(Vector3.ZERO)
 	_mw.reset(0.0)
 	_run.reset(0.0)
+	_lock_w.reset(0.0)
+	_lock_n = 1.0
+	_hz_eff = 1.0
+	_hz_s.reset(_hz(0.0))
 	_land.reset(0.0)
 	_acc = Vector3.ZERO
 	_pvel = Vector3.ZERO
@@ -189,23 +197,23 @@ func solve(pos: Vector3, vel: Vector3, yaw: float, cmd: PoseCmd, dt: float) -> v
 	if air:
 		pass  # feet are placed after the hips are known
 	else:
-		_ground_feet(pos, fv, speed, yaw, hw, cmd.stagger * s, dt)
+		_ground_feet(pos, fv, speed, yaw, hw, cmd.stagger * s, cmd, dt)
 
 	# ---------------- hips ----------------
 	var fa := _acc.dot(f)
 	var la := _acc.dot(r)
-	var pitch_t := 0.03 + 0.024 * speed * (1.0 if fv.dot(f) >= 0.0 else -0.4) + clampf(fa * 0.012, -0.12, 0.2) \
+	var pitch_t := 0.03 + 0.032 * speed * (1.0 if fv.dot(f) >= 0.0 else -0.4) + clampf(fa * 0.012, -0.12, 0.2) \
 		+ crouch * 0.42 + cmd.lean + reach_lean
 	if air:
 		pitch_t = 0.04 + cmd.lean
 	var pitch := _lean.step(pitch_t, 0.09, dt)
-	var roll := _roll.step(clampf(la * 0.012, -0.16, 0.16) + cmd.roll, 0.10, dt)
+	var roll := _roll.step(clampf(la * 0.015, -0.2, 0.2) + cmd.roll, 0.10, dt)
 	var twist_gait := 0.0
 	var bob := 0.0
 	var sway := 0.0
 	var duty := _duty(speed)
 	if not air:
-		twist_gait = 0.13 * cos(TAU * phase) * mw
+		twist_gait = lerpf(0.11, 0.17, run) * cos(TAU * phase) * mw
 		var bk := lerpf(1.0, -1.0, run)
 		bob = (0.018 + 0.022 * run) * s * bk * cos(2.0 * TAU * (phase - duty * 0.5)) * mw
 		sway = -0.022 * s * sin(TAU * (phase - duty * 0.5)) * mw * (1.0 - run * 0.5)
@@ -238,7 +246,7 @@ func solve(pos: Vector3, vel: Vector3, yaw: float, cmd: PoseCmd, dt: float) -> v
 	var pyaw := yaw + twist_gait
 	var pf := MathX.fwd(pyaw)
 	var pr := MathX.right(pyaw)
-	var cyaw := yaw + tw - twist_gait * 0.9
+	var cyaw := yaw + tw - twist_gait * 1.05
 	cf = MathX.fwd(cyaw)
 	cr = MathX.right(cyaw)
 	var sdir := (up * cos(pitch) + f * sin(pitch) + r * sin(roll)).normalized()
@@ -253,6 +261,13 @@ func solve(pos: Vector3, vel: Vector3, yaw: float, cmd: PoseCmd, dt: float) -> v
 	var cr_t := (cr - sdir * cr.dot(sdir)).normalized()
 	j[SH_L] = j[CHEST] + sh_drop - cr_t * sh_w
 	j[SH_R] = j[CHEST] + sh_drop + cr_t * sh_w
+	if cmd.ball_side != 0 and not air:
+		# the dribbling shoulder rolls down and forward over the ball
+		var dip := (cf * 0.035 - up * 0.03) * s * (0.5 + 0.5 * mw)
+		if cmd.ball_side < 0:
+			j[SH_L] += dip
+		else:
+			j[SH_R] += dip
 	var hip_c := pel - up * hip_drop
 	var pr_t := (pr + up * sin(roll) * 0.3).normalized()
 	# the hip over the swinging leg drops a touch
@@ -392,12 +407,44 @@ func _duty(speed: float) -> float:
 
 
 func _hz(speed: float) -> float:
-	return clampf(0.80 + 0.155 * speed / s, 0.85, 2.05)
+	return clampf(0.84 + 0.19 * speed / s, 0.85, 2.25)
 
 
-func _ground_feet(pos: Vector3, fv: Vector3, speed: float, yaw: float, hw: float, stagger: float, dt: float) -> void:
+## Stride cycles per second a free runner would take at this speed.
+func natural_hz(speed: float) -> float:
+	return _hz(speed)
+
+
+## Step rate for this tick: the natural cadence, pulled onto the dribble so the
+## ball hits the floor in rhythm with the feet (one bounce a stride running,
+## one a step walking).
+func _gait_hz(speed: float, cmd: PoseCmd, dt: float) -> float:
+	var nat := _hz(speed)
+	var want := 0.0
+	if cmd.gait_lock_hz > 0.0 and speed > 0.6 * s:
+		want = 1.0
+	var w := _lock_w.step(want, 0.12, dt)
+	if w <= 0.001 or cmd.gait_lock_hz <= 0.0:
+		return nat
+	# one bounce per stride or per step, whichever is closer to the natural cadence
+	var r1 := nat / cmd.gait_lock_hz
+	if _lock_n == 1.0 and r1 < 0.68:
+		_lock_n = 0.5
+	elif _lock_n == 0.5 and r1 > 0.78:
+		_lock_n = 1.0
+	var span := 1.0 if _lock_n == 1.0 else 0.5
+	var lock := cmd.gait_lock_hz * _lock_n
+	var target := fposmod(cmd.gait_lock_phase + _lock_n * cmd.gait_lock_u, span)
+	var err := wrapf(target - fposmod(phase, span), -span * 0.5, span * 0.5)
+	var hz := lock + clampf(err * 2.5, -0.3, 0.3) * lock
+	hz = clampf(hz, nat * 0.86, nat * 1.3)
+	return lerpf(nat, hz, w)
+
+
+func _ground_feet(pos: Vector3, fv: Vector3, speed: float, yaw: float, hw: float, stagger: float, cmd: PoseCmd, dt: float) -> void:
 	var moving := speed > 0.4
-	var hz := _hz(speed)
+	var hz := _hz_s.step(_gait_hz(speed, cmd, dt), 0.06, dt)
+	_hz_eff = hz
 	var duty := _duty(speed)
 	var run := _run.x
 	if moving and not _was_moving:
@@ -427,10 +474,10 @@ func _ground_feet(pos: Vector3, fv: Vector3, speed: float, yaw: float, hw: float
 			var far := off.length() > 0.70 * s or absf(off.dot(r)) > 0.52 * s
 			if moving:
 				if ph >= duty and ph < duty + 0.2:
-					_lift(i, (1.0 - ph) / hz, lerpf(0.07, 0.30, run) * s)
+					_lift(i, (1.0 - ph) / hz, lerpf(0.07, 0.36, run) * s)
 				elif far and ph < duty:
 					phase = fposmod(phase + (duty - ph), 1.0)
-					_lift(i, (1.0 - duty) / hz, lerpf(0.07, 0.30, run) * s)
+					_lift(i, (1.0 - duty) / hz, lerpf(0.07, 0.36, run) * s)
 			else:
 				var err := MathX.flat_dist(foot[i], home) + absf(wrapf(foot_yaw[i] - home_yaw, -PI, PI)) * 0.22
 				if far:
@@ -453,7 +500,10 @@ func _ground_feet(pos: Vector3, fv: Vector3, speed: float, yaw: float, hw: float
 					leadv *= lim / ll
 				target = home + leadv
 			sw_to[i] = sw_to[i].lerp(target, MathX.k(22.0, dt))
-			var e := MathX.smooth(st)
+			var stc := clampf(st, 0.0, 1.0)
+			# running: the foot lingers behind as the heel kicks up, then the
+			# knee drives it through and it reaches out for the floor
+			var e := MathX.smooth(lerpf(stc, pow(stc, 1.25), run))
 			var p := sw_from[i].lerp(sw_to[i], e)
 			# a foot never crosses to the other side of the other foot
 			var o := 1 - i
@@ -461,11 +511,14 @@ func _ground_feet(pos: Vector3, fv: Vector3, speed: float, yaw: float, hw: float
 			var gap := maxf(0.15 * s, hw * 1.1)
 			if lat < gap:
 				p += r * side * (gap - lat)
-			p.y = sw_lift[i] * sin(PI * pow(clampf(st, 0.0, 1.0), 0.8))
+			# the lift peaks early (sooner when running) but leaves the floor
+			# at a finite speed, so the ankle never snaps up at toe-off
+			var kp := lerpf(0.3, 0.6, run)
+			p.y = sw_lift[i] * sin(PI * (stc + kp * stc * (1.0 - stc)))
 			foot[i] = p
 			foot_yaw[i] = sw_yaw0[i] + wrapf(home_yaw - sw_yaw0[i], -PI, PI) * e
 			# toes down as the foot leaves, toes up before it lands
-			foot_pitch[i] = lerpf(0.9, -0.25, MathX.smooth(st)) * sin(PI * clampf(st, 0.0, 1.0)) * (0.4 + 0.6 * run)
+			foot_pitch[i] = lerpf(0.9 + 0.5 * run, -0.25, MathX.smooth(st)) * sin(PI * stc) * (0.4 + 0.6 * run)
 			if st >= 1.0:
 				p.y = 0.0
 				foot[i] = p
