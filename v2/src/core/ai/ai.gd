@@ -110,8 +110,10 @@ func think(p: Player, dt: float) -> void:
 		return
 	if m.phase == Match.Ph.SCORED and m.ph_t > 0.2 and p.can_celebrate():
 		# most CPU shooters celebrate a green; the pick is random
-		if m.rng.randf() < 0.75:
-			p.inp.celebrate = 1 + m.rng.randi() % 4
+		if p.celeb_pref != 0:
+			p.inp.celebrate = p.pick_celeb()
+		elif m.rng.randf() < 0.75:
+			p.inp.celebrate = 1 + m.rng.randi() % Player.CELEB_COUNT
 		else:
 			p.celeb_used = true
 	if m.phase == Match.Ph.DEAD or m.phase == Match.Ph.OVER or m.phase == Match.Ph.SCORED:

@@ -14,7 +14,7 @@ var screen := false           # call for a screen
 var switch_btn := false
 var pass_to := -1             # explicit pass target (CPU, icon pass)
 var cam_toggle := false
-var celebrate := 0            # 1..4: a celebration after a green (0 none)
+var celebrate := 0            # 1..10: a celebration after a green (0 none)
 
 
 func clear() -> void:

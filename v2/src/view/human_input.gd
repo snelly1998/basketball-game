@@ -20,7 +20,7 @@ static func help_lines() -> Array[String]:
 		"DRIBBLE MOVES  Arrow keys      Right stick  (sprint + side = hop)",
 		"DEFEND STANCE  C               LT",
 		"CALL SCREEN    F               B / Circle",
-		"CELEBRATE      1-4 / arrows    D-pad        (after a green)",
+		"CELEBRATE      1-9, 0 / arrows D-pad        (after a green)",
 		"CAMERA         V               Back / Select",
 		"PAUSE          Esc             Start",
 	]
@@ -53,8 +53,9 @@ func read(right: Vector3, up: Vector3) -> InputFrame:
 	f.stance = Input.is_physical_key_pressed(KEY_C)
 	f.screen = Input.is_physical_key_pressed(KEY_F)
 	var cel := 0
-	for k in 4:
-		if Input.is_physical_key_pressed(KEY_1 + k):
+	for k in 10:
+		# keys 1-9 then 0 for the tenth
+		if Input.is_physical_key_pressed(KEY_1 + k if k < 9 else KEY_0):
 			cel = k + 1
 	var cam := Input.is_physical_key_pressed(KEY_V)
 	var pause := Input.is_physical_key_pressed(KEY_ESCAPE)

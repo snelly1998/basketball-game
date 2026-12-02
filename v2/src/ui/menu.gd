@@ -15,6 +15,8 @@ var away := ["T", "T", "M", "M", "L"]
 var min_i := 2
 var diff_i := 1
 var zone := false
+var fx_i := 0                 # green effect: 0 random, then Player.FX_NAMES
+var celeb_i := 0              # celebration: 0 pick with buttons, 1 random, then Player.CELEB_NAMES
 var row := 0
 var col := 0
 var help := false
@@ -95,7 +97,7 @@ func _process(dt: float) -> void:
 		_join_screen(e_up, e_down, e_left or e_right, e_ok, e_back)
 		queue_redraw()
 		return
-	var rows := 10
+	var rows := 12
 	if e_up:
 		row = (row + rows - 1) % rows
 	if e_down:
@@ -128,9 +130,15 @@ func _process(dt: float) -> void:
 			if dx != 0 or e_ok:
 				zone = not zone
 		8:
+			if dx != 0 or e_ok:
+				fx_i = (fx_i + (dx if dx != 0 else 1) + Player.FX_COUNT + 1) % (Player.FX_COUNT + 1)
+		9:
+			if dx != 0 or e_ok:
+				celeb_i = (celeb_i + (dx if dx != 0 else 1) + Player.CELEB_COUNT + 2) % (Player.CELEB_COUNT + 2)
+		10:
 			if e_ok:
 				help = true
-		9:
+		11:
 			if e_ok:
 				get_tree().quit()
 	queue_redraw()
@@ -240,7 +248,7 @@ func _draw() -> void:
 	if joining:
 		_draw_join(W, u)
 		return
-	var labels := ["PLAY", "HOST ONLINE GAME", "JOIN ONLINE GAME", "HOME FIVE", "AWAY FIVE", "QUARTER LENGTH", "DIFFICULTY", "CPU DEFENSE", "CONTROLS", "QUIT"]
+	var labels := ["PLAY", "HOST ONLINE GAME", "JOIN ONLINE GAME", "HOME FIVE", "AWAY FIVE", "QUARTER LENGTH", "DIFFICULTY", "CPU DEFENSE", "GREEN EFFECT", "CELEBRATION", "CONTROLS", "QUIT"]
 	var x := W * 0.5 - 330 * u
 	var y2 := 215.0 * u
 	for i in labels.size():
@@ -266,10 +274,17 @@ func _draw() -> void:
 				_txt(Vector2(vx, y2), DIFFS[diff_i][0], int(30 * u), c)
 			7:
 				_txt(Vector2(vx, y2), "2-3 ZONE" if zone else "MAN TO MAN", int(30 * u), c)
-		y2 += 56.0 * u
+			8:
+				_txt(Vector2(vx, y2), "RANDOM" if fx_i == 0 else Player.FX_NAMES[fx_i - 1], int(30 * u), c)
+			9:
+				var cn: String = "PICK WITH 1-9, 0" if celeb_i == 0 else ("RANDOM" if celeb_i == 1 else Player.CELEB_NAMES[celeb_i - 1])
+				_txt(Vector2(vx, y2), cn, int(30 * u), c)
+		y2 += 50.0 * u
 	var hint := "Up / Down: choose     Left / Right: change     Enter / A: select"
 	if status != "":
 		_txt(Vector2(W * 0.5, 185 * u), status, int(22 * u), Color(1.0, 0.8, 0.4), HORIZONTAL_ALIGNMENT_CENTER, W)
+	if row == 8 or row == 9:
+		hint = "Your look and your celebration after a green are separate: mix any two."
 	if row == 1:
 		hint = "You host and play for HOME. Friends join with your address; the CPU plays every other spot."
 	if row == 3 or row == 4:

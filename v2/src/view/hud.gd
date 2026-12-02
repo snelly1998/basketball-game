@@ -9,6 +9,8 @@ var alpha := 1.0
 var show_help := false
 var paused := false
 var net_text := ""
+var caption_fx := ""          # --captions: which green effect and celebration are playing
+var caption_celeb := ""
 var names := ["HOME", "AWAY"]
 var cols := [Color(0.25, 0.55, 1.0), Color(0.95, 0.25, 0.2)]
 var _font: Font
@@ -121,7 +123,13 @@ func _draw() -> void:
 			var hp := rig.joint(cp.idx, Body.HEAD, alpha) + Vector3.UP * 0.45
 			if not cam.is_position_behind(hp):
 				var hs := cam.unproject_position(hp)
-				_txt(hs, "CELEBRATE: 1-4 / D-PAD", int(15 * u), Color(0.35, 1.0, 0.5), HORIZONTAL_ALIGNMENT_CENTER, 360 * u)
+				_txt(hs, "CELEBRATE: 1-9, 0 / D-PAD", int(15 * u), Color(0.35, 1.0, 0.5), HORIZONTAL_ALIGNMENT_CENTER, 360 * u)
+
+	if caption_fx != "" or caption_celeb != "":
+		var cy := size.y - 96 * u
+		draw_rect(Rect2(W * 0.5 - 420 * u, cy - 50 * u, 840 * u, 116 * u), Color(0, 0, 0, 0.6))
+		_txt(Vector2(W * 0.5, cy), caption_fx, int(40 * u), Color(0.45, 1.0, 0.55), HORIZONTAL_ALIGNMENT_CENTER, 840 * u)
+		_txt(Vector2(W * 0.5, cy + 48 * u), caption_celeb, int(40 * u), Color(1.0, 0.92, 0.45), HORIZONTAL_ALIGNMENT_CENTER, 840 * u)
 
 	if net_text != "":
 		_txt(Vector2(16 * u, size.y - 18 * u), net_text, int(16 * u), Color(0.75, 0.82, 0.95, 0.9), HORIZONTAL_ALIGNMENT_LEFT, 900 * u)

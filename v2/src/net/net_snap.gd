@@ -120,7 +120,7 @@ static func pack_input(f: InputFrame) -> PackedByteArray:
 		if flags[i]:
 			bits |= 1 << i
 	b.put_u8(bits)
-	b.put_u8(clampi(f.celebrate, 0, 4))
+	b.put_u8(clampi(f.celebrate, 0, Player.CELEB_COUNT))
 	return b.data_array
 
 

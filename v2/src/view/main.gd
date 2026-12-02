@@ -6,6 +6,10 @@ var m: Match
 var court: CourtView
 var rig: RigView
 var ball_view: BallView
+var green_fx: GreenFx
+var fx_pref := -1             # green effect for your team (-1 random)
+var celeb_pref := 0           # celebration for your team (0 pick with buttons, -1 random)
+var captions := false         # --captions: name the effect and celebration on screen
 var cam := Camera3D.new()
 var hud: Hud
 var sfx: Sfx
@@ -97,6 +101,12 @@ func _ready() -> void:
 			direct = true
 		elif a.begins_with("--side="):
 			_arg_side = int(a.substr(7))
+		elif a.begins_with("--fx="):
+			fx_pref = int(a.substr(5))
+		elif a.begins_with("--celeb="):
+			celeb_pref = int(a.substr(8))
+		elif a == "--captions":
+			captions = true
 		elif a == "--net-bot":
 			_net_bot = true
 		elif a == "--join-screen":
@@ -160,6 +170,8 @@ func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool
 	away = a
 	minutes = mins
 	difficulty = diff
+	fx_pref = menu.fx_i - 1
+	celeb_pref = 0 if menu.celeb_i == 0 else (-1 if menu.celeb_i == 1 else menu.celeb_i - 1)
 	autoplay = false
 	menu.visible = false
 	hud.visible = true
@@ -249,6 +261,13 @@ func start_match() -> void:
 	rig = RigView.new()
 	add_child(rig)
 	rig.setup(bodies, limb, acc)
+	if green_fx != null:
+		green_fx.clear()
+		green_fx.queue_free()
+	green_fx = GreenFx.new()
+	add_child(green_fx)
+	green_fx.setup(rig)
+	_apply_green_prefs()
 	ball_view = BallView.new()
 	add_child(ball_view)
 	ball_view.snapshot(m.ball, true)
@@ -282,6 +301,15 @@ func start_match() -> void:
 		rig.snapshot(true)
 		rig.snapshot(true)
 		ball_view.snapshot(m.ball, true)
+
+
+## Green effect and celebration settings go to the people's team (or, when
+## watching, to everybody so a showcase uses them).
+func _apply_green_prefs() -> void:
+	for p in m.players:
+		if m.human_team < 0 or p.team == m.human_team:
+			p.fx_pref = fx_pref
+			p.celeb_pref = celeb_pref
 
 
 func _read_input() -> InputFrame:
@@ -352,6 +380,7 @@ func _play_events(list: Array) -> void:
 			"sfx":
 				sfx.play(e["name"], e["vol"])
 			"cut":
+				green_fx.clear()
 				_teleport = true
 				_fade_t = 0.35
 			"score":
@@ -361,6 +390,8 @@ func _play_events(list: Array) -> void:
 				ball_view.green_on = false
 				if e.get("green", false):
 					court.green_burst(e["sx"])
+					if e["by"] >= 0:
+						green_fx.scored(e["by"])
 					sfx.play("crowd", 1.0)
 					var by: int = e["by"]
 					if by >= 0:
@@ -370,8 +401,15 @@ func _play_events(list: Array) -> void:
 				ball_view.green_on = true
 				rig.glow[gb] = 1.0
 				sfx.play("green", 0.9 if gb == m.ctrl else 0.5)
+				var fx: int = e.get("fx", 0)
+				green_fx.start(gb, fx)
+				if captions:
+					hud.caption_fx = "GREEN EFFECT:  " + Player.FX_NAMES[fx]
+					hud.caption_celeb = ""
 			"celebrate":
 				sfx.play("crowd", 0.8)
+				if captions:
+					hud.caption_celeb = "CELEBRATION:  " + Player.CELEB_NAMES[e["kind"]]
 			"block":
 				hud.flash("BLOCKED", Color(1, 1, 1), 1.0)
 			"steal":
@@ -401,6 +439,7 @@ func _process(dt: float) -> void:
 	elif paused:
 		alpha = 1.0
 	rig.fade_glow(dt)
+	green_fx.step(dt, alpha)
 	rig.draw(alpha)
 	if ball_view.green_on and m.ball.state != Ball.St.SHOT:
 		ball_view.green_on = false
@@ -448,6 +487,9 @@ func _camera(dt: float) -> void:
 		target = rig.joint(h.idx, Body.PELVIS, hud.alpha)
 	if follow >= 0:
 		target = rig.joint(follow, Body.PELVIS, hud.alpha)
+	elif green_fx.focus >= 0 and m.phase == Match.Ph.SCORED:
+		# hold on the shooter while a green plays out
+		target = rig.joint(green_fx.focus, Body.PELVIS, hud.alpha)
 	target.y = 0.0
 	var kf := 1.0 if (_teleport or cam_arg.begins_with("close")) else MathX.k(3.2, dt)
 	_focus = _focus.lerp(target, kf)
@@ -480,5 +522,10 @@ func _camera(dt: float) -> void:
 	var kc := 1.0 if _teleport else MathX.k(5.0, dt)
 	_cam_pos = _cam_pos.lerp(pos, kc)
 	_cam_look = _cam_look.lerp(look, kc)
-	cam.position = _cam_pos
-	cam.look_at(_cam_look)
+	var shk := Vector3.ZERO
+	if green_fx.shake > 0.0:
+		var a := green_fx.shake * green_fx.shake * 0.12
+		var tt := Time.get_ticks_msec() * 0.001
+		shk = Vector3(sin(tt * 53.0), sin(tt * 61.0 + 1.0), 0.0) * a
+	cam.position = _cam_pos + shk
+	cam.look_at(_cam_look + shk * 0.5)
