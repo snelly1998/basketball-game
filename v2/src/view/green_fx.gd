@@ -276,7 +276,7 @@ func _flames_begin(r: Dictionary) -> void:
 	var list: Array = []
 	for n in FLAME_JOINTS:
 		var big: bool = n == Body.CHEST or n == Body.SPINE or n == Body.HEAD or n == Body.PELVIS
-		var f := _sparks(r, 34 if big else 18, 0.45 if big else 0.36, Color(0.92, 1.0, 0.55), Color(0.05, 0.85, 0.25), 0.26 if big else 0.17)
+		var f := _sparks(r, 34 if big else 18, 0.45 if big else 0.36, Color(0.92, 1.0, 0.55), Color(0.05, 0.85, 0.25), 0.34 if big else 0.22)
 		f.direction = Vector3.UP
 		f.spread = 18.0
 		f.initial_velocity_min = 0.4
@@ -540,16 +540,16 @@ func _fireworks_begin(r: Dictionary) -> void:
 		trail.initial_velocity_min = 0.3
 		trail.initial_velocity_max = 0.8
 		trail.gravity = Vector3(0, -1.0, 0)
-		var burst := _sparks(r, 90, 1.5, PALE, cols[i], 0.13, true)
+		var burst := _sparks(r, 110, 1.4, cols[i].lerp(PALE, 0.4), cols[i], 0.2, true)
 		burst.direction = Vector3.UP
 		burst.spread = 180.0
-		burst.initial_velocity_min = 3.4
-		burst.initial_velocity_max = 4.2
+		burst.initial_velocity_min = 2.6
+		burst.initial_velocity_max = 3.3
 		burst.gravity = Vector3(0, -2.2, 0)
 		burst.damping_min = 1.5
 		burst.damping_max = 2.0
 		var l := _light(r, cols[i], 8.0)
-		r["rockets"].append({"at": 0.05 + i * 0.28, "off": offs[i], "h": 4.4 + 0.5 * (i % 3), "trail": trail, "burst": burst, "light": l, "pop": false, "fl": 0.0})
+		r["rockets"].append({"at": 0.05 + i * 0.28, "off": offs[i], "h": 3.3 + 0.45 * (i % 3), "trail": trail, "burst": burst, "light": l, "pop": false, "fl": 0.0})
 
 
 func _fireworks(r: Dictionary, dt: float, alpha: float) -> bool:
