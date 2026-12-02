@@ -54,6 +54,7 @@ The host runs the match (`Match.tick`) and sends 30 snapshots a second; everyone
 godot --headless -s tests/sim_test.gd -- --seed=1          # full CPU vs CPU game, prints box score
 godot --headless -s tests/sim_test.gd -- --seed=1 --bot    # same, with a bot using the human control path
 godot --headless -s tests/trace.gd -- --seed=1             # play-by-play of the opening minutes
+python3 tests/ai_stats.py --seeds 1-8 --minutes 3           # how realistic the CPU plays, averaged over seeds
 godot res://main.tscn -- --autoplay --seed=3               # watch CPU vs CPU
 godot res://main.tscn -- --autoplay --scenario=one_on_one --camera=close:9 --follow=0
 godot --headless res://main.tscn -- --host --quit-after=14          # online test: a host ...
@@ -61,6 +62,16 @@ godot --headless res://main.tscn -- --join=127.0.0.1 --net-bot --quit-after=8   
 ```
 
 Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|hook|ft|one_on_one|green1..green4` (a green three and celebration 1-4), `--meter=N` (show player N's meter while watching).
+
+## The CPU
+
+`src/core/ai/ai.gd` plays every spot nobody controls. Team play is worked out once a tick: who guards whom (natural matchups, a transition pick-up by the first man back, switches on pick and rolls), and which spot each attacker without the ball fills (top, two wings, two corners, the big on the far dunker spot), so the floor stays spread wherever the ball goes. On top of that:
+
+- Offence: transition lanes and hit-ahead passes, a walked-up half court, pick and rolls (the big rolls, a guard pops), backdoor cuts against a defender who overplays, drive and kick with the wing drifting to the corner, post-ups for the bigs, catch-and-shoot threes, and shots picked by how open they are and how much shot clock is left. Passes are only thrown through lanes no defender can get a hand into, counting where the defenders are heading.
+- Defence: sprint back in transition and fan out across the paint, ball - you - man positioning (up the line one pass away, help side two passes away, three-quarter the post), closeouts with a hand up, help on a drive, drop coverage by the screener's man.
+- Rebounds: defenders find their man and box out; the bigs crash, the guards get back.
+
+When watching CPU vs CPU every shooter's meter is shown, with the green window and the grade on the release.
 
 ## Not rebuilt yet
 
