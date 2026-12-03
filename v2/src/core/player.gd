@@ -4,17 +4,16 @@ class_name Player
 
 enum St { FREE, DRIBBLE, HOLD, SHOT, PASS, LEAP, STUN, CELEB }
 enum Shot { JUMPER, FADE, FLOATER, LAYUP, DUNK, HOOK, FREE }
-enum Celeb { NONE, SHIMMY, FLEX, NIGHT, DANCE, SCUBA, SKY, FLIP, GOGGLES, CALM, ROBOT }
-
-const CELEB_NAMES := ["", "SHIMMY", "FLEX", "NIGHT NIGHT", "DANCE", "SCUBA DIVE", "POINT TO THE SKY", "BACKFLIP", "GOGGLES", "CALM DOWN", "ROBOT"]
-const CELEB_T := [0.0, 2.2, 2.3, 2.4, 2.6, 3.0, 2.6, 2.4, 2.4, 2.6, 2.8]   # seconds each celebration lasts
-const CELEB_COUNT := 10
+## Celebrations live in Celebs (data); 1..CELEB_COUNT.
+const CELEB_COUNT := 25
 
 ## Green effects: drawn by the view (GreenFx), picked here so every machine
-## shows the same one. Independent of the celebration.
-enum Fx { CLASSIC, ASCEND, FLAMES, ORBITAL, LIGHTNING, FIREWORKS }
-const FX_NAMES := ["CLASSIC GLOW", "ASCEND", "GREEN FLAMES", "ORBITAL STRIKE", "LIGHTNING", "FIREWORKS"]
-const FX_COUNT := 6
+## shows the same one. Independent of the celebration. Each comes in four
+## rarities (Celebs.Tier) that make it bigger and more elaborate.
+const FX_NAMES := ["CLASSIC GLOW", "ASCEND", "GREEN FLAMES", "ORBITAL STRIKE", "LIGHTNING", "FIREWORKS",
+	"METEOR", "HALO", "WINGS", "ACID RAIN", "VORTEX", "SHOCKWAVE", "AURA", "PILLARS", "SIGIL",
+	"SUPERNOVA", "ORBS", "GEYSER", "COMET", "CROWN", "RIPPLE", "AURORA", "CONFETTI", "CODE RAIN", "EARTHQUAKE"]
+const FX_COUNT := 25
 
 const TYPES := {
 	"T": {"name": "Tiny Tim", "size": 0.93, "speed": 1.07, "arm": 1.0, "jump": 1.02, "shoot": 1.08, "finish": 0.92},
@@ -118,7 +117,16 @@ var green := false            # the last release was a green: perfect timing and
 var green_t := -1.0           # seconds since that green release (-1: none)
 var celeb := 0                # Celeb in progress
 var celeb_used := false       # one celebration per green
-var green_fx := 0             # Fx shown for the last green
+var green_fx := 0             # effect shown for the last green
+var green_tier := 0           # its rarity
+var celeb_tier := 0           # rarity of the celebration in progress
+var tier_pref := -1           # setting: rarity of effects and celebrations (-1 random)
+var _cb: Array = []           # the celebration's beats
+var _cb_i := -1
+var _cb_t0 := 0.0
+var _cb_yaw0 := 0.0
+var _cb_jumped := -1
+var _cb_air := false
 var fx_pref := -1             # setting: Fx to use on a green (-1 random)
 var celeb_pref := 0           # setting: 0 pick with the buttons, -1 random, 1.. that celebration every time
 var flip_ang := 0.0           # backflip: body rotation applied after the pose solve
@@ -1246,11 +1254,21 @@ func _shot(dt: float, e_pass: bool) -> void:
 # ------------------------------------------------------------- GREEN
 ## Called by the match when a shot leaves the hand with perfect timing and
 ## the roll says it goes in.
-func on_green(fx := 0) -> void:
+func on_green(fx := 0, tier := 0) -> void:
 	green = true
 	green_t = 0.0
 	celeb_used = false
 	green_fx = fx
+	green_tier = tier
+
+
+## Rarity from the setting, or rolled from a hash of the tick (about 50%
+## common, 30% rare, 15% legendary, 5% exotic).
+func pick_tier(salt: int) -> int:
+	if tier_pref >= 0:
+		return clampi(tier_pref, 0, 3)
+	var h := (m.tick_n * 2654435761 + idx * 40503 + salt * 977) & 0x7fffffff
+	return Celebs.roll_tier(h >> 7)
 
 
 ## The celebration to use from the setting (random picks are seeded by the
@@ -1280,10 +1298,14 @@ func can_celebrate() -> bool:
 func _begin_celeb(kind: int) -> void:
 	celeb = clampi(kind, 1, CELEB_COUNT)
 	celeb_used = true
+	celeb_tier = pick_tier(3)
+	_cb = Celebs.beats(celeb, celeb_tier)
+	_cb_i = -1
+	_cb_jumped = -1
+	_cb_air = false
 	flip_ang = 0.0
-	_flip_up = false
 	set_state(St.CELEB)
-	m.ev("celebrate", {"by": idx, "kind": celeb})
+	m.ev("celebrate", {"by": idx, "kind": celeb, "tier": celeb_tier})
 
 
 func celebrating() -> bool:
@@ -1291,197 +1313,136 @@ func celebrating() -> bool:
 
 
 # ------------------------------------------------------------- CELEB
+const _CB_KEYS := ["c", "l", "r", "tw", "sw"]
+const _HAND_DOWN := Vector3(0.0, -0.45, 0.24)
+
+
+## Plays the celebration's beats (see Celebs for what a beat holds).
 func _celeb(dt: float) -> void:
 	var t := st_t
-	var dur: float = CELEB_T[celeb]
+	var dur := Celebs.length(_cb)
 	var live_ball := m.phase == Match.Ph.LIVE and not (m.ball.state == Ball.St.SHOT and m.ball.shooter == idx)
-	var in_flip := celeb == Celeb.FLIP and (not grounded() or (t > 0.2 and t < 1.7))
-	if (t >= dur or live_ball or (inp.move.length() > 0.5 and t > 0.35) or has_ball()) and not (in_flip and t < dur):
+	var airborne := not grounded() or _cb_air
+	if (t >= dur or live_ball or (inp.move.length() > 0.5 and t > 0.35) or has_ball()) and not (airborne and t < dur + 1.0):
 		celeb = 0
 		flip_ang = 0.0
+		_cb = []
 		set_state(St.FREE)
 		return
-	# turn to the crowd on the main side
-	var face := MathX.yaw_of(Vector3(0.25 * signf(-pos.x), 0.0, 1.0))
-	yaw = MathX.turn_toward(yaw, face, 6.0 * dt)
-	# in and out: everything eases from and back to standing
+	# which beat
+	var i := 0
+	var t0 := 0.0
+	while i < _cb.size() - 1 and t >= t0 + float(_cb[i]["d"]):
+		t0 += float(_cb[i]["d"])
+		i += 1
+	var bt: Dictionary = _cb[i]
+	var u := t - t0
+	if i != _cb_i:
+		_cb_i = i
+		_cb_yaw0 = yaw
+	var prev: Dictionary = _cb[i - 1] if i > 0 else {}
+	var w := MathX.smooth(MathX.remap01(u, 0.0, float(bt.get("blend", 0.22))))
+	# in and out of the whole thing from standing
 	var e := MathX.smooth(MathX.remap01(t, 0.0, 0.25)) * (1.0 - MathX.smooth(MathX.remap01(t, dur - 0.35, dur)))
+	var vals := {}
+	for k in _CB_KEYS:
+		var v := lerpf(_cb_val(prev, k, t), _cb_val(bt, k, t), w)
+		vals[k] = v * e
+	cmd.crouch = vals["c"]
+	cmd.lean = vals["l"]
+	cmd.roll = vals["r"]
+	cmd.twist = vals["tw"]
+	cmd.stance_w = vals["sw"]
+	for h in 2:
+		var hp := _cb_hand(prev, h, t).lerp(_cb_hand(bt, h, t), w)
+		var sd := -1.0 if h == 0 else 1.0
+		var down := Vector3(_HAND_DOWN.x, _HAND_DOWN.y, _HAND_DOWN.z * sd)
+		cmd.hand_mode[h] = PoseCmd.Hand.LOCAL
+		cmd.hand_pos[h] = down.lerp(hp, e)
+		var pole: Vector3 = bt.get("pole", Vector3.ZERO)
+		cmd.hand_pole[h] = Vector3(pole.x, pole.y, pole.z * sd)
+		cmd.hand_hl[h] = float(bt.get("hl", 0.06))
+	# turn to the crowd, unless the beat spins or runs
+	var spin := float(bt.get("spin", 0.0))
+	var mvs: Array = bt.get("mv", [])
+	if spin != 0.0:
+		yaw = _cb_yaw0 + TAU * spin * MathX.smooth(clampf(u / float(bt["d"]), 0.0, 1.0))
+	elif mvs.is_empty() or mvs[0] != "circle":
+		var face := MathX.yaw_of(Vector3(0.25 * signf(-pos.x), 0.0, 1.0))
+		yaw = MathX.turn_toward(yaw, face, 6.0 * dt)
+	# hops and flips
+	var jv := float(bt.get("jump", 0.0))
+	if jv > 0.0:
+		var at := float(bt.get("at", 0.25))
+		if u < at and _cb_jumped != i:
+			# load up: sit down and swing the arms back
+			var ld := MathX.smooth(u / at)
+			cmd.crouch = maxf(cmd.crouch, 0.5 * ld)
+			for h in 2:
+				var sd2 := -1.0 if h == 0 else 1.0
+				cmd.hand_pos[h] = cmd.hand_pos[h].lerp(Vector3(-0.22, -0.40, 0.24 * sd2), ld)
+		elif _cb_jumped != i and grounded():
+			_cb_jumped = i
+			_cb_air = true
+			vel = Vector3(0.0, jv, 0.0) - MathX.fwd(yaw) * (0.4 if bt.has("flip") else 0.0)
+		if _cb_jumped == i and not grounded():
+			var air_t := 2.0 * jv / G_JUMP
+			var pr := clampf((u - at) / air_t, 0.0, 1.0)
+			var nf := float(bt.get("flip", 0.0))
+			if nf > 0.0:
+				flip_ang = TAU * nf * MathX.smooth(MathX.remap01(pr, 0.06, 0.92))
+			var tk := float(bt.get("tuck", 0.0)) * sin(PI * clampf(pr * 1.15, 0.0, 1.0))
+			cmd.tuck = tk
+			if tk > 0.0:
+				for h in 2:
+					var sd3 := -1.0 if h == 0 else 1.0
+					cmd.hand_pos[h] = cmd.hand_pos[h].lerp(Vector3(0.40, -0.38, 0.18 * sd3), tk)
+					cmd.hand_hl[h] = 0.04
+	if grounded() and _cb_air and _cb_jumped >= 0 and vel.y <= 0.0:
+		_cb_air = false
+		flip_ang = 0.0
+	# moving celebrations
 	var mv := Vector3.ZERO
-	match celeb:
-		Celeb.SHIMMY:
-			# shoulders shake fast, hands loose in front, bouncing on the knees
-			var sh := sin(TAU * 5.5 * t)
-			cmd.twist = 0.34 * sh * e
-			cmd.roll = 0.05 * sh * e
-			cmd.lean = -0.10 * e
-			cmd.crouch = (0.20 + 0.07 * sin(TAU * 2.75 * t)) * e
-			cmd.stance_w = 0.06 * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				cmd.hand_pos[i] = Vector3(0.30, -0.04, sd * 0.22).lerp(Vector3(0.0, -0.45, sd * 0.24), 1.0 - e)
-				cmd.hand_hl[i] = 0.05
-		Celeb.FLEX:
-			# both arms up, biceps flexed, chest out, rocking side to side
-			var pump := 0.04 * sin(TAU * 2.0 * t)
-			cmd.lean = -0.16 * e
-			cmd.roll = 0.07 * sin(TAU * 0.9 * t) * e
-			cmd.crouch = 0.24 * e
-			cmd.stance_w = 0.13 * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(Vector3(0.02, 0.30 + pump, sd * 0.46), e)
-				cmd.hand_pole[i] = Vector3(-0.1, -0.25, sd * 1.0)
-				cmd.hand_hl[i] = 0.06
-		Celeb.NIGHT:
-			# hands together beside the head, head down on them: night night
-			var sd2 := 1.0 if (idx % 2 == 0) else -1.0
-			cmd.roll = 0.20 * sd2 * e
-			cmd.twist = 0.08 * sin(TAU * 0.6 * t) * e
-			cmd.crouch = 0.10 * e
-			cmd.lean = 0.04 * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				var near := sd == sd2
-				var tgt := Vector3(0.10, 0.28, sd2 * (0.21 if near else 0.13))
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(tgt, e)
-				cmd.hand_pole[i] = Vector3(0.2, -0.6, sd * 0.8)
-				cmd.hand_hl[i] = 0.07
-		Celeb.DANCE:
-			# a side shuffle with the arms waving overhead
-			var w := sin(TAU * 1.1 * t)
-			mv = MathX.right(yaw) * signf(w) * e
-			cmd.pelvis_off = Vector3(0.0, 0.0, 0.07 * sin(TAU * 2.2 * t)) * e
-			cmd.crouch = (0.16 + 0.12 * absf(sin(TAU * 2.2 * t))) * e
-			cmd.roll = 0.12 * w * e
-			cmd.twist = 0.12 * sin(TAU * 2.2 * t) * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(Vector3(0.10, 0.52, sd * 0.20 + 0.20 * w), e)
-				cmd.hand_hl[i] = 0.09
-		Celeb.SCUBA:
-			# pinch the nose, wave goodbye with the other hand and sink
-			# down under the water, wiggling, then come back up for air
-			var sd3 := 1.0 if hand == 1 else -1.0
-			var sink := MathX.smooth(MathX.remap01(t, 0.45, 1.6)) * (1.0 - MathX.smooth(MathX.remap01(t, 2.15, 2.75)))
-			var wig := sin(TAU * 3.2 * t)
-			cmd.crouch = (0.08 + 0.78 * sink) * e
-			cmd.lean = (0.10 * sink + 0.06) * e
-			cmd.roll = 0.16 * wig * sink * e
-			cmd.twist = 0.18 * sin(TAU * 1.6 * t) * sink * e
-			cmd.stance_w = 0.10 * sink * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				var tgt: Vector3
-				if sd == sd3:
-					tgt = Vector3(0.17, 0.25, sd * 0.03)       # holding the nose
-					cmd.hand_pole[i] = Vector3(0.2, -0.5, sd * 1.0)
-				else:
-					# the free arm sticks up and waves as it goes under
-					tgt = Vector3(0.06 + 0.06 * wig, 0.56 - 0.10 * sink, sd * (0.22 + 0.12 * wig))
-				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(tgt, e)
-				cmd.hand_hl[i] = 0.06
-		Celeb.SKY:
-			# one finger to the sky, then both, leaning back and looking up
-			var two := MathX.smooth(MathX.remap01(t, 0.9, 1.3))
-			var sd4 := 1.0 if hand == 1 else -1.0
-			cmd.lean = -0.30 * e
-			cmd.crouch = 0.06 * e
-			cmd.twist = 0.10 * sin(TAU * 0.4 * t) * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				var up_pt := Vector3(0.10, 0.66, sd * 0.16)
-				var tgt := up_pt
-				if sd != sd4:
-					tgt = Vector3(0.20, 0.02, -sd * 0.04).lerp(up_pt, two)    # on the chest first
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(tgt, e)
-				cmd.hand_hl[i] = 0.07
-		Celeb.FLIP:
-			# load, spring up, tuck through a full backflip, stick the landing
-			var jump_at := 0.34
-			if t < jump_at:
-				var ld := MathX.smooth(t / jump_at)
-				cmd.crouch = 0.5 * ld
-				cmd.lean = 0.12 * ld
-				for i in 2:
-					var sd := -1.0 if i == 0 else 1.0
-					cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-					cmd.hand_pos[i] = Vector3(-0.22, -0.40, sd * 0.24)
-					cmd.hand_hl[i] = 0.05
-			elif not _flip_up:
-				_flip_up = true
-				vel = Vector3(0.0, 5.7, 0.0) - MathX.fwd(yaw) * 0.4
-			if _flip_up and not grounded():
-				var u := clampf((t - jump_at) / 1.12, 0.0, 1.0)
-				flip_ang = TAU * MathX.smooth(MathX.remap01(u, 0.06, 0.92))
-				var tk := sin(PI * clampf(u * 1.15, 0.0, 1.0))
-				cmd.tuck = tk
-				cmd.split = 0.0
-				for i in 2:
-					var sd := -1.0 if i == 0 else 1.0
-					cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-					cmd.hand_pos[i] = Vector3(0.10, 0.55, sd * 0.24).lerp(Vector3(0.40, -0.38, sd * 0.18), tk)
-					cmd.hand_hl[i] = 0.04
-			elif _flip_up:
-				flip_ang = 0.0
-				# landed: arms up in a V
-				var since := t - jump_at - 1.2
-				cmd.crouch = 0.35 * (1.0 - MathX.smooth(MathX.remap01(since, 0.0, 0.4))) * e
-				for i in 2:
-					var sd := -1.0 if i == 0 else 1.0
-					cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-					cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(Vector3(0.06, 0.55, sd * 0.42), e)
-					cmd.hand_hl[i] = 0.07
-		Celeb.GOGGLES:
-			# rings around the eyes with both hands, peering at the crowd
-			var nod := sin(TAU * 1.5 * t)
-			cmd.lean = (0.14 + 0.05 * nod) * e
-			cmd.crouch = 0.14 * e
-			cmd.twist = 0.30 * sin(TAU * 0.45 * t) * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(Vector3(0.19, 0.27, sd * 0.07), e)
-				cmd.hand_pole[i] = Vector3(0.0, -0.2, sd * 1.0)
-				cmd.hand_hl[i] = 0.06
-		Celeb.CALM:
-			# palms down, pushing the noise down: calm down, it's over
-			var push := 0.5 + 0.5 * sin(TAU * 1.2 * t - PI * 0.5)
-			cmd.crouch = (0.12 + 0.16 * push) * e
-			cmd.lean = 0.10 * e
-			cmd.twist = 0.25 * sin(TAU * 0.35 * t) * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(Vector3(0.40, -0.12 - 0.26 * push, sd * 0.34), e)
-				cmd.hand_hl[i] = 0.08
-		Celeb.ROBOT:
-			# stiff poses that snap from one to the next
-			var step := int(t / 0.32) % 4
-			var pose_t := MathX.smooth(clampf(fmod(t, 0.32) / 0.08, 0.0, 1.0))
-			var poses := [
-				[Vector3(0.36, 0.0, -0.30), Vector3(0.0, -0.40, 0.30), 0.35],
-				[Vector3(0.0, 0.32, -0.36), Vector3(0.36, 0.0, 0.30), -0.35],
-				[Vector3(0.36, 0.0, -0.20), Vector3(0.36, 0.0, 0.20), 0.0],
-				[Vector3(0.0, -0.40, -0.30), Vector3(0.0, 0.32, 0.36), 0.35],
-			]
-			var prv: Array = poses[(step + 3) % 4]
-			var cur: Array = poses[step]
-			cmd.twist = lerpf(prv[2], cur[2], pose_t) * e
-			cmd.crouch = (0.10 + 0.05 * (step % 2)) * e
-			for i in 2:
-				var sd := -1.0 if i == 0 else 1.0
-				var a: Vector3 = prv[i].lerp(cur[i], pose_t)
-				cmd.hand_mode[i] = PoseCmd.Hand.LOCAL
-				cmd.hand_pos[i] = Vector3(0.0, -0.45, sd * 0.24).lerp(a, e)
-				cmd.hand_pole[i] = Vector3(-0.3, -0.6, sd * 0.7)
-				cmd.hand_hl[i] = 0.025
-	_locomote(mv, 1.1, 9.0, dt)
+	if not mvs.is_empty():
+		match String(mvs[0]):
+			"side":
+				mv = MathX.right(yaw) * signf(sin(TAU * float(mvs[1]) * t)) * e
+			"back":
+				mv = -MathX.fwd(yaw) * 0.6 * e
+			"circle":
+				var hz := float(mvs[1])
+				var ang := _cb_yaw0 + TAU * hz * u
+				mv = MathX.fwd(ang) * 1.6 * e
+				yaw = MathX.turn_toward(yaw, ang + signf(hz) * 0.4, 8.0 * dt)
+	_locomote(mv, 1.1 if mvs.is_empty() or mvs[0] != "circle" else 2.6, 9.0, dt)
+
+
+func _cb_val(bt: Dictionary, k: String, t: float) -> float:
+	var v := float(bt.get(k, 0.0))
+	for o in bt.get("osc", []):
+		if o[0] == k:
+			v += float(o[1]) * sin(TAU * float(o[2]) * t + float(o[3]))
+	return v
+
+
+func _cb_hand(bt: Dictionary, h: int, t: float) -> Vector3:
+	var sd := -1.0 if h == 0 else 1.0
+	var p := Vector3(_HAND_DOWN.x, _HAND_DOWN.y, _HAND_DOWN.z * sd)
+	if bt.has("H"):
+		var hh: Vector3 = bt["H"]
+		p = Vector3(hh.x, hh.y, hh.z * sd)
+	if h == 0 and bt.has("L"):
+		p = bt["L"]
+	if h == 1 and bt.has("R"):
+		p = bt["R"]
+	for o in bt.get("hosc", []):
+		var which: int = o[0]
+		if which == h or which >= 2:
+			var amp: Vector3 = o[1]
+			if which == 2 and h == 0:
+				amp.z = -amp.z
+			p += amp * sin(TAU * float(o[2]) * t + float(o[3]))
+	return p
 
 
 # ------------------------------------------------------------- PASS

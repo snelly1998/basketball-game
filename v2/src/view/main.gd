@@ -9,6 +9,7 @@ var ball_view: BallView
 var green_fx: GreenFx
 var fx_pref := -1             # green effect for your team (-1 random)
 var celeb_pref := 0           # celebration for your team (0 pick with buttons, -1 random)
+var tier_pref := -1           # rarity for your team (-1 random)
 var captions := false         # --captions: name the effect and celebration on screen
 var cam := Camera3D.new()
 var hud: Hud
@@ -105,6 +106,8 @@ func _ready() -> void:
 			fx_pref = int(a.substr(5))
 		elif a.begins_with("--celeb="):
 			celeb_pref = int(a.substr(8))
+		elif a.begins_with("--tier="):
+			tier_pref = int(a.substr(7))
 		elif a == "--captions":
 			captions = true
 		elif a == "--net-bot":
@@ -172,6 +175,7 @@ func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool
 	difficulty = diff
 	fx_pref = menu.fx_i - 1
 	celeb_pref = 0 if menu.celeb_i == 0 else (-1 if menu.celeb_i == 1 else menu.celeb_i - 1)
+	tier_pref = menu.tier_i - 1
 	autoplay = false
 	menu.visible = false
 	hud.visible = true
@@ -310,6 +314,7 @@ func _apply_green_prefs() -> void:
 		if m.human_team < 0 or p.team == m.human_team:
 			p.fx_pref = fx_pref
 			p.celeb_pref = celeb_pref
+			p.tier_pref = tier_pref
 
 
 func _read_input() -> InputFrame:
@@ -402,14 +407,20 @@ func _play_events(list: Array) -> void:
 				rig.glow[gb] = 1.0
 				sfx.play("green", 0.9 if gb == m.ctrl else 0.5)
 				var fx: int = e.get("fx", 0)
-				green_fx.start(gb, fx)
+				var tier: int = e.get("tier", 0)
+				green_fx.start(gb, fx, tier)
 				if captions:
-					hud.caption_fx = "GREEN EFFECT:  " + Player.FX_NAMES[fx]
+					hud.caption_fx = "%s  %s" % [Celebs.TIER_NAMES[tier], Player.FX_NAMES[fx]]
+					hud.caption_fx_col = Celebs.TIER_COLS[tier]
 					hud.caption_celeb = ""
 			"celebrate":
 				sfx.play("crowd", 0.8)
+				green_fx.celebrate(e["by"], e.get("tier", 0))
 				if captions:
-					hud.caption_celeb = "CELEBRATION:  " + Player.CELEB_NAMES[e["kind"]]
+					var ct: int = e.get("tier", 0)
+					hud.caption_celeb = "%s  %s" % [Celebs.TIER_NAMES[ct], Celebs.name_of(e["kind"])]
+					hud.caption_celeb_col = Celebs.TIER_COLS[ct]
+
 			"block":
 				hud.flash("BLOCKED", Color(1, 1, 1), 1.0)
 			"steal":

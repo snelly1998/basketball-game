@@ -16,7 +16,8 @@ var min_i := 2
 var diff_i := 1
 var zone := false
 var fx_i := 0                 # green effect: 0 random, then Player.FX_NAMES
-var celeb_i := 0              # celebration: 0 pick with buttons, 1 random, then Player.CELEB_NAMES
+var celeb_i := 0              # celebration: 0 pick with buttons, 1 random, then Celebs
+var tier_i := 0               # rarity: 0 random, then Celebs.TIER_NAMES
 var row := 0
 var col := 0
 var help := false
@@ -97,7 +98,7 @@ func _process(dt: float) -> void:
 		_join_screen(e_up, e_down, e_left or e_right, e_ok, e_back)
 		queue_redraw()
 		return
-	var rows := 12
+	var rows := 13
 	if e_up:
 		row = (row + rows - 1) % rows
 	if e_down:
@@ -136,9 +137,12 @@ func _process(dt: float) -> void:
 			if dx != 0 or e_ok:
 				celeb_i = (celeb_i + (dx if dx != 0 else 1) + Player.CELEB_COUNT + 2) % (Player.CELEB_COUNT + 2)
 		10:
+			if dx != 0 or e_ok:
+				tier_i = (tier_i + (dx if dx != 0 else 1) + 5) % 5
+		11:
 			if e_ok:
 				help = true
-		11:
+		12:
 			if e_ok:
 				get_tree().quit()
 	queue_redraw()
@@ -248,14 +252,14 @@ func _draw() -> void:
 	if joining:
 		_draw_join(W, u)
 		return
-	var labels := ["PLAY", "HOST ONLINE GAME", "JOIN ONLINE GAME", "HOME FIVE", "AWAY FIVE", "QUARTER LENGTH", "DIFFICULTY", "CPU DEFENSE", "GREEN EFFECT", "CELEBRATION", "CONTROLS", "QUIT"]
+	var labels := ["PLAY", "HOST ONLINE GAME", "JOIN ONLINE GAME", "HOME FIVE", "AWAY FIVE", "QUARTER LENGTH", "DIFFICULTY", "CPU DEFENSE", "GREEN EFFECT", "CELEBRATION", "RARITY", "CONTROLS", "QUIT"]
 	var x := W * 0.5 - 330 * u
-	var y2 := 215.0 * u
+	var y2 := 200.0 * u
 	for i in labels.size():
 		var sel := i == row
 		var c := Color(1.0, 0.88, 0.3) if sel else Color(0.85, 0.88, 0.95)
 		if sel:
-			draw_rect(Rect2(x - 24 * u, y2 - 36 * u, 710 * u, 52 * u), Color(1, 1, 1, 0.08))
+			draw_rect(Rect2(x - 24 * u, y2 - 34 * u, 710 * u, 46 * u), Color(1, 1, 1, 0.08))
 		_txt(Vector2(x, y2), labels[i], int(30 * u), c)
 		var vx := x + 330 * u
 		match i:
@@ -277,14 +281,16 @@ func _draw() -> void:
 			8:
 				_txt(Vector2(vx, y2), "RANDOM" if fx_i == 0 else Player.FX_NAMES[fx_i - 1], int(30 * u), c)
 			9:
-				var cn: String = "PICK WITH 1-9, 0" if celeb_i == 0 else ("RANDOM" if celeb_i == 1 else Player.CELEB_NAMES[celeb_i - 1])
+				var cn: String = "PICK WITH 1-9, 0" if celeb_i == 0 else ("RANDOM" if celeb_i == 1 else Celebs.name_of(celeb_i - 1))
 				_txt(Vector2(vx, y2), cn, int(30 * u), c)
-		y2 += 50.0 * u
+			10:
+				_txt(Vector2(vx, y2), "RANDOM" if tier_i == 0 else Celebs.TIER_NAMES[tier_i - 1], int(30 * u), c if tier_i == 0 else Celebs.TIER_COLS[tier_i - 1])
+		y2 += 47.0 * u
 	var hint := "Up / Down: choose     Left / Right: change     Enter / A: select"
 	if status != "":
 		_txt(Vector2(W * 0.5, 185 * u), status, int(22 * u), Color(1.0, 0.8, 0.4), HORIZONTAL_ALIGNMENT_CENTER, W)
-	if row == 8 or row == 9:
-		hint = "Your look and your celebration after a green are separate: mix any two."
+	if row == 8 or row == 9 or row == 10:
+		hint = "Effect and celebration are separate: mix any two. Rarer = bigger and longer."
 	if row == 1:
 		hint = "You host and play for HOME. Friends join with your address; the CPU plays every other spot."
 	if row == 3 or row == 4:
