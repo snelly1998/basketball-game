@@ -42,11 +42,26 @@ func _init() -> void:
 	var last_shot_zone := ""
 	var last_shot_team := -1
 	var n := 0
+	var prev_state := -1
+	var loose_from := ""
 	while m.phase != Match.Ph.OVER and n < 60 * 60 * 60:
 		var hold_before := m.ball.holder
 		m.tick(null)
 		n += 1
 		var b := m.ball
+		if b.state == Ball.St.LOOSE and prev_state != Ball.St.LOOSE:
+			loose_from = ["held", "dribble", "pass", "shot", "loose"][prev_state] if prev_state >= 0 else "?"
+			if m.reb_pending:
+				loose_from = "rebound"
+			if loose_from == "pass":
+				var how := "deflected" if b.last_team != m.players[b.passer].team else ("bounced" if b.bounces > 1 else "dropped")
+				s["pass_loose_" + how] = s.get("pass_loose_" + how, 0) + 1
+				if OS.get_environment("LOOSE_DEBUG") != "":
+					var ps: Player = m.players[b.passer]
+					var rc: Player = m.players[b.pass_to]
+					var lt: Player = m.players[b.last_touch]
+					print("PASS LOOSE %s t=%.1f p%d (%.1f,%.1f) -> p%d (%.1f,%.1f) touched by p%d (%.1f,%.1f) ball (%.1f,%.1f,%.1f) pass_t=%.2f" % [how, n / 60.0, ps.idx, ps.pos.x, ps.pos.z, rc.idx, rc.pos.x, rc.pos.z, lt.idx, lt.pos.x, lt.pos.z, b.pos.x, b.pos.y, b.pos.z, b.t_free])
+		prev_state = b.state
 		if m.off_team != last_off and m.off_team >= 0:
 			s["poss"] += 1
 			last_off = m.off_team
@@ -99,6 +114,7 @@ func _init() -> void:
 				"oob":
 					if e["kind"] == "ball":
 						s["to_oob_ball"] += 1
+						s["oob_from_" + loose_from] = s.get("oob_from_" + loose_from, 0) + 1
 					else:
 						s["to_oob_step"] += 1
 		if steal_tick:

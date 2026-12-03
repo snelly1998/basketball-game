@@ -48,6 +48,7 @@ print(f"seconds into possession at shot {tot['shot_poss_t']/fga:.1f} (~14)  pass
 print(f"OREB% {tot['oreb']/max(tot['miss_reb'],1):.0%} (~25%)  shot clock violations/48 {per2('shot_clock_viol'):.1f}")
 print(f"TO causes /team/48: oob ball {per2('to_oob_ball'):.1f}  oob step {per2('to_oob_step'):.1f}  pass steal {per2('to_pass_steal'):.1f}  "
       f"strip/poke {per2('to_strip'):.1f}  dribble off body {per2('to_body'):.1f}  violations {per2('to_viol'):.1f}")
+print("ball out of bounds after: " + "  ".join(f"{k[9:]} {v}" for k, v in sorted(tot.items()) if k.startswith("oob_from_")))
 ss = max(tot["spacing_samples"], 1)
 print(f"half-court spacing: nearest teammate {tot['mate_gap']/ss:.1f} m (~4.5)  teammate pairs within 2.8 m {tot['crowd_pairs']/ss:.2f} (~0.2)  "
       f"offense in paint {tot['paint_off']/ss:.2f} (~0.8)  on-ball defender gap {tot['onball_gap']/max(tot['onball_samples'],1):.2f} m")

@@ -42,6 +42,8 @@ class Mem:
 	var post_t := 0.0
 	var probe_dir := 1.0
 	var drive_pend := 0.0
+	var shoot_pend := 0.0          # a shot has been asked for and not started yet
+	var shoot_kind := ""
 	var float_ok := false
 
 # Spots of the half-court offence, in "hoop frame": x is metres out from the
@@ -154,6 +156,7 @@ func think(p: Player, dt: float) -> void:
 	me.steal_cd = maxf(me.steal_cd - dt, 0.0)
 	me.pass_cd = maxf(me.pass_cd - dt, 0.0)
 	me.drive_pend = maxf(me.drive_pend - dt, 0.0)
+	me.shoot_pend = maxf(me.shoot_pend - dt, 0.0)
 	if p.idx == 0:
 		_team_tick(dt)
 	p.screening = false
@@ -411,8 +414,18 @@ func _pass_safe(p: Player, r: Player) -> bool:
 	var len := MathX.flat_dist(from, to)
 	if len < 0.5:
 		return false
+	# a pass to a man on a line can sail out
+	if not Court.in_bounds(r.pos, 0.7) and len > 4.0:
+		_dbg_fail("line")
+		return false
 	var a := MathX.flat(from)
 	var bpt := MathX.flat(to)
+	# his man is on him and on the ball side: the pass gets tipped at the catch
+	var rd := defender_of(r.idx)
+	var rel_d := MathX.flat(rd.pos - r.pos)
+	if rel_d.length() < 1.25 and rel_d.normalized().dot((a - bpt).normalized()) > 0.6:
+		_dbg_fail("mandef")
+		return false
 	for o in m.players:
 		if o.team == p.team:
 			continue
@@ -431,18 +444,30 @@ func _pass_safe(p: Player, r: Player) -> bool:
 			if along < 0.3:
 				# right in the passer's face
 				if (op - a).dot(bpt - a) > 0.0 and lat < 0.7:
+					_dbg_fail("face")
 					return false
 				continue
 			var react := 0.25 / m.difficulty_of(o)
-			var can := reach + 1.6 * maxf(t_ball + WIND - react, 0.0)
-			if along < 1.5:
-				can = lerpf(0.55, reach, MathX.remap01(along, 0.3, 1.5)) * o.size
-			if along > len - 0.4:
-				# at the catch: a defender fronting the receiver gets it
-				can = reach * 0.6
-			if lat < can:
+			var can := reach + 2.0 * maxf(t_ball + WIND - react, 0.0)
+			if along < 2.2:
+				# the man guarding the passer reaches in: the ball has to go
+				# clearly past his arms
+				can = maxf(can, lerpf(0.6, 1.0, MathX.remap01(along, 0.3, 1.6)) * o.size)
+			if along > len - 1.2:
+				# at the catch: a defender fronting the receiver gets a hand on it
+				can = maxf(can, reach * 0.85)
+			# a margin: the CPU throws only passes it is sure of, and a
+			# moving receiver drags the ball's line with him
+			var margin := 0.2 + MathX.flat(r.vel).length() * 0.06
+			if lat < can + margin:
+				_dbg_fail("near" if along < 2.2 else ("catch" if along > len - 1.2 else "mid") + ("_margin" if lat >= can else ""))
 				return false
 	return true
+
+
+func _dbg_fail(k: String) -> void:
+	if OS.get_environment("SWING_DEBUG") != "":
+		shot_why["fail_" + k] = shot_why.get("fail_" + k, 0) + 1
 
 
 func _shot_value(p: Player, pt: Vector3, open_d: float) -> float:
@@ -521,12 +546,22 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 		return
 	if p.state == Player.St.PASS:
 		return
+	# waiting for the dribble to come up into the shot: square up for a
+	# jumper (no drift, so it isn't a fade or a hook), keep going for a drive
+	if me.shoot_pend > 0.0 and p.state == Player.St.DRIBBLE:
+		p.inp.shoot = true
+		if me.shoot_kind == "rim" or me.shoot_kind == "floater":
+			p.inp.move = p.hoop_dir()
+			p.inp.sprint = me.shoot_kind == "rim"
+		else:
+			p.inp.move = Vector3.ZERO
+		return
 	if me.got_tick != m.poss_tick_of(p):
 		# just got the ball
 		me.got_tick = m.poss_tick_of(p)
 		me.caught_tick = m.tick_n
 		me.pass_cd = 0.35
-		me.hold_for = m.rng.randf_range(1.5, 4.0)
+		me.hold_for = m.rng.randf_range(1.0, 3.0)
 		me.drive_t = 0.0
 		me.move_cd = m.rng.randf_range(0.5, 1.4)
 		me.cut_t = 0.0
@@ -542,11 +577,11 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 	if me.drive_pend > 0.0 and (mem[def.idx].freeze_t > 0.0 or def.human and MathX.flat_dist(def.pos, p.pos) > 1.9):
 		me.drive_pend = 0.0
 		me.drive_t = 1.3
-		me.float_ok = m.rng.randf() < 0.45
+		me.float_ok = m.rng.randf() < 0.2
 
 	var in_front := p.pos.x * sx > 0.4
 	var sc := m.shot_clock
-	var hurry := MathX.remap01(24.0 - sc, 9.0, 21.0)
+	var hurry := MathX.remap01(24.0 - sc, 6.0, 16.0)
 	var stuck := p.state == Player.St.HOLD and not p.can_dribble
 	var toward := MathX.flat(p.vel).dot(hd)
 	var driving := toward > 2.3 and d < 6.5
@@ -576,18 +611,29 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 			go = "rim"
 		elif driving and me.float_ok and p.slot <= 2 and d < 4.4 and d > 3.4 and front_d < 1.9 and front_d > 0.9:
 			go = "floater"      # floater over the help
-		elif sv >= want_shot and set_feet and toward < 2.0:
+		elif sv >= want_shot and set_feet and toward < 2.0 and toward > -1.0:
 			go = "good look"
-		elif p.slot >= 3 and d < 4.6 and me.post_t > 1.8 and front_d < 1.4 and sv > 0.55:
+		elif three and since < 1.0 and open_here > 1.7 and p.shoot_k >= 1.0 and set_feet and sv > 0.82:
+			go = "catch and shoot"
+		elif p.slot == 4 and d < 4.6 and me.post_t > 1.8 and front_d < 1.4 and sv > 0.55:
 			go = "post"         # post move: the hook over the man on his back
 		elif stuck and p.st_t > 1.0 and sv > 0.55:
 			go = "stuck"
 		elif sc < 1.6 or (m.clock < 1.4 and d < 12.0):
 			go = "clock"
+		if go == "" and sv >= want_shot and toward < 2.0 and p.state == Player.St.DRIBBLE:
+			# open, but drifting: stop and square up, shoot next
+			p.inp.move = Vector3.ZERO
+			_keep_in(p)
+			return
 		if go != "":
 			if OS.get_environment("SHOT_DEBUG") != "":
 				print("%.2f SHOOT p%d %s d=%.1f front=%.1f open=%.1f sv=%.2f toward=%.1f spd=%.1f st=%d sc=%.1f" % [m.tick_n / 60.0, p.idx, go, d, front_d, open_here, sv, toward, p.speed(), p.state, sc])
 			shot_why[go] = shot_why.get(go, 0) + 1
+			me.shoot_kind = go
+			me.shoot_pend = 0.7 if p.state == Player.St.DRIBBLE else 0.0
+			if go != "rim" and go != "floater":
+				p.inp.move = Vector3.ZERO
 			_start_shot(p, me, k)
 			return
 
@@ -651,7 +697,7 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 			p.inp.move = side_v * me.probe_dir * 0.3
 		_keep_in(p)
 		return
-	if me.drive_t > 0.0 or (open_lane and d < 9.0 and d > 1.5 and def.speed() < 3.0) or (beaten and d < 8.5 and front_d > 1.5):
+	if me.drive_t > 0.0 or (open_lane and d < 7.5 and d > 1.5 and def.speed() < 3.0 and since > 0.8) or (beaten and d < 8.5 and front_d > 1.8):
 		# attack the rim
 		var aim2 := hoop - hd * 0.4
 		if me.drive_t > 0.0 and not open_lane and not beaten:
@@ -680,7 +726,8 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 	if d > 9.0 or absf(home.z) > 5.0:
 		home = _spot_world(p.team, 0) + side_v * clampf(p.pos.z * sx * 0.3, -2.5, 2.5)
 	var sway := sin(m.tick_n * 0.03 + p.idx * 1.7)
-	_go(p, home + side_v * sway * 1.4, false, 1.5)
+	var amp := 1.4 if since < me.hold_for else 2.2     # nothing on: move to make an angle
+	_go(p, home + side_v * sway * amp, false, 1.5)
 	if p.inp.move.length() < 0.3:
 		p.inp.move = side_v * signf(sway) * 0.35
 	_steer(p, 1.0)
@@ -769,6 +816,9 @@ func _choose_pass(p: Player, me: Mem, sv: float, since: float, in_front: bool, d
 			margin = 0.05
 		if bv >= edge and bv > sv + margin:
 			return best
+	if in_front and since > me.hold_for and OS.get_environment("SWING_DEBUG") != "":
+		var why := "nosafe" if safest < 0 else ("driving" if driving or me.drive_t > 0.0 else ("screen" if screen_call[p.team] > 0.0 else ("low%.0f" % sv_best if sv_best <= 0.5 else ("hurry" if hurry >= 0.9 else "ok"))))
+		shot_why["swing_" + why] = shot_why.get("swing_" + why, 0) + 1
 	if safest >= 0:
 		if stuck and p.st_t > 0.5:
 			return safest
@@ -877,10 +927,13 @@ func _off_ball(p: Player, me: Mem, dt: float) -> void:
 	if m.phase == Match.Ph.INBOUND:
 		var ib := m.players[m.inbounder]
 		var spot := set_spot(p.team, p.slot)
-		if p.slot == 0 or (p.slot == 1 and m.inbounder % 5 == 0):
+		if p.slot <= 2 and p.idx != m.inbounder:
 			# come to the ball and shake free
 			var infield := -Vector3(signf(ib.pos.x) if absf(ib.pos.x) > Court.HALF_L else 0.0, 0, signf(ib.pos.z) if absf(ib.pos.z) > Court.HALF_W else 0.0)
-			var tgt := ib.pos + infield * 4.5 + infield.cross(Vector3.UP) * 2.0 * sin(m.tick_n * 0.05)
+			# three of them, each working free in his own lane
+			var off := (p.slot - 1) * 3.0
+			var depth := 4.0 + (1.5 if p.slot == 2 else 0.0)
+			var tgt := ib.pos + infield * depth + infield.cross(Vector3.UP) * (off + 1.3 * sin(m.tick_n * 0.05 + p.slot * 2.0))
 			_go(p, Court.clamp_in(tgt, 1.0), false)
 		else:
 			_go(p, spot, false)
@@ -954,6 +1007,24 @@ func _off_ball(p: Player, me: Mem, dt: float) -> void:
 		else:
 			# small moves so the defence has to keep adjusting
 			spot2 += Vector3(sin(m.tick_n * 0.012 + p.idx * 2.1) * 0.6, 0, cos(m.tick_n * 0.010 + p.idx * 1.3) * 0.4)
+			# my man is sitting in the passing lane: step off the line to get
+			# an angle for the pass
+			var mydef2 := defender_of(p.idx)
+			var lane_a := MathX.flat(h.pos)
+			var lane_b := MathX.flat(p.pos)
+			var cl := MathX.seg_closest(lane_a, lane_b, MathX.flat(mydef2.pos))
+			if MathX.flat_dist(cl, mydef2.pos) < 1.3 and MathX.flat_dist(cl, lane_b) < 3.0:
+				var ldir := (lane_b - lane_a).normalized()
+				var perp := ldir.cross(Vector3.UP)
+				if perp.dot(mydef2.pos - p.pos) > 0.0:
+					perp = -perp
+				var step := Court.clamp_in(p.pos + perp * 1.5 + ldir * 0.3, 1.2)
+				var crowded := false
+				for t in m.players:
+					if t.team == p.team and t.idx != p.idx and MathX.flat_dist(t.pos, step) < 2.6:
+						crowded = true
+				if not crowded:
+					spot2 = step
 	var far := MathX.flat_dist(p.pos, spot2) > 5.0
 	_go(p, Court.clamp_in(spot2, 0.55), far, 1.2)
 
@@ -1043,6 +1114,8 @@ func _loose(p: Player, me: Mem) -> void:
 			rank += 1
 	var under_hoop := absf(land.x) > Court.RIM_X - 4.5 and absf(land.z) < 4.0
 	var go := rank < 2 or (under_hoop and p.slot >= 3 and rank < 3)
+	if off_rim and m.off_team != p.team and rank < 3:
+		go = true      # the defence owns its glass
 	if go:
 		var aim := land
 		if b.state == Ball.St.LOOSE and b.pos.y < 1.2:
@@ -1134,7 +1207,7 @@ func _defend(p: Player, me: Mem, dt: float) -> void:
 		pt = mp + to_ball.normalized() * 0.55 + to_hoop.normalized() * 0.35
 	elif ball_d < 7.0:
 		# one pass away: up the line, a hand in the passing lane
-		pt = mp + to_ball.normalized() * 0.6 + to_hoop.normalized() * 0.8
+		pt = mp + to_ball.normalized() * 0.35 + to_hoop.normalized() * 1.1
 	else:
 		# two passes away: help side, toward the ball and the lane
 		pt = mp + to_ball * 0.26 + to_hoop * 0.18
