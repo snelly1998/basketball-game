@@ -128,6 +128,9 @@ var _cb_yaw0 := 0.0
 var _cb_jumped := -1
 var _cb_air := false
 var fx_pref := -1             # setting: Fx to use on a green (-1 random)
+var fx_pool: Array = []       # unlocked effects as [fx, tier]; empty = anything
+var fx_slot := -1             # the equipped one in fx_pool (-1 random from it)
+var celeb_pool: Array = []    # unlocked celebrations as [kind, tier]; when set, celebrate = slot in it
 var celeb_pref := 0           # setting: 0 pick with the buttons, -1 random, 1.. that celebration every time
 var flip_ang := 0.0           # backflip: body rotation applied after the pose solve
 var _flip_up := false
@@ -1274,9 +1277,20 @@ func pick_tier(salt: int) -> int:
 ## The celebration to use from the setting (random picks are seeded by the
 ## tick so they need no draw from the match's random numbers).
 func pick_celeb() -> int:
+	var n := CELEB_COUNT if celeb_pool.is_empty() else celeb_pool.size()
 	if celeb_pref > 0:
-		return clampi(celeb_pref, 1, CELEB_COUNT)
-	return 1 + (m.tick_n * 7 + idx * 31) % CELEB_COUNT
+		return clampi(celeb_pref, 1, n)
+	return 1 + (m.tick_n * 7 + idx * 31) % n
+
+
+## The effect and rarity for a green: [fx, tier].
+func pick_fx() -> Array:
+	if fx_pref >= 0:
+		return [fx_pref, pick_tier(1)]
+	if not fx_pool.is_empty():
+		var e: Array = fx_pool[fx_slot if fx_slot >= 0 and fx_slot < fx_pool.size() else (m.tick_n * 13 + idx * 5) % fx_pool.size()]
+		return [e[0], e[1]]
+	return [(m.tick_n * 13 + idx * 5) % FX_COUNT, pick_tier(1)]
 
 
 func _green_walk_off() -> bool:
@@ -1296,9 +1310,15 @@ func can_celebrate() -> bool:
 
 
 func _begin_celeb(kind: int) -> void:
-	celeb = clampi(kind, 1, CELEB_COUNT)
+	if not celeb_pool.is_empty():
+		# the person's unlocked celebrations: `kind` is a slot in that list
+		var e: Array = celeb_pool[(maxi(kind, 1) - 1) % celeb_pool.size()]
+		celeb = e[0]
+		celeb_tier = e[1]
+	else:
+		celeb = clampi(kind, 1, CELEB_COUNT)
+		celeb_tier = pick_tier(3)
 	celeb_used = true
-	celeb_tier = pick_tier(3)
 	_cb = Celebs.beats(celeb, celeb_tier)
 	_cb_i = -1
 	_cb_jumped = -1

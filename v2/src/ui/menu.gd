@@ -15,9 +15,14 @@ var away := ["T", "T", "M", "M", "L"]
 var min_i := 2
 var diff_i := 1
 var zone := false
-var fx_i := 0                 # green effect: 0 random, then Player.FX_NAMES
-var celeb_i := 0              # celebration: 0 pick with buttons, 1 random, then Celebs
-var tier_i := 0               # rarity: 0 random, then Celebs.TIER_NAMES
+var fx_i := 0                 # green effect: 0 random from what you own, then Locker.list("fx")
+var celeb_i := 0              # celebration: 0 pick with buttons, 1 random, then Locker.list("cel")
+var crating := false          # the crate screen is open
+var _drop := {}               # what the last crate gave
+var _open_t := -1.0           # seconds into opening a crate (-1: not opening)
+var _shown := 0               # rarity flashing on the crate while it opens
+var demo := false             # --crate-demo: open crates by itself (for videos)
+var _demo_t := 0.0
 var row := 0
 var col := 0
 var help := false
@@ -36,6 +41,7 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_font = ThemeDB.fallback_font
+	Locker.ensure()
 
 
 func open() -> void:
@@ -98,6 +104,10 @@ func _process(dt: float) -> void:
 		_join_screen(e_up, e_down, e_left or e_right, e_ok, e_back)
 		queue_redraw()
 		return
+	if crating:
+		_crate_screen(dt, e_ok, e_back)
+		queue_redraw()
+		return
 	var rows := 13
 	if e_up:
 		row = (row + rows - 1) % rows
@@ -131,14 +141,18 @@ func _process(dt: float) -> void:
 			if dx != 0 or e_ok:
 				zone = not zone
 		8:
-			if dx != 0 or e_ok:
-				fx_i = (fx_i + (dx if dx != 0 else 1) + Player.FX_COUNT + 1) % (Player.FX_COUNT + 1)
+			if e_ok:
+				crating = true
+				_drop = {}
+				_open_t = -1.0
 		9:
+			var nf := Locker.list("fx").size() + 1
 			if dx != 0 or e_ok:
-				celeb_i = (celeb_i + (dx if dx != 0 else 1) + Player.CELEB_COUNT + 2) % (Player.CELEB_COUNT + 2)
+				fx_i = (fx_i + (dx if dx != 0 else 1) + nf) % nf
 		10:
+			var nc := Locker.list("cel").size() + 2
 			if dx != 0 or e_ok:
-				tier_i = (tier_i + (dx if dx != 0 else 1) + 5) % 5
+				celeb_i = (celeb_i + (dx if dx != 0 else 1) + nc) % nc
 		11:
 			if e_ok:
 				help = true
@@ -252,7 +266,10 @@ func _draw() -> void:
 	if joining:
 		_draw_join(W, u)
 		return
-	var labels := ["PLAY", "HOST ONLINE GAME", "JOIN ONLINE GAME", "HOME FIVE", "AWAY FIVE", "QUARTER LENGTH", "DIFFICULTY", "CPU DEFENSE", "GREEN EFFECT", "CELEBRATION", "RARITY", "CONTROLS", "QUIT"]
+	if crating:
+		_draw_crates(W, u)
+		return
+	var labels := ["PLAY", "HOST ONLINE GAME", "JOIN ONLINE GAME", "HOME FIVE", "AWAY FIVE", "QUARTER LENGTH", "DIFFICULTY", "CPU DEFENSE", "OPEN CRATES", "GREEN EFFECT", "CELEBRATION", "CONTROLS", "QUIT"]
 	var x := W * 0.5 - 330 * u
 	var y2 := 200.0 * u
 	for i in labels.size():
@@ -279,18 +296,29 @@ func _draw() -> void:
 			7:
 				_txt(Vector2(vx, y2), "2-3 ZONE" if zone else "MAN TO MAN", int(30 * u), c)
 			8:
-				_txt(Vector2(vx, y2), "RANDOM" if fx_i == 0 else Player.FX_NAMES[fx_i - 1], int(30 * u), c)
+				_txt(Vector2(vx, y2), "%d READY" % Locker.crates, int(30 * u), Color(0.45, 1.0, 0.55) if Locker.crates > 0 else c)
 			9:
-				var cn: String = "PICK WITH 1-9, 0" if celeb_i == 0 else ("RANDOM" if celeb_i == 1 else Celebs.name_of(celeb_i - 1))
-				_txt(Vector2(vx, y2), cn, int(30 * u), c)
+				var fl := Locker.list("fx")
+				fx_i = mini(fx_i, fl.size())
+				if fx_i == 0:
+					_txt(Vector2(vx, y2), "RANDOM (%d OWNED)" % fl.size(), int(30 * u), c)
+				else:
+					_item_txt(Vector2(vx, y2), "fx", fl[fx_i - 1], u)
 			10:
-				_txt(Vector2(vx, y2), "RANDOM" if tier_i == 0 else Celebs.TIER_NAMES[tier_i - 1], int(30 * u), c if tier_i == 0 else Celebs.TIER_COLS[tier_i - 1])
+				var cl := Locker.list("cel")
+				celeb_i = mini(celeb_i, cl.size() + 1)
+				if celeb_i <= 1:
+					_txt(Vector2(vx, y2), "PICK WITH 1-9, 0" if celeb_i == 0 else "RANDOM (%d OWNED)" % cl.size(), int(30 * u), c)
+				else:
+					_item_txt(Vector2(vx, y2), "cel", cl[celeb_i - 2], u)
 		y2 += 47.0 * u
 	var hint := "Up / Down: choose     Left / Right: change     Enter / A: select"
 	if status != "":
 		_txt(Vector2(W * 0.5, 185 * u), status, int(22 * u), Color(1.0, 0.8, 0.4), HORIZONTAL_ALIGNMENT_CENTER, W)
-	if row == 8 or row == 9 or row == 10:
-		hint = "Effect and celebration are separate: mix any two. Rarer = bigger and longer."
+	if row == 8:
+		hint = "Earn crates: 1 per green you hit, 1 per game played, 1 more for a win."
+	if row == 9 or row == 10:
+		hint = "Only what you've unlocked from crates. Rarer = bigger and longer."
 	if row == 1:
 		hint = "You host and play for HOME. Friends join with your address; the CPU plays every other spot."
 	if row == 3 or row == 4:
@@ -300,3 +328,105 @@ func _draw() -> void:
 	_txt(Vector2(W * 0.5, y2 + 40 * u), hint, int(20 * u), Color(0.75, 0.8, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
 	_txt(Vector2(W * 0.5, y2 + 76 * u), "T = Tiny Tim (small, quick, shooter)    M = Middling Malcolm    L = Lumbering Larry (tall, slow, finisher)",
 		int(16 * u), Color(0.6, 0.65, 0.75), HORIZONTAL_ALIGNMENT_CENTER, W)
+
+
+# ------------------------------------------------------------- crates
+func _item_txt(pos: Vector2, kind: String, it: Array, u: float) -> void:
+	var tier: int = it[1]
+	var s := "%s  %s" % [Celebs.TIER_NAMES[tier], Locker.item_name(kind, it[0])]
+	_txt(pos, s, int(26 * u), Celebs.TIER_COLS[tier])
+
+
+## The equipped picks, for the game: [pool, slot]. slot -1 = random from the pool.
+func fx_choice() -> Array:
+	var fl := Locker.list("fx")
+	return [fl, fx_i - 1 if fx_i > 0 and fx_i <= fl.size() else -1]
+
+
+## [pool, pref] where pref 0 = pick with the buttons, -1 random, k = slot k.
+func celeb_choice() -> Array:
+	var cl := Locker.list("cel")
+	var pref := 0 if celeb_i == 0 else (-1 if celeb_i == 1 else celeb_i - 1)
+	return [cl, pref]
+
+
+const OPEN_T := 2.4
+
+
+func _crate_screen(dt: float, e_ok: bool, e_back: bool) -> void:
+	if _open_t >= 0.0:
+		var was := _open_t
+		_open_t += dt
+		# the rarity flashes quickly, slows down, and lands on the real one
+		var steps := [0.06, 0.06, 0.06, 0.07, 0.08, 0.09, 0.11, 0.13, 0.16, 0.2, 0.25, 0.32]
+		var acc := 0.0
+		for i in steps.size():
+			acc += steps[i]
+			if was < acc and _open_t >= acc:
+				_shown = (_shown + 1 + _rng_i(i)) % 4
+		if _open_t >= OPEN_T:
+			_open_t = -1.0
+			_shown = _drop["tier"]
+		return
+	if e_back:
+		crating = false
+		return
+	if demo:
+		_demo_t += dt
+		e_ok = _demo_t > 2.6
+	if e_ok:
+		_demo_t = 0.0
+		var d := Locker.open_crate()
+		if not d.is_empty():
+			_drop = d
+			_open_t = 0.0
+
+
+func _rng_i(i: int) -> int:
+	return (i * 7 + Time.get_ticks_msec()) % 3
+
+
+func _draw_crates(W: float, u: float) -> void:
+	var cx := W * 0.5
+	_txt(Vector2(cx, 235 * u), "CRATES: %d      SHARDS: %d / %d" % [Locker.crates, Locker.shards, Locker.SHARDS_PER_CRATE], int(30 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, W)
+	var odds := "COMMON %d%%    RARE %d%%    LEGENDARY %d%%    EXOTIC %d%%" % [int(Locker.ODDS[0]), int(Locker.ODDS[1]), int(Locker.ODDS[2]), int(Locker.ODDS[3])]
+	_txt(Vector2(cx, 278 * u), odds, int(24 * u), Color(0.75, 0.8, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
+	# the crate
+	var opening := _open_t >= 0.0
+	var tier: int = _shown if (opening or not _drop.is_empty()) else 0
+	var col: Color = Celebs.TIER_COLS[tier] if (opening or not _drop.is_empty()) else Color(0.3, 1.0, 0.45)
+	var sh := Vector2.ZERO
+	if opening:
+		var k := MathX.remap01(_open_t, 0.0, OPEN_T)
+		sh = Vector2(sin(_open_t * 61.0), sin(_open_t * 47.0)) * 9.0 * u * k
+	var box := Rect2(cx - 150 * u + sh.x, 315 * u + sh.y, 300 * u, 250 * u)
+	if not opening and not _drop.is_empty():
+		# open: glow behind it, bigger for rarer drops
+		var gr := (170.0 + 70.0 * tier) * u
+		for i in 6:
+			var a := 0.10 * (1.0 - i / 6.0)
+			draw_circle(box.get_center(), gr * (0.5 + i * 0.12), Color(col.r, col.g, col.b, a))
+		if tier == 3:
+			for i in 16:
+				var ang := TAU * i / 16.0 + _t * 0.6
+				var p0 := box.get_center() + Vector2(cos(ang), sin(ang)) * 170 * u
+				var p1 := box.get_center() + Vector2(cos(ang), sin(ang)) * 330 * u
+				draw_line(p0, p1, Color(col.r, col.g, col.b, 0.45), 6 * u)
+	draw_rect(box, Color(0.08, 0.09, 0.12, 0.95))
+	draw_rect(box, col, false, 6 * u)
+	draw_rect(Rect2(box.position + Vector2(0, 80 * u), Vector2(box.size.x, 20 * u)), col)
+	draw_rect(Rect2(box.position + Vector2(box.size.x * 0.5 - 10 * u, 0), Vector2(20 * u, box.size.y)), col)
+	if opening:
+		_txt(Vector2(cx, 630 * u), Celebs.TIER_NAMES[_shown] + "?", int(48 * u), col, HORIZONTAL_ALIGNMENT_CENTER, W)
+	elif not _drop.is_empty():
+		var what := "GREEN EFFECT" if _drop["kind"] == "fx" else "CELEBRATION"
+		_txt(Vector2(cx, 635 * u), Celebs.TIER_NAMES[tier] + ("!!!" if tier == 3 else ("!" if tier >= 1 else "")), int(60 * u), col, HORIZONTAL_ALIGNMENT_CENTER, W)
+		_txt(Vector2(cx, 695 * u), "%s:  %s" % [what, _drop["name"]], int(40 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, W)
+		if _drop["dup"]:
+			_txt(Vector2(cx, 740 * u), "ALREADY OWNED: +1 SHARD", int(24 * u), Color(0.8, 0.8, 0.85), HORIZONTAL_ALIGNMENT_CENTER, W)
+		else:
+			_txt(Vector2(cx, 740 * u), "UNLOCKED", int(30 * u), Color(0.45, 1.0, 0.55), HORIZONTAL_ALIGNMENT_CENTER, W)
+	var have := "Effects %d / %d     Celebrations %d / %d" % [Locker.list("fx").size(), Player.FX_COUNT * 4, Locker.list("cel").size(), Player.CELEB_COUNT * 4]
+	_txt(Vector2(cx, 790 * u), have, int(20 * u), Color(0.75, 0.8, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
+	var hint := "Enter / A: open a crate     Esc / B: back" if Locker.crates > 0 else "No crates left: play games and hit greens to earn more.     Esc / B: back"
+	_txt(Vector2(cx, 830 * u), hint, int(20 * u), Color(0.8, 0.85, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)

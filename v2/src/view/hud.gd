@@ -12,6 +12,8 @@ var net_text := ""
 var caption_fx := ""          # --captions: which green effect and celebration are playing
 var caption_celeb := ""
 var caption_fx_col := Color(0.45, 1.0, 0.55)
+var _toast := ""
+var _toast_t := 0.0
 var caption_celeb_col := Color(1.0, 0.92, 0.45)
 var names := ["HOME", "AWAY"]
 var cols := [Color(0.25, 0.55, 1.0), Color(0.95, 0.25, 0.2)]
@@ -35,7 +37,14 @@ func flash(text: String, col: Color, t := 1.2) -> void:
 
 func _process(dt: float) -> void:
 	_flash = maxf(_flash - dt, 0.0)
+	_toast_t = maxf(_toast_t - dt, 0.0)
 	queue_redraw()
+
+
+## A short note in the corner, e.g. a crate earned.
+func toast(s: String) -> void:
+	_toast = s
+	_toast_t = 2.5
 
 
 func _txt(pos: Vector2, s: String, size: int, col: Color, align := HORIZONTAL_ALIGNMENT_CENTER, w := 400.0) -> void:
@@ -132,6 +141,10 @@ func _draw() -> void:
 		draw_rect(Rect2(W * 0.5 - 420 * u, cy - 50 * u, 840 * u, 116 * u), Color(0, 0, 0, 0.6))
 		_txt(Vector2(W * 0.5, cy), ("EFFECT:  " + caption_fx) if caption_fx != "" else "", int(40 * u), caption_fx_col, HORIZONTAL_ALIGNMENT_CENTER, 840 * u)
 		_txt(Vector2(W * 0.5, cy + 48 * u), ("CELLY:  " + caption_celeb) if caption_celeb != "" else "", int(40 * u), caption_celeb_col, HORIZONTAL_ALIGNMENT_CENTER, 840 * u)
+
+	if _toast_t > 0.0:
+		var ta := clampf(_toast_t * 2.0, 0.0, 1.0)
+		_txt(Vector2(W - 230 * u, size.y * 0.16), _toast, int(26 * u), Color(0.45, 1.0, 0.55, ta), HORIZONTAL_ALIGNMENT_CENTER, 420 * u)
 
 	if net_text != "":
 		_txt(Vector2(16 * u, size.y - 18 * u), net_text, int(16 * u), Color(0.75, 0.82, 0.95, 0.9), HORIZONTAL_ALIGNMENT_LEFT, 900 * u)

@@ -20,7 +20,7 @@ static func help_lines() -> Array[String]:
 		"DRIBBLE MOVES  Arrow keys      Right stick  (sprint + side = hop)",
 		"DEFEND STANCE  C               LT",
 		"CALL SCREEN    F               B / Circle",
-		"CELEBRATE      1-9, 0 / arrows D-pad        (after a green)",
+		"CELEBRATE      1-9, 0 / arrows D-pad        (after a green: your unlocked ones)",
 		"CAMERA         V               Back / Select",
 		"PAUSE          Esc             Start",
 	]

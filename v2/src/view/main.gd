@@ -10,6 +10,11 @@ var green_fx: GreenFx
 var fx_pref := -1             # green effect for your team (-1 random)
 var celeb_pref := 0           # celebration for your team (0 pick with buttons, -1 random)
 var tier_pref := -1           # rarity for your team (-1 random)
+var fx_pool: Array = []       # your unlocked effects (from the locker) when you play
+var fx_slot := -1
+var celeb_pool: Array = []
+var _crate_game_done := false
+var _crate_demo := false
 var captions := false         # --captions: name the effect and celebration on screen
 var cam := Camera3D.new()
 var hud: Hud
@@ -108,6 +113,14 @@ func _ready() -> void:
 			celeb_pref = int(a.substr(8))
 		elif a.begins_with("--tier="):
 			tier_pref = int(a.substr(7))
+		elif a.begins_with("--pool-fx="):
+			var pf := a.substr(10).split(":")
+			fx_pool = [[int(pf[0]), int(pf[1])]]
+		elif a.begins_with("--pool-cel="):
+			var pc := a.substr(11).split(":")
+			celeb_pool = [[int(pc[0]), int(pc[1])]]
+		elif a == "--crate-demo":
+			_crate_demo = true
 		elif a == "--captions":
 			captions = true
 		elif a == "--net-bot":
@@ -142,6 +155,17 @@ func _ready() -> void:
 	menu.start_game.connect(_on_menu_start)
 	menu.join_game.connect(_on_menu_join)
 	layer.add_child(menu)
+	if _crate_demo:
+		# a fresh locker in a throwaway file, crates with set rarities
+		Locker.path = "user://locker_demo.cfg"
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(Locker.path))
+		Locker._loaded = false
+		Locker.ensure()
+		Locker.crates = 4
+		Locker.force = [["cel", 11, 0], ["fx", 4, 1], ["cel", 7, 2], ["fx", 3, 3]]
+		menu.demo = true
+		menu.crating = true
+		menu._demo_t = 1.6
 	if _arg_join != "":
 		menu.visible = false
 		hud.visible = false
@@ -173,9 +197,14 @@ func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool
 	away = a
 	minutes = mins
 	difficulty = diff
-	fx_pref = menu.fx_i - 1
-	celeb_pref = 0 if menu.celeb_i == 0 else (-1 if menu.celeb_i == 1 else menu.celeb_i - 1)
-	tier_pref = menu.tier_i - 1
+	var fc := menu.fx_choice()
+	var cc := menu.celeb_choice()
+	fx_pool = fc[0]
+	fx_slot = fc[1]
+	celeb_pool = cc[0]
+	celeb_pref = cc[1]
+	fx_pref = -1
+	tier_pref = -1
 	autoplay = false
 	menu.visible = false
 	hud.visible = true
@@ -239,6 +268,7 @@ func _on_net_left(reason: String) -> void:
 
 
 func start_match() -> void:
+	_crate_game_done = false
 	if rig != null:
 		rig.queue_free()
 		ball_view.queue_free()
@@ -315,6 +345,10 @@ func _apply_green_prefs() -> void:
 			p.fx_pref = fx_pref
 			p.celeb_pref = celeb_pref
 			p.tier_pref = tier_pref
+			if m.human_team >= 0 or p.idx == 0:
+				p.fx_pool = fx_pool
+				p.fx_slot = fx_slot
+				p.celeb_pool = celeb_pool
 
 
 func _read_input() -> InputFrame:
@@ -408,6 +442,9 @@ func _play_events(list: Array) -> void:
 				sfx.play("green", 0.9 if gb == m.ctrl else 0.5)
 				var fx: int = e.get("fx", 0)
 				var tier: int = e.get("tier", 0)
+				if m.human_team >= 0 and m.players[gb].team == m.human_team:
+					Locker.add_crates(1)
+					hud.toast("+1 CRATE  (GREEN)")
 				green_fx.start(gb, fx, tier)
 				if captions:
 					hud.caption_fx = "%s  %s" % [Celebs.TIER_NAMES[tier], Player.FX_NAMES[fx]]
@@ -442,6 +479,11 @@ func _process(dt: float) -> void:
 				_to_menu()
 				return
 	hud.paused = paused
+	if m.phase == Match.Ph.OVER and not _crate_game_done and m.human_team >= 0:
+		_crate_game_done = true
+		var won: bool = m.score[m.human_team] > m.score[1 - m.human_team]
+		Locker.add_crates(2 if won else 1)
+		hud.toast("+2 CRATES  (WIN)" if won else "+1 CRATE  (GAME PLAYED)")
 	var alpha := Engine.get_physics_interpolation_fraction()
 	if net_mode == 2:
 		# snapshots arrive every other tick: blend across that gap
