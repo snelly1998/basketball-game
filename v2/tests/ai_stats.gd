@@ -70,6 +70,12 @@ func _init() -> void:
 			s["miss_reb"] += 1
 			if m.players[b.holder].team == reb_from:
 				s["oreb"] += 1
+				if OS.get_environment("REB_DEBUG") != "":
+					var rp: Player = m.players[b.holder]
+					print("OREB slot%d d=%.1f y=%.1f state=%d t=%.1f" % [rp.slot, Court.hoop_dist(rp.pos, m.attack_sx(rp.team)), b.pos.y, rp.state, b.t_free])
+			elif OS.get_environment("REB_DEBUG") != "":
+				var rp2: Player = m.players[b.holder]
+				print("DREB slot%d d=%.1f y=%.1f state=%d t=%.1f" % [rp2.slot, Court.hoop_dist(rp2.pos, -m.attack_sx(rp2.team)), b.pos.y, rp2.state, b.t_free])
 			reb_from = -1
 		if m.phase == Match.Ph.DEAD or m.phase == Match.Ph.INBOUND:
 			reb_from = -1

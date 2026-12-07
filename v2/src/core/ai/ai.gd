@@ -41,6 +41,9 @@ class Mem:
 	var help := false
 	var post_t := 0.0
 	var probe_dir := 1.0
+	var attacker := true
+	var post_ok := false
+	var denied_t := 0.0
 	var drive_pend := 0.0
 	var shoot_pend := 0.0          # a shot has been asked for and not started yet
 	var shoot_kind := ""
@@ -69,6 +72,7 @@ var _last_off := -1
 var _assign_cd := 0.0
 var _swap_cd := 0.0
 var _cpu_screen_cd := [5.0, 5.0]
+var explore := OS.get_environment("PASS_EXPLORE") != ""   # tests/pass_probe.gd: throw risky passes too
 var shot_why := {}                  # why the CPU shot, for tests/ai_stats.gd
 var _hist: Array[Vector3] = []      # ball handler position history (reaction delay)
 var _hist_v: Array[Vector3] = []
@@ -402,8 +406,19 @@ func _open_at(p: Player, pt: Vector3) -> float:
 
 
 ## Lane check for a pass: could a defender get a hand on the ball on its way?
-## Everybody keeps moving while the pass winds up and flies, so the check is
-## made both where the defenders are and where they are heading.
+## Everybody keeps moving while the pass winds up, so the check is made from
+## where people will be at the release, both where each defender is and where
+## he is heading. The distances come from tests/pass_probe.gd: 9,000 risky
+## passes, and how close a defender had to be to tip or steal them. Next to
+## the passer a defender within about 1 m gets a hand on it; further out the
+## ball is quicker than he is, and at the catch it is almost never touched.
+const PASS_CLEAR_NEAR := 1.1
+const PASS_CLEAR_MID := 1.25
+const PASS_CLEAR_CATCH := 0.6
+# the receiver's own man jumps the pass as soon as it is thrown
+const PASS_CLEAR_MID_MAN := 1.5
+const PASS_CLEAR_CATCH_MAN := 0.9
+
 func _pass_safe(p: Player, r: Player) -> bool:
 	const WIND := 0.13
 	var from := p.pos + MathX.flat(p.vel) * WIND
@@ -420,48 +435,26 @@ func _pass_safe(p: Player, r: Player) -> bool:
 		return false
 	var a := MathX.flat(from)
 	var bpt := MathX.flat(to)
-	# his man is on him and on the ball side: the pass gets tipped at the catch
-	var rd := defender_of(r.idx)
-	var rel_d := MathX.flat(rd.pos - r.pos)
-	if rel_d.length() < 1.25 and rel_d.normalized().dot((a - bpt).normalized()) > 0.6:
-		_dbg_fail("mandef")
-		return false
 	for o in m.players:
 		if o.team == p.team:
 			continue
-		var reach := 0.95 * o.size
-		for k in 2:
-			var op := MathX.flat(o.pos)
-			var c := MathX.seg_closest(a, bpt, op)
-			var along := MathX.flat_dist(c, a)
-			var t_ball := along / spd
-			if k == 1:
-				# where he will be when the ball gets there
-				op += MathX.flat(o.vel) * (WIND + t_ball)
-				c = MathX.seg_closest(a, bpt, op)
-				along = MathX.flat_dist(c, a)
-			var lat := MathX.flat_dist(c, op)
-			if along < 0.3:
-				# right in the passer's face
-				if (op - a).dot(bpt - a) > 0.0 and lat < 0.7:
-					_dbg_fail("face")
-					return false
-				continue
-			var react := 0.25 / m.difficulty_of(o)
-			var can := reach + 2.0 * maxf(t_ball + WIND - react, 0.0)
-			if along < 2.2:
-				# the man guarding the passer reaches in: the ball has to go
-				# clearly past his arms
-				can = maxf(can, lerpf(0.6, 1.0, MathX.remap01(along, 0.3, 1.6)) * o.size)
-			if along > len - 1.2:
-				# at the catch: a defender fronting the receiver gets a hand on it
-				can = maxf(can, reach * 0.85)
-			# a margin: the CPU throws only passes it is sure of, and a
-			# moving receiver drags the ball's line with him
-			var margin := 0.2 + MathX.flat(r.vel).length() * 0.06
-			if lat < can + margin:
-				_dbg_fail("near" if along < 2.2 else ("catch" if along > len - 1.2 else "mid") + ("_margin" if lat >= can else ""))
-				return false
+		var op := MathX.flat(o.pos + o.vel * WIND)
+		var c := MathX.seg_closest(a, bpt, op)
+		var along := MathX.flat_dist(c, a)
+		var lat := MathX.flat_dist(c, op)
+		var opp := op + MathX.flat(o.vel) * (along / spd)
+		var latp := MathX.flat_dist(MathX.seg_closest(a, bpt, opp), opp)
+		var his_man := guard[o.idx] == r.idx
+		var clear := PASS_CLEAR_MID_MAN if his_man else PASS_CLEAR_MID
+		if along < 1.5:
+			clear = PASS_CLEAR_NEAR
+		elif along > len - 1.0:
+			clear = PASS_CLEAR_CATCH_MAN if his_man else PASS_CLEAR_CATCH
+		# a harder CPU reads the lanes a little better
+		clear *= o.size * lerpf(1.1, 1.0, clampf(m.difficulty_of(p), 0.0, 1.0))
+		if minf(lat, latp) < clear:
+			_dbg_fail("near" if along < 1.5 else ("catch" if along > len - 1.0 else "mid"))
+			return false
 	return true
 
 
@@ -487,7 +480,7 @@ func _shot_value(p: Player, pt: Vector3, open_d: float) -> float:
 		base = lerpf(0.32, 0.02, MathX.remap01(d, 8.3, 12.0))
 	if not three and d >= 2.2:
 		base *= lerpf(1.0, p.shoot_k, MathX.remap01(d, 2.0, 5.0))
-	var open := MathX.remap01(open_d, 0.8, 2.6)
+	var open := MathX.remap01(open_d, 0.7, 2.0)
 	return base * lerpf(0.40, 1.0, open) * (3.0 if three else 2.0)
 
 
@@ -568,6 +561,12 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 		me.roll_t = 0.0
 		me.post_t = 0.0
 		me.probe_dir = 1.0 if m.rng.randf() < 0.5 else -1.0
+		# not every catch is a drive: guards look to attack more than the rest
+		# a big only goes to work in the post now and then; mostly he kicks it out
+		me.post_ok = m.rng.randf() < 0.35
+		if p.slot >= 3:
+			me.hold_for = minf(me.hold_for, 1.4)
+		me.attacker = m.rng.randf() < (0.5 if p.slot <= 1 else (0.3 if p.slot <= 3 else 0.15))
 		# catching on a closeout: attack it
 		if def.speed() > 3.0 and MathX.flat(def.vel).dot(MathX.flat(p.pos - def.pos).normalized()) > 2.5 \
 				and MathX.flat_dist(def.pos, p.pos) < 3.5 and Court.is_three(p.pos, sx) and m.rng.randf() < 0.45:
@@ -697,7 +696,7 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 			p.inp.move = side_v * me.probe_dir * 0.3
 		_keep_in(p)
 		return
-	if me.drive_t > 0.0 or (open_lane and d < 7.5 and d > 1.5 and def.speed() < 3.0 and since > 0.8) or (beaten and d < 8.5 and front_d > 1.8):
+	if me.drive_t > 0.0 or (open_lane and me.attacker and d < 7.5 and d > 1.5 and def.speed() < 3.0 and since > 0.8) or (beaten and d < 8.5 and front_d > 1.8):
 		# attack the rim
 		var aim2 := hoop - hd * 0.4
 		if me.drive_t > 0.0 and not open_lane and not beaten:
@@ -705,14 +704,14 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 		_go(p, aim2, true, 0.3)
 		if not open_lane:
 			_steer(p, 0.6)
-		if d < 4.4 and front_d < 1.2 and toward > 1.5 and me.move_cd <= 0.0 and b.state == Ball.St.HELD:
+		if d < 4.4 and front_d < 1.2 and toward > 1.5 and me.move_cd <= 0.0 and b.state == Ball.St.HELD and _room_for_move(p):
 			# a defender has stepped in: spin off him or step back
 			p.inp.stick = (p.fwd() if m.rng.randf() < 0.6 else -p.fwd())
 			me.move_cd = 1.8
 		_keep_in(p)
 		return
 	# ---- a big with the ball near the basket backs his man down ----
-	if p.slot >= 3 and d < 5.2:
+	if p.slot == 4 and me.post_ok and d < 5.2:
 		me.post_t += dt
 		var back_to := hoop - hd * 1.6
 		_go(p, back_to, false, 1.2)
@@ -731,7 +730,8 @@ func _handler(p: Player, me: Mem, dt: float) -> void:
 	if p.inp.move.length() < 0.3:
 		p.inp.move = side_v * signf(sway) * 0.35
 	_steer(p, 1.0)
-	if me.move_cd <= 0.0 and near_d < 2.4 and d < 10.5 and b.state == Ball.St.HELD and p.state == Player.St.DRIBBLE:
+	if me.move_cd <= 0.0 and near_d < 2.4 and d < 10.5 and b.state == Ball.St.HELD and p.state == Player.St.DRIBBLE \
+			and _room_for_move(p):
 		var r := m.rng.randf()
 		var sd := p.side_sign()
 		var right := MathX.right(p.yaw)
@@ -782,12 +782,14 @@ func _choose_pass(p: Player, me: Mem, sv: float, since: float, in_front: bool, d
 		if o.state != Player.St.FREE:
 			continue
 		var open := _open_at(o, o.pos)
-		if not _pass_safe(p, o):
+		if not _pass_safe(p, o) and not (explore and m.rng.randf() < 0.5):
 			continue
 		var v := _shot_value(o, o.pos, open)
 		var ohd := Court.hoop_dist(o.pos, sx)
-		if (mem[o.idx].cut_t > 0.0 or mem[o.idx].roll_t > 0.0 or ohd < 2.6) and ohd < 4.5 and open > 1.1:
+		if (mem[o.idx].cut_t > 0.0 or mem[o.idx].roll_t > 0.0) and ohd < 4.5 and open > 1.1:
 			v = maxf(v, 1.3)      # a cutter or a roller with a step on his man
+		elif ohd < 2.9 and open > 1.7:
+			v = maxf(v, 1.15)     # the dump-off to a big left alone by the rim
 		if mem[o.idx].pop_t > 0.0 and open > 2.0:
 			v += 0.08
 		# a man whose defender is far away can attack the closeout
@@ -839,6 +841,12 @@ func _defenders_back(p: Player) -> int:
 		if o.team != p.team and MathX.flat_dist(o.pos, hoop) < hd + 0.5:
 			n += 1
 	return n
+
+
+## A dribble move swings the ball wide: not next to a line, not at full speed.
+func _room_for_move(p: Player) -> bool:
+	var edge := minf(Court.HALF_W - absf(p.pos.z), Court.HALF_L - absf(p.pos.x))
+	return edge > 2.2 and p.speed() < 4.6
 
 
 ## Bend the wanted direction around defenders standing in the way.
@@ -1013,7 +1021,16 @@ func _off_ball(p: Player, me: Mem, dt: float) -> void:
 			var lane_a := MathX.flat(h.pos)
 			var lane_b := MathX.flat(p.pos)
 			var cl := MathX.seg_closest(lane_a, lane_b, MathX.flat(mydef2.pos))
-			if MathX.flat_dist(cl, mydef2.pos) < 1.3 and MathX.flat_dist(cl, lane_b) < 3.0:
+			var denied := MathX.flat_dist(cl, mydef2.pos) < 1.3 and MathX.flat_dist(cl, lane_b) < 3.0
+			me.denied_t = me.denied_t + Match.DT if denied else 0.0
+			if denied and me.denied_t > 1.1 and p.slot != 4 and Court.hoop_dist(p.pos, sx) > 4.0 \
+					and (mydef2.pos - p.pos).dot(hoop - p.pos) < 0.6 and MathX.flat_dist(h.pos, p.pos) < 9.0:
+				# he is overplaying me: go backdoor
+				me.denied_t = 0.0
+				me.cut_t = 1.8
+				me.cut_cd = m.rng.randf_range(4.0, 8.0)
+				return
+			if denied:
 				var ldir := (lane_b - lane_a).normalized()
 				var perp := ldir.cross(Vector3.UP)
 				if perp.dot(mydef2.pos - p.pos) > 0.0:
@@ -1073,7 +1090,7 @@ func _loose(p: Player, me: Mem) -> void:
 	var defending := (shot_up or off_rim) and b.shooter >= 0 and m.players[b.shooter].team != p.team
 
 	# ---- the shot is up: box out, crash or get back ----
-	if shot_up or (off_rim and b.pos.y > 3.3 and t > 0.3):
+	if shot_up or (off_rim and b.pos.y > 2.9 and t > 0.2):
 		if b.shooter == p.idx:
 			if Court.hoop_dist(p.pos, b.shot_side) < 4.0:
 				_go(p, land, true, 0.4)     # follow his own shot
@@ -1085,8 +1102,11 @@ func _loose(p: Player, me: Mem) -> void:
 			var md := Court.hoop_dist(man.pos, b.shot_side)
 			if md < 6.5 and (man.state == Player.St.FREE or man.state == Player.St.LEAP):
 				# find him, get between him and the rim, sit on him
-				var to_rim := MathX.flat(hoop - man.pos).normalized()
-				var bx := man.pos + to_rim * 0.75
+				# sit between him and where the ball is coming down
+				var to_ball := MathX.flat(land - man.pos)
+				if to_ball.length() < 0.3:
+					to_ball = MathX.flat(hoop - man.pos)
+				var bx := man.pos + to_ball.normalized() * 0.7
 				_go(p, Court.clamp_in(bx, 0.4), true, 0.3)
 				p.inp.stance = MathX.flat_dist(p.pos, bx) < 0.8
 			else:
@@ -1098,7 +1118,8 @@ func _loose(p: Player, me: Mem) -> void:
 		if p.slot <= 1:
 			_go(p, Vector3(-b.shot_side * 1.0, 0, p.pos.z * 0.4), false)
 			return
-		if p.slot == 4 or Court.hoop_dist(p.pos, b.shot_side) < 3.5:
+		# the big crashes; a wing only if he is already right there
+		if p.slot == 4 or (Court.hoop_dist(p.pos, b.shot_side) < 2.6 and p.slot == 3):
 			var crash := land + Vector3(0, 0, signf(p.pos.z - land.z) * 0.6)
 			_go(p, Court.clamp_in(crash, 0.5), true, 0.4)
 			return
@@ -1322,10 +1343,14 @@ func _contest(p: Player, me: Mem, shooter: Player, k: float) -> void:
 	if fd > 2.8:
 		return
 	p.inp.stick = Vector3(1, 0, 0)     # hands up
-	# run at him while the shot is still coming up
-	if fd > 1.0:
-		_go(p, shooter.pos, false, 0.3)
-		p.inp.stance = false
+	# close to an arm's length in front of him, under control: running into
+	# a shooter is a foul
+	var front_pt := shooter.pos + MathX.flat(p.pos - shooter.pos).normalized() * 0.95
+	if fd > 1.05:
+		_go(p, front_pt, false, 0.9)
+		p.inp.stance = fd < 1.6
+	else:
+		p.inp.move = Vector3.ZERO
 	if me.seen_shot_tick != m.last_shot_tick:
 		me.seen_shot_tick = m.last_shot_tick
 		me.jump_at = -1.0
@@ -1337,7 +1362,8 @@ func _contest(p: Player, me: Mem, shooter: Player, k: float) -> void:
 			me.jump_at = shooter.sh_gather + m.rng.randf_range(0.0, 0.10) / k
 			if shooter.shot == Player.Shot.LAYUP or shooter.shot == Player.Shot.DUNK:
 				me.jump_at = shooter.sh_gather + 0.02
-	if me.jump_at >= 0.0 and shooter.st_t >= me.jump_at - 0.09 and p.state == Player.St.FREE:
+	if me.jump_at >= 0.0 and shooter.st_t >= me.jump_at - 0.09 and p.state == Player.St.FREE \
+			and (p.speed() < 1.6 or fd > 1.6):
 		p.inp.jump = true
 		p.inp.move = Vector3.ZERO     # straight up
 		me.jump_at = -1.0
