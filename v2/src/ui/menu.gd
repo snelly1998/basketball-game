@@ -5,18 +5,22 @@ extends Control
 
 signal start_game(home: String, away: String, minutes: float, difficulty: float, zone: bool, online: bool)
 signal join_game(addr: String, side: int)
+signal start_career(game: Dictionary)
 
 const KINDS := ["T", "M", "L"]
 const MINUTES := [1.0, 2.0, 3.0, 5.0, 8.0]
 const DIFFS := [["ROOKIE", 0.7], ["PRO", 1.0], ["ALL-STAR", 1.25]]
 
-const ROWS := ["play", "host", "join", "myp", "lock", "home", "away", "min", "diff", "zone", "help", "quit"]
-const LABELS := {"play": "PLAY", "host": "HOST ONLINE GAME", "join": "JOIN ONLINE GAME", "myp": "MY PLAYER", "lock": "YOU CONTROL",
+const ROWS := ["play", "career", "host", "join", "myp", "lock", "home", "away", "min", "diff", "zone", "help", "quit"]
+const LABELS := {"play": "PLAY", "career": "CAREER", "host": "HOST ONLINE GAME", "join": "JOIN ONLINE GAME", "myp": "MY PLAYER", "lock": "YOU CONTROL",
 	"home": "HOME FIVE", "away": "AWAY FIVE", "min": "QUARTER LENGTH", "diff": "DIFFICULTY", "zone": "CPU DEFENSE", "help": "CONTROLS", "quit": "QUIT"}
 
 var career: Career
 var lock_my := false          # play only your own player
 var myp: MyPlayerScreen
+var cmode: CareerMode
+var cs: CareerScreen
+var _myp_from_cs := false     # MY PLAYER was opened from the career screen
 var home := ["T", "T", "M", "M", "L"]
 var away := ["T", "T", "M", "M", "L"]
 var min_i := 2
@@ -43,6 +47,9 @@ func _ready() -> void:
 	myp = MyPlayerScreen.new()
 	myp.visible = false
 	add_child(myp)
+	cs = CareerScreen.new()
+	cs.visible = false
+	add_child(cs)
 
 
 func open() -> void:
@@ -109,6 +116,21 @@ func _process(dt: float) -> void:
 		myp.handle(e_up, e_down, e_left, e_right, e_ok, e_back, left, right, dt)
 		if not myp.visible:
 			_sync_home()
+			if _myp_from_cs:
+				_myp_from_cs = false
+				cs.visible = true
+		queue_redraw()
+		return
+	if cs.visible:
+		match cs.handle(e_up, e_down, e_ok, e_back):
+			"play":
+				cs.visible = false
+				status = ""
+				start_career.emit(cmode.next_game())
+			"myp":
+				cs.visible = false
+				_myp_from_cs = true
+				myp.open(career)
 		queue_redraw()
 		return
 	_sync_home()
@@ -123,6 +145,9 @@ func _process(dt: float) -> void:
 			if e_ok:
 				status = ""
 				start_game.emit("".join(home), "".join(away), MINUTES[min_i], DIFFS[diff_i][1], zone, ROWS[row] == "host")
+		"career":
+			if e_ok and cmode != null and career != null:
+				open_career()
 		"join":
 			if e_ok:
 				joining = true
@@ -160,6 +185,12 @@ func _process(dt: float) -> void:
 			if e_ok:
 				get_tree().quit()
 	queue_redraw()
+
+
+func open_career() -> void:
+	cs.minutes = MINUTES[min_i]
+	cs.difficulty = DIFFS[diff_i][1]
+	cs.open(cmode, career)
 
 
 ## Your own player's build always fills his spot on the home five.
@@ -260,7 +291,7 @@ func _draw() -> void:
 	var W := size.x
 	var u := size.y / 900.0
 	draw_rect(Rect2(0, 0, W, size.y), Color(0.02, 0.03, 0.06, 0.62))
-	if myp.visible:
+	if myp.visible or cs.visible:
 		return
 	_txt(Vector2(W * 0.5, 150 * u), "STICK BALL 5v5", int(84 * u), Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, W)
 	if help:
@@ -275,7 +306,7 @@ func _draw() -> void:
 		_draw_join(W, u)
 		return
 	var x := W * 0.5 - 330 * u
-	var y2 := 215.0 * u
+	var y2 := 228.0 * u
 	for i in ROWS.size():
 		var id: String = ROWS[i]
 		var sel := i == row
@@ -285,6 +316,11 @@ func _draw() -> void:
 		_txt(Vector2(x, y2), LABELS[id], int(28 * u), c)
 		var vx := x + 330 * u
 		match id:
+			"career":
+				if cmode != null and cmode.active:
+					_txt(Vector2(vx, y2), cmode.stage_name(), int(20 * u), c)
+				else:
+					_txt(Vector2(vx, y2), "NOT STARTED", int(24 * u), c)
 			"myp":
 				if career != null:
 					_txt(Vector2(vx, y2), "%s   %d OVR   %d PTS TO SPEND" % [career.name, career.overall(), career.points], int(24 * u), c)
@@ -308,13 +344,15 @@ func _draw() -> void:
 				_txt(Vector2(vx, y2), DIFFS[diff_i][0], int(28 * u), c)
 			"zone":
 				_txt(Vector2(vx, y2), "2-3 ZONE" if zone else "MAN TO MAN", int(28 * u), c)
-		y2 += 50.0 * u
+		y2 += 44.0 * u
 	var hint := "Up / Down: choose     Left / Right: change     Enter / A: select"
 	if status != "":
 		_txt(Vector2(W * 0.5, 185 * u), status, int(22 * u), Color(1.0, 0.8, 0.4), HORIZONTAL_ALIGNMENT_CENTER, W)
 	match ROWS[row]:
 		"host":
 			hint = "You host and play for HOME. Friends join with your address; the CPU plays every other spot."
+		"career":
+			hint = "High school tournament, college or straight to the draft, then 16-game pro seasons and playoffs."
 		"myp":
 			hint = "Your own player: starts at 60 overall. Every finished game earns upgrade points to spend here."
 		"lock":
