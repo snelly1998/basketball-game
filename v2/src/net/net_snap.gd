@@ -37,6 +37,11 @@ static func common(m: Match) -> PackedByteArray:
 			b.put_16(_q(j[n].x))
 			b.put_16(_q(j[n].y))
 			b.put_16(_q(j[n].z))
+	# who plays whom, for the name tags (the host's own seat is peer 1)
+	b.put_u8(m.seats.size())
+	for st in m.seats:
+		b.put_u32(1 if st.id == 0 else st.id)
+		b.put_8(st.ctrl)
 	return b.data_array
 
 
@@ -62,7 +67,8 @@ static func tail(m: Match, st: Match.Seat) -> PackedByteArray:
 
 
 ## Write a received snapshot into a match that is only being displayed.
-static func apply(m: Match, bytes: PackedByteArray) -> void:
+## Returns [[peer id, player index], ...] for everyone playing.
+static func apply(m: Match, bytes: PackedByteArray) -> Array:
 	var b := StreamPeerBuffer.new()
 	b.data_array = bytes
 	m.tick_n = b.get_u32()
@@ -89,6 +95,10 @@ static func apply(m: Match, bytes: PackedByteArray) -> void:
 		p.body.j = j
 		p.pos = Vector3(j[Body.PELVIS].x, 0.0, j[Body.PELVIS].z)
 		p.human = false
+	var seats: Array = []
+	for i in b.get_u8():
+		var id := b.get_u32()
+		seats.append([id, b.get_8()])
 	var c := b.get_8()
 	m.ctrl = c
 	m.net_green = -1.0
@@ -106,6 +116,7 @@ static func apply(m: Match, bytes: PackedByteArray) -> void:
 		p.sh_quality = b.get_float()
 		m.net_green = b.get_float()
 		p.green = b.get_u8() == 1
+	return seats
 
 
 static func pack_input(f: InputFrame) -> PackedByteArray:
@@ -146,3 +157,35 @@ static func unpack_input(f: InputFrame, bytes: PackedByteArray) -> void:
 	f.screen = bits & 64 != 0
 	f.switch_btn = bits & 128 != 0
 	f.celebrate = b.get_u8()
+
+
+## A player's input as it travels: the six bytes of pack_input plus the
+## release time they saw (in milliseconds, -1 none).
+static func pack_frame(f: InputFrame) -> PackedByteArray:
+	var bytes := pack_input(f)
+	var b := StreamPeerBuffer.new()
+	b.put_16(-1 if f.rel_st < 0.0 else clampi(int(round(f.rel_st * 1000.0)), 0, 32000))
+	bytes.append_array(b.data_array)
+	return bytes
+
+
+static func unpack_frame(f: InputFrame, bytes: PackedByteArray) -> void:
+	unpack_input(f, bytes.slice(0, 6))
+	var ms := bytes.decode_s16(6)
+	f.rel_st = -1.0 if ms < 0 else ms / 1000.0
+
+
+const FRAME := 8
+
+
+## One input packet: a sequence number, the tick the sender is looking at and
+## its newest frames (newest first), so a lost packet loses no button press.
+static func pack_inputs(seq: int, view_tick: int, frames: Array) -> PackedByteArray:
+	var b := StreamPeerBuffer.new()
+	b.put_u32(seq)
+	b.put_u32(maxi(view_tick, 0))
+	b.put_u8(frames.size())
+	var out := b.data_array
+	for fb in frames:
+		out.append_array(fb)
+	return out

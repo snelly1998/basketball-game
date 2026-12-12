@@ -1086,13 +1086,18 @@ func _shot(dt: float, e_pass: bool) -> void:
 	if jumped and not sh_launched:
 		if sh_rel_t < 0.0:
 			var auto := running
-			var latest := sh_ideal + 0.20
+			var latest := sh_ideal + 0.20 + inp.lag
 			if auto and st_t >= sh_ideal:
 				sh_rel_t = st_t
 				sh_quality = 0.03
 			elif not auto and ((not inp.shoot and ta >= 0.05) or st_t >= latest):
 				sh_rel_t = st_t
-				sh_quality = st_t - sh_ideal
+				# online the release is judged on the meter the person saw, which
+				# runs behind the host by their lag
+				var seen := st_t
+				if not inp.shoot and inp.rel_st >= 0.0:
+					seen = clampf(inp.rel_st, st_t - inp.lag - 0.05, st_t)
+				sh_quality = seen - sh_ideal
 			if sh_rel_t >= 0.0:
 				meter_show = 1.2
 				var w := m.green_window(self)

@@ -96,7 +96,7 @@ func _draw() -> void:
 				draw_rect(Rect2(r.position.x, r.position.y + gy0 * mh, mw, (gy1 - gy0) * mh), Color(0.2, 0.95, 0.35))
 				var fill := clampf(p.meter / top, 0.0, 1.0)
 				if not showing:
-					fill = clampf((p.sh_rel_t / p.sh_ideal) / top, 0.0, 1.0)
+					fill = clampf(((p.sh_ideal + p.sh_quality) / p.sh_ideal) / top, 0.0, 1.0)   # where it was released (online: as that person saw it)
 				var fy := r.position.y + (1.0 - fill) * mh
 				var green_rel := not showing and p.green
 				draw_rect(Rect2(r.position.x, fy, mw, r.end.y - fy), Color(0.3, 1.0, 0.45, 0.85) if green_rel else Color(1, 1, 1, 0.55))
