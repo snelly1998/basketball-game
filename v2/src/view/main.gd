@@ -14,15 +14,31 @@ var ring: MeshInstance3D
 var fade: ColorRect
 var menu: Menu
 var net: NetGame
-var net_mode := 0            # 0 offline, 1 hosting, 2 joined somebody's game
-var _snap_seen := 0
-var _snap_age := 0.0
+var net_mode := 0            # 0 offline (or in a lobby), 1 hosting a match, 2 playing in somebody's match
+var online: OnlineScreen
+var tags: NameTags
 var _arg_host := false
 var _arg_join := ""
-var _arg_side := 0
-var _net_bot := false
+var _arg_side := -1
+var _arg_lock := -2
+var _arg_name := ""
+var _arg_port := NetGame.PORT
+var _host_wait := 0           # --host-wait=N: wait in the lobby for N people, then start
+var _restart_at := 0.0        # --restart-at=S: back to the lobby after S seconds, start again 2 s later
+var _net_bot := ""            # "", "walk" or "shooter"
+var _net_log := false
 var _join_screen := false
-var _snaps_rx := 0
+var _pair_a := -1             # ticks of the two snapshots on screen
+var _pair_b := -1
+var _meter_a := 0.0           # our shooter's meter in the older snapshot
+var _prev_shoot := false
+var _rel_hold := 0
+var _rel_st := -1.0
+var _net_t := 0.0
+var _lobby_wait_t := -1.0
+var _shot_log := {}           # host test log: player index -> sh_rel_t last seen
+var _grades := {}             # host test log: peer -> [perfect, good, off, sum |quality|]
+var _seat_names := {}         # player index -> peer id, from the last snapshot
 
 var autoplay := false
 var seed_ := 0
@@ -92,13 +108,34 @@ func _ready() -> void:
 		elif a == "--host":
 			_arg_host = true
 			direct = true
+		elif a.begins_with("--host-wait="):
+			_arg_host = true
+			_host_wait = int(a.substr(12))
 		elif a.begins_with("--join="):
 			_arg_join = a.substr(7)
 			direct = true
-		elif a.begins_with("--side="):
+		elif a.begins_with("--side=") or a.begins_with("--team="):
 			_arg_side = int(a.substr(7))
+		elif a.begins_with("--lock="):
+			_arg_lock = int(a.substr(7))
+		elif a.begins_with("--name="):
+			_arg_name = a.substr(7)
+		elif a.begins_with("--port="):
+			_arg_port = int(a.substr(7))
+		elif a.begins_with("--restart-at="):
+			_restart_at = float(a.substr(13))
 		elif a == "--net-bot":
-			_net_bot = true
+			_net_bot = "walk"
+		elif a.begins_with("--net-bot="):
+			_net_bot = a.substr(10)
+		elif a == "--net-drill":
+			_net_drill = true
+		elif a == "--spectate":
+			_spectate = true
+		elif a == "--net-log":
+			_net_log = true
+		elif a == "--no-lag-comp":
+			_no_lag_comp = true
 		elif a == "--join-screen":
 			_join_screen = true
 	if seed_ == 0:
@@ -124,15 +161,46 @@ func _ready() -> void:
 	add_child(net)
 	net.joined.connect(_on_joined)
 	net.left.connect(_on_net_left)
+	net.lobby.connect(_on_lobby)
+	net.roster_changed.connect(_on_roster)
+	net.peers_changed.connect(_on_peers)
+	net.lag_comp = not _no_lag_comp
+	tags = NameTags.new()
+	tags.cam = cam
+	layer.add_child(tags)
+	layer.move_child(tags, 0)
 	menu = Menu.new()
-	menu.net = net
 	menu.start_game.connect(_on_menu_start)
 	menu.join_game.connect(_on_menu_join)
 	layer.add_child(menu)
+	online = OnlineScreen.new()
+	online.net = net
+	layer.add_child(online)
+	online.start_pressed.connect(_host_start)
+	online.closed.connect(_on_online_closed)
+	online.join_pressed.connect(_on_online_join)
+	if _arg_name != "":
+		net.my_name = NetGame.clean_name(_arg_name)
+		online.name_s = net.my_name
+	if _arg_side >= 0:
+		net.want_team = clampi(_arg_side, 0, 1)
+	if _arg_lock >= -1:
+		net.want_lock = clampi(_arg_lock, -1, 4)
 	if _arg_join != "":
 		menu.visible = false
 		hud.visible = false
-		net.join(_arg_join, _arg_side)
+		autoplay = true
+		start_match()
+		autoplay = false
+		if not net.join(_arg_join, _arg_port):
+			print("NET client: bad address ", _arg_join)
+			get_tree().quit()
+	elif _arg_host and _host_wait > 0:
+		menu.visible = false
+		autoplay = true
+		start_match()
+		autoplay = false
+		_open_host_lobby()
 	elif direct:
 		menu.visible = false
 		start_match()
@@ -146,8 +214,8 @@ func _ready() -> void:
 		autoplay = keep
 		hud.visible = false
 		if _join_screen:
-			menu.joining = true
-			net.listen_lan(true)
+			menu.visible = false
+			online.open(OnlineScreen.Mode.JOIN)
 	if time_scale != 1.0:
 		Engine.time_scale = time_scale
 		Engine.physics_ticks_per_second = int(round(60.0 / time_scale)) if time_scale < 1.0 else 60
@@ -155,7 +223,7 @@ func _ready() -> void:
 		Engine.physics_ticks_per_second = int(round(60.0 * time_scale))
 
 
-func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool, online: bool) -> void:
+func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool, online_: bool) -> void:
 	home = h
 	away = a
 	minutes = mins
@@ -164,26 +232,74 @@ func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool
 	menu.visible = false
 	hud.visible = true
 	seed_ = int(Time.get_unix_time_from_system()) % 100000 + 1
+	_zone_d = zone_d
+	if online_:
+		# a lobby first: friends join, pick teams, then the host starts
+		autoplay = true
+		hud.visible = false
+		_open_host_lobby()
+		return
 	start_match()
 	m.zone[1] = zone_d
-	if online:
-		_host()
 
 
+var _zone_d := false
+var _net_drill := false      # --net-drill: the host keeps handing remote people the ball for jumpers (meter test)
+var _drill_i := 0
+var _bot_hold := 0
+var _spectate := false        # --spectate: the host only watches (for tests)
+var _no_lag_comp := false
+
+
+func _open_host_lobby() -> void:
+	if not net.host(_arg_port, OS.get_cmdline_user_args().find("--no-upnp") < 0 and _host_wait == 0):
+		menu.visible = true
+		menu.status = "Could not host: port %d is in use (is another copy of the game hosting?)" % _arg_port
+		return
+	hud.visible = false
+	online.lineups = [home, away]
+	online.open(OnlineScreen.Mode.HOST)
+	print("NET host: lobby open on port %d" % _arg_port)
+
+
+## Host pressed START GAME (or --host-wait was met): play, with everyone seated.
+func _host_start() -> void:
+	online.close()
+	menu.visible = false
+	autoplay = false
+	hud.visible = true
+	seed_ = int(Time.get_unix_time_from_system()) % 100000 + 1
+	start_match()
+	m.zone[1] = _zone_d
+	m.human_team = -1 if _spectate else net.want_team
+	m.local_lock = net.want_lock
+	net.start(m, {"home": home, "away": away, "minutes": minutes, "seed": seed_, "difficulty": difficulty, "zone": _zone_d})
+	net_mode = 1
+	_sim_t = 0.0
+	hud.net_text = _host_text()
+
+
+## Hosting with --host: no lobby, the match starts at once and people drop in.
 func _host() -> void:
-	var ok := net.host(m, {"home": home, "away": away, "minutes": minutes, "seed": seed_})
+	var ok := net.host(_arg_port, false)
+	if ok:
+		m.human_team = net.want_team
+		net.start(m, {"home": home, "away": away, "minutes": minutes, "seed": seed_, "difficulty": difficulty, "zone": false})
 	net_mode = 1 if ok else 0
-	hud.net_text = _host_text() if ok else "COULD NOT HOST (PORT %d IN USE)" % NetGame.PORT
-	if not net.peers_changed.is_connected(_on_peers):
-		net.peers_changed.connect(_on_peers)
+	hud.net_text = _host_text() if ok else "COULD NOT HOST (PORT %d IN USE)" % _arg_port
 
 
 func _host_text() -> String:
-	var ips := NetGame.local_addresses()
-	return "HOSTING  %s   PLAYERS %d" % [ips[0] if ips.size() > 0 else "", net.players_online()]
+	var a := net.addresses()
+	var where := ""
+	if a.size() > 0:
+		where = "CODE %s  (%s)" % [NetGame.code_for(a[0][1], net.port), a[0][1]]
+	return "HOSTING  %s   PLAYERS %d" % [where, net.players_online()]
 
 
 func _on_peers() -> void:
+	if net_mode != 1:
+		return
 	hud.net_text = _host_text()
 	hud.flash("A PLAYER JOINED" if net.players_online() > _last_online else "A PLAYER LEFT", Color.WHITE, 1.5)
 	_last_online = net.players_online()
@@ -192,9 +308,49 @@ func _on_peers() -> void:
 var _last_online := 1
 
 
-func _on_menu_join(addr: String, side: int) -> void:
-	if not net.join(addr, side):
-		menu.status = "Could not connect to " + addr
+func _on_roster() -> void:
+	if net_mode == 1 and m != null:
+		m.human_team = -1 if _spectate else net.want_team
+		m.local_lock = net.want_lock
+		hud.net_text = _host_text()
+	elif net_mode == 2 and m != null:
+		m.human_team = net.want_team
+	if net.is_host and _host_wait > 0 and net_mode == 0 and net.roster.size() >= _host_wait:
+		_lobby_wait_t = 1.0
+
+
+func _on_menu_join() -> void:
+	menu.visible = false
+	online.open(OnlineScreen.Mode.JOIN)
+
+
+func _on_online_join(addr: String) -> void:
+	if not net.join(addr, _arg_port):
+		online.status = "That address does not look right: " + addr
+
+
+## Back out of the lobby (closes a hosted game, or leaves the host's).
+func _on_online_closed() -> void:
+	net.leave()
+	net_mode = 0
+	online.close()
+	menu.open()
+
+
+## In the host's lobby, waiting for the start.
+func _on_lobby() -> void:
+	if net_mode == 2:
+		net_mode = 0
+		var keep := autoplay
+		autoplay = true
+		start_match()
+		autoplay = keep
+		hud.visible = false
+	menu.visible = false
+	online.lineups = [home, away]
+	online.open(OnlineScreen.Mode.WAIT)
+	if _arg_join != "":
+		print("NET client: in the lobby as %s, id %d" % [net.my_name, net.my_id])
 
 
 ## The host let us in: build a match that only mirrors what it sends.
@@ -203,23 +359,39 @@ func _on_joined(d: Dictionary) -> void:
 	away = d["away"]
 	minutes = d["minutes"]
 	seed_ = d["seed"]
+	difficulty = d.get("difficulty", difficulty)
 	autoplay = false
 	menu.visible = false
+	online.close()
 	hud.visible = true
 	net_mode = 2
 	start_match()
+	m.zone[1] = d.get("zone", false)
 	m.human_team = d["team"]
-	hud.net_text = "ONLINE  %s TEAM" % hud.names[m.human_team]
-	_snap_seen = net.snap_n
+	_pair_a = -1
+	_pair_b = -1
+	_client_text()
+	if _arg_join != "":
+		print("NET client: match started, team %d" % m.human_team)
+
+
+func _client_text() -> void:
+	hud.net_text = "ONLINE  %s  %s TEAM   PING %d ms" % [net.my_name, hud.names[clampi(net.want_team, 0, 1)], net.ping_ms]
 
 
 func _on_net_left(reason: String) -> void:
 	net_mode = 0
-	_to_menu()
-	menu.status = reason
 	if _arg_join != "":
 		print("NET client: ", reason)
 		get_tree().quit()
+		return
+	if online.visible and online.mode == OnlineScreen.Mode.JOIN:
+		online.status = reason
+		return
+	_to_menu()
+	menu.visible = false
+	online.open(OnlineScreen.Mode.JOIN)
+	online.status = reason
 
 
 func start_match() -> void:
@@ -228,8 +400,6 @@ func start_match() -> void:
 		ball_view.queue_free()
 		ring.queue_free()
 	m = Match.new()
-	if net_mode == 1:
-		net.set_match(m)
 	m.human_team = -1 if autoplay else 0
 	m.difficulty = difficulty
 	m.setup(home, away, seed_, minutes)
@@ -271,6 +441,8 @@ func start_match() -> void:
 		hud.net_text = ""
 	hud.cam = cam
 	hud.rig = rig
+	tags.rig = rig
+	tags.tags = []
 	_focus = m.ball.pos
 	_teleport = true
 	paused = false
@@ -308,42 +480,174 @@ func _physics_process(_dt: float) -> void:
 		var human_in: InputFrame = null
 		if m.human_team >= 0:
 			human_in = _read_input()
+		if net_mode == 1:
+			net.feed_inputs()
 		m.tick(human_in)
 		if _meter_for >= 0 and m.human_team < 0:
 			m.ctrl = _meter_for
 		if net_mode == 1:
 			net.after_tick()
+			if _net_log:
+				_log_shots()
+			if _net_drill and _frame % 200 == 0 and m.ball.state != Ball.St.SHOT:
+				_drill()
 		_play_events(m.events)
 		m.events.clear()
 		rig.snapshot(_teleport)
 		ball_view.snapshot(m.ball, _teleport)
 	_sim_t += Match.DT
 	_frame += 1
+	if _restart_at > 0.0 and net_mode == 1 and _sim_t >= _restart_at:
+		_restart_at = 0.0
+		print("NET host: back to the lobby (players=%d)" % net.players_online())
+		_host_to_lobby()
+		_lobby_wait_t = 2.0
 	if quit_after > 0.0 and _sim_t >= quit_after:
-		if net_mode == 1:
-			print("NET host: players=%d inputs_rx=%d seats=%d score=%s" % [net.players_online(), net.inputs_rx, m.seats.size(), m.score])
-		elif net_mode == 2 or _arg_join != "":
-			print("NET client: snaps=%d ctrl=%d tick=%d score=%s clock=%.1f" % [_snaps_rx, m.ctrl, m.tick_n, m.score, m.clock])
-		get_tree().quit()
+		_quit_report()
 
 
-## Joined game: send our input, show the newest snapshot.
+func _quit_report() -> void:
+	if net.is_host:
+		print("NET host: players=%d inputs_rx=%d seats=%d score=%s" % [net.players_online(), net.inputs_rx, m.seats.size() if net_mode == 1 else 0, m.score])
+		for id in _grades:
+			var g: Array = _grades[id]
+			var n := int(g[0] + g[1] + g[2])
+			print("NET host: %s shots=%d perfect=%d good=%d early_late=%d mean_off_ms=%.0f lag_ticks=%.1f" % [
+				net.roster[id]["name"] if net.roster.has(id) else str(id), n, g[0], g[1], g[2], 1000.0 * g[3] / maxf(n, 1), float(g[4]) if g.size() > 4 else 0.0])
+	elif _arg_join != "":
+		print("NET client: %s snaps=%d ctrl=%d tick=%d score=%s clock=%.1f ping=%d delay=%.1f underruns=%d tags=%s" % [
+			net.my_name, net.snaps_rx, m.ctrl, m.tick_n, m.score, m.clock, net.ping_ms, net.delay, net.underruns, tags.tags])
+	get_tree().quit()
+
+
+## Meter test: a remote person gets the ball alone at the elbow.
+func _drill() -> void:
+	var remote: Array = []
+	for st in m.seats:
+		if st.id != 0:
+			remote.append(st)
+	if remote.is_empty():
+		return
+	_drill_i += 1
+	var st: Match.Seat = remote[_drill_i % remote.size()]
+	var p := m.players[st.team * 5 + (st.lock if st.lock >= 0 else 0)]
+	m.freeze_clock = true
+	for o in m.players:
+		o.place(Vector3(-13.0 + o.idx * 0.9, 0, -7.0), PI * 0.5)
+	var sx := m.attack_sx(st.team)
+	p.place(Vector3(sx * 6.5, 0, 1.0), 0.0 if sx > 0 else PI)
+	m.phase = Match.Ph.LIVE
+	m.inbounder = -1
+	m.off_team = st.team
+	m.ball.state = Ball.St.LOOSE
+	m.give_ball(p)
+
+
+## Test log on the host: how remote people's releases were graded.
+func _log_shots() -> void:
+	for st in m.seats:
+		if st.id == 0 or st.ctrl < 0:
+			continue
+		var p := m.players[st.ctrl]
+		var was: float = _shot_log.get(p.idx, -1.0)
+		if p.state == Player.St.SHOT and p.sh_rel_t >= 0.0 and was < 0.0 and p.shot != Player.Shot.LAYUP and p.shot != Player.Shot.DUNK:
+			if not _grades.has(st.id):
+				_grades[st.id] = [0, 0, 0, 0.0]
+			var g: Array = _grades[st.id]
+			g[clampi(p.meter_grade - 1, 0, 2)] += 1
+			g[3] += absf(p.sh_quality)
+			if g.size() < 5:
+				g.append(0.0)
+			g[4] = float(net._lag.get(st.id, 0))
+		_shot_log[p.idx] = p.sh_rel_t if p.state == Player.St.SHOT else -1.0
+
+
+## Joined game: send our input (the screen is drawn in _process).
 func _client_tick() -> void:
 	var f := _read_input()
-	if _net_bot:
+	var c := m.ctrl
+	var me: Player = m.players[c] if c >= 0 else null
+	var shooting := me != null and me.state == Player.St.SHOT and not me.sh_launched
+	if _net_bot != "":
+		f.clear()
 		f.move = Vector3(1, 0, 0) if (_frame / 90) % 2 == 0 else Vector3(0, 0, 1)
-		f.shoot = _frame % 240 > 200
+		if _net_bot == "shooter" and me != null:
+			if m.ball.holder == c and not shooting:
+				f.move = Vector3.ZERO
+				# hold long enough for the shot to show up through the lag, then press again
+				_bot_hold = (_bot_hold + 1) % 60
+				f.shoot = _bot_hold < 50
+			elif shooting:
+				f.move = Vector3.ZERO
+				f.shoot = _seen_meter() < 1.0
+			else:
+				_bot_hold = 0
+		elif _net_bot == "walk":
+			f.shoot = _frame % 240 > 200
+	# a release carries the meter time this person saw, for a few ticks
+	if _prev_shoot and not f.shoot and shooting:
+		_rel_st = _seen_meter() * me.sh_ideal
+		_rel_hold = 20
+	_prev_shoot = f.shoot
+	f.rel_st = _rel_st if _rel_hold > 0 else -1.0
+	_rel_hold -= 1
 	net.send_input(f)
-	if net.snap_n != _snap_seen:
-		_snap_seen = net.snap_n
-		_snaps_rx += 1
-		NetSnap.apply(m, net.snap)
-		rig.snapshot(_teleport)
-		ball_view.snapshot(m.ball, _teleport)
-		_snap_age = 0.0
-	if not net.events.is_empty():
-		_play_events(net.events)
-		net.events.clear()
+
+
+## Our shooter's meter as it is drawn right now.
+func _seen_meter() -> float:
+	if m.ctrl < 0:
+		return 0.0
+	var mb := m.players[m.ctrl].meter
+	if _meter_a > mb:
+		return mb            # the older snapshot still has the last shot's meter
+	return lerpf(_meter_a, mb, hud.alpha)
+
+
+## Joined game: pick the two snapshots around the moment on screen and play its events.
+func _client_view(dt: float) -> float:
+	var pair := net.advance_view(dt)
+	if pair.is_empty():
+		return 1.0
+	var a: Array = pair[0]
+	var b: Array = pair[1]
+	if int(a[0]) != _pair_a or int(b[0]) != _pair_b:
+		var cut := _teleport
+		for e in net.events:
+			if e["t"] == "cut" and int(e["k"]) > int(a[0]) and int(e["k"]) <= int(b[0]):
+				cut = true
+		if int(a[0]) != _pair_b or _pair_a < 0:
+			NetSnap.apply(m, a[1])
+			rig.snapshot(true)
+			ball_view.snapshot(m.ball, true)
+		_meter_a = m.players[m.ctrl].meter if m.ctrl >= 0 else 0.0
+		var seats := NetSnap.apply(m, b[1])
+		rig.snapshot(cut)
+		ball_view.snapshot(m.ball, cut)
+		_pair_a = int(a[0])
+		_pair_b = int(b[0])
+		_seat_names.clear()
+		for s2 in seats:
+			if int(s2[1]) >= 0:
+				_seat_names[int(s2[1])] = int(s2[0])
+	var due := net.due_events()
+	if not due.is_empty():
+		_play_events(due)
+	return float(pair[2])
+
+
+func _update_tags() -> void:
+	var list: Array = []
+	if net_mode == 1:
+		for st in m.seats:
+			if st.id != 0 and st.ctrl >= 0 and net.roster.has(st.id):
+				list.append([st.ctrl, net.roster[st.id]["name"], st.team])
+	elif net_mode == 2:
+		for idx in _seat_names:
+			var id: int = _seat_names[idx]
+			if id != net.my_id and net.roster.has(id):
+				list.append([idx, net.roster[id]["name"], int(net.roster[id]["team"])])
+	tags.tags = list
 
 
 func _play_events(list: Array) -> void:
@@ -390,16 +694,34 @@ func _process(dt: float) -> void:
 			input.pause_pressed = false
 		if (paused or m.phase == Match.Ph.OVER) and (Input.is_physical_key_pressed(KEY_ENTER) or _any_start()):
 			if m.phase == Match.Ph.OVER or Input.is_physical_key_pressed(KEY_ENTER):
-				_to_menu()
+				if net_mode == 1:
+					_host_to_lobby()        # friends stay connected for the next game
+				elif net_mode == 2 and m.phase == Match.Ph.OVER and net.connected():
+					_on_lobby()             # wait there for the host's next game
+				else:
+					_to_menu()
 				return
 	hud.paused = paused
 	var alpha := Engine.get_physics_interpolation_fraction()
 	if net_mode == 2:
-		# snapshots arrive every other tick: blend across that gap
-		_snap_age += dt
-		alpha = clampf(_snap_age / (NetGame.SNAP_EVERY * Match.DT), 0.0, 1.0)
+		alpha = _client_view(dt)
 	elif paused:
 		alpha = 1.0
+	if _lobby_wait_t > 0.0:
+		_lobby_wait_t -= dt
+		if _lobby_wait_t <= 0.0 and net.is_host and net_mode == 0:
+			print("NET host: starting with %d people" % net.roster.size())
+			_host_start()
+	_net_t -= dt
+	if _net_t <= 0.0:
+		_net_t = 0.5
+		if net_mode == 2:
+			_client_text()
+	if net_mode != 0:
+		_update_tags()
+	else:
+		tags.tags = []
+	tags.alpha = alpha
 	rig.fade_glow(dt)
 	rig.draw(alpha)
 	if ball_view.green_on and m.ball.state != Ball.St.SHOT:
@@ -429,11 +751,26 @@ func _any_start() -> bool:
 	return false
 
 
+## The host ends the match; everyone goes back to the lobby still connected.
+func _host_to_lobby() -> void:
+	net.stop()
+	net_mode = 0
+	paused = false
+	hud.visible = false
+	var keep := autoplay
+	autoplay = true
+	start_match()
+	autoplay = keep
+	online.lineups = [home, away]
+	online.open(OnlineScreen.Mode.HOST)
+
+
 func _to_menu() -> void:
 	net.leave()
 	net_mode = 0
 	paused = false
 	hud.visible = false
+	online.close()
 	menu.open()
 	var keep := autoplay
 	autoplay = true

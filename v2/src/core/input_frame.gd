@@ -15,6 +15,8 @@ var switch_btn := false
 var pass_to := -1             # explicit pass target (CPU, icon pass)
 var cam_toggle := false
 var celebrate := 0            # 1..4: a celebration after a green (0 none)
+var rel_st := -1.0            # online: shot time the remote person saw on release (-1: use the host's)
+var lag := 0.0                # online: how far behind the host that person sees the game, seconds
 
 
 func clear() -> void:
@@ -31,6 +33,8 @@ func clear() -> void:
 	pass_to = -1
 	cam_toggle = false
 	celebrate = 0
+	rel_st = -1.0
+	lag = 0.0
 
 
 func copy_from(o: InputFrame) -> void:
@@ -47,3 +51,5 @@ func copy_from(o: InputFrame) -> void:
 	pass_to = o.pass_to
 	cam_toggle = o.cam_toggle
 	celebrate = o.celebrate
+	rel_st = o.rel_st
+	lag = o.lag

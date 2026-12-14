@@ -18,6 +18,7 @@ class Seat:
 	var inp := InputFrame.new()
 	var p_switch := false
 	var live := true          # false: the seat exists but the CPU plays for it this tick
+	var lock := -1            # 0..4: always play this position (PG..C) of the team; -1 follow the ball
 
 const DT := 1.0 / 60.0
 
@@ -39,6 +40,7 @@ var tick_n := 0
 var human_team := 0          # team of the person at this machine, -1: none
 var ctrl := -1               # index of the player that person controls
 var seats: Array[Seat] = []
+var local_lock := -1         # position the person at this machine is locked to (-1 none)
 var difficulty := 1.0        # CPU sharpness, 0.6 easy .. 1.3 hard
 var zone := [false, false]   # team plays a 2-3 zone instead of man to man
 
@@ -226,6 +228,7 @@ func _local_seat(human_in: InputFrame) -> void:
 		return
 	if ls == null or ls.team != human_team:
 		ls = add_seat(0, human_team)
+	ls.lock = local_lock
 	ls.live = human_in != null
 	if human_in != null:
 		ls.inp.copy_from(human_in)
@@ -234,9 +237,17 @@ func _local_seat(human_in: InputFrame) -> void:
 
 
 func _update_control() -> void:
+	# seats locked to a position go first, so nobody else takes their man
 	for st in seats:
+		if st.lock >= 0:
+			var li := st.team * 5 + clampi(st.lock, 0, 4)
+			st.ctrl = -1 if (_locked_by_other(st, li) or (li == inbounder and phase == Ph.INBOUND)) else li
+	for st in seats:
+		if st.lock >= 0:
+			st.p_switch = st.inp.switch_btn
+			continue
 		var want := st.ctrl
-		if want >= 0 and (players[want].team != st.team or _other_has(st, want)):
+		if want >= 0 and (players[want].team != st.team or _other_has(st, want) or _locked_by_other(st, want)):
 			want = -1
 		var e_switch := st.inp.switch_btn and not st.p_switch
 		st.p_switch = st.inp.switch_btn
@@ -246,6 +257,10 @@ func _update_control() -> void:
 				pick = ball.holder
 			elif ball.state == Ball.St.PASS and ball.pass_to >= 0 and players[ball.pass_to].team == st.team:
 				pick = ball.pass_to
+			if pick >= 0 and _locked_by_other(st, pick):
+				pick = -1
+				if want < 0:
+					want = _nearest_free(st, ball.pos, -1)
 			if pick >= 0:
 				if _claimant(pick, st.team) == st:
 					want = pick
@@ -274,6 +289,13 @@ func _other_has(st: Seat, idx: int) -> bool:
 	return false
 
 
+func _locked_by_other(st: Seat, idx: int) -> bool:
+	for o in seats:
+		if o != st and o.lock >= 0 and o.team * 5 + o.lock == idx:
+			return true
+	return false
+
+
 ## Which seat of a team follows the ball to player `idx`.
 func _claimant(idx: int, team: int) -> Seat:
 	var own := seat_of(idx)
@@ -282,7 +304,7 @@ func _claimant(idx: int, team: int) -> Seat:
 	var best: Seat = null
 	var bd := 1e9
 	for st in seats:
-		if st.team != team:
+		if st.team != team or st.lock >= 0:
 			continue
 		var d := 50.0
 		if st.ctrl >= 0:
@@ -299,7 +321,7 @@ func _nearest_free(st: Seat, pt: Vector3, skip: int) -> int:
 	var best := -1
 	var bd := 1e9
 	for p in players:
-		if p.team != st.team or p.idx == skip or p.idx == inbounder or _other_has(st, p.idx):
+		if p.team != st.team or p.idx == skip or p.idx == inbounder or _other_has(st, p.idx) or _locked_by_other(st, p.idx):
 			continue
 		var d := MathX.flat_dist(p.pos, pt)
 		if d < bd:
@@ -313,7 +335,7 @@ func on_possession_change() -> void:
 	if ball.holder < 0:
 		return
 	for st in seats:
-		if st.team != off_team:
+		if st.team != off_team and st.lock < 0:
 			var want := st.team * 5 + ai.matchup_of(ball.holder) % 5
 			if not _other_has(st, want):
 				st.ctrl = want

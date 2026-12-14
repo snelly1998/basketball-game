@@ -33,12 +33,12 @@ Twos and threes, shot clock, out of bounds, backcourt, 8 and 5 second counts, qu
 
 ## Online play
 
-- **Host**: pick HOST ONLINE GAME in the menu. You play for HOME and the game starts right away. Your address is shown at the bottom left of the screen.
-- **Join**: pick JOIN ONLINE GAME, type the host's address and choose to play with or against the host. Games on your own network are listed by themselves.
-- People can join and leave at any time. Up to five a team; the CPU plays every spot nobody holds.
-- Over the internet the host has to forward UDP port 24601 on the router (or use a VPN such as Tailscale or Hamachi). There is no central server.
+- **Host**: pick HOST ONLINE GAME. A lobby opens with a short code for your friends, the list of who has joined and their ping, and your own team and position. Press START GAME when everyone is in. People can still join and leave during the game.
+- **Join**: pick JOIN ONLINE GAME, type your name and the host's code or address, pick a team and a position (ANY follows the ball; PG to C locks you to one player). Games on your own network are listed by themselves.
+- Up to five people a team; the CPU plays every spot nobody holds. After a game everyone returns to the lobby, still connected.
+- Over the internet the game asks the router to open its port by itself (UPnP). If the router says no, use Tailscale: see **[ONLINE.md](ONLINE.md)** for the steps, firewall notes and troubleshooting.
 
-The host runs the match (`Match.tick`) and sends 30 snapshots a second; everyone else sends their `InputFrame`. All of it is in `src/net`, and the transport is one `MultiplayerPeer` created in `net_game.gd`, so ENet can be swapped for WebRTC or Steam later.
+The host runs the match (`Match.tick`) and sends 30 snapshots a second; everyone else sends their `InputFrame`. Friends' screens blend between buffered snapshots, input packets repeat their last frames, and the shot meter is judged on what the shooter saw. All of it is in `src/net`, and the transport is one `MultiplayerPeer` created in `net_game.gd`, so ENet can be swapped for WebRTC or Steam later.
 
 ## How it is built
 
@@ -58,6 +58,7 @@ godot res://main.tscn -- --autoplay --seed=3               # watch CPU vs CPU
 godot res://main.tscn -- --autoplay --scenario=one_on_one --camera=close:9 --follow=0
 godot --headless res://main.tscn -- --host --quit-after=14          # online test: a host ...
 godot --headless res://main.tscn -- --join=127.0.0.1 --net-bot --quit-after=8   # ... and a joining bot
+tests/net/run_meter_test.sh 60 20                          # online with simulated lag (see ONLINE.md)
 ```
 
 Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|hook|ft|one_on_one|green1..green4` (a green three and celebration 1-4), `--meter=N` (show player N's meter while watching).
