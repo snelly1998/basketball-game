@@ -1,0 +1,66 @@
+# Builds the Windows game (v2) and attaches it to a GitHub Release.
+# Push a tag like v0.2.0 (or run it by hand from the Actions tab with a tag name)
+# and the release page gets StickBall5v5-windows.zip with a ready-to-run .exe.
+name: Windows release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update, e.g. v0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.5.1"
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Godot and the Windows export template
+        run: |
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -sSL -o godot.zip "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q godot.zip && sudo mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
+          curl -sSL -o templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          dir="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$dir"
+          unzip -q -j templates.tpz templates/windows_release_x86_64.exe templates/version.txt -d "$dir"
+          rm templates.tpz godot.zip
+
+      - name: Export the game
+        working-directory: v2
+        run: |
+          mkdir -p ../build/windows
+          godot --headless --import || true
+          godot --headless --export-release "Windows Desktop" ../build/windows/StickBall5v5.exe
+          test -s ../build/windows/StickBall5v5.exe
+
+      - name: Check the exported game starts
+        run: |
+          cd /tmp && timeout 120 godot --headless --main-pack "$GITHUB_WORKSPACE/build/windows/StickBall5v5.exe" -- --autoplay --quit-after=3
+
+      - name: Zip it
+        run: |
+          cp v2/README.md build/windows/README.md
+          cp v2/ONLINE.md build/windows/ONLINE.md
+          cd build/windows && zip -q -r ../StickBall5v5-windows.zip .
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Stick Ball 5v5 ${{ github.event.inputs.tag || github.ref_name }}
+          files: build/StickBall5v5-windows.zip
+          body: |
+            **Download `StickBall5v5-windows.zip`**, unzip it anywhere and double-click `StickBall5v5.exe`. Nothing to install.
+
+            Windows may say "Windows protected your PC" because the game is not code-signed: click **More info**, then **Run anyway**.
+            The first time you host an online game, allow it through the Windows Firewall. Playing with friends: see ONLINE.md in the zip.
