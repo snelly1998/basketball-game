@@ -599,6 +599,12 @@ func _plan_normal() -> void:
 	drib_catch = Vector3(fw - 0.02, -0.24 - 0.12 * low + 0.06 * run, sd * (0.33 + 0.07 * pr))
 	drib_T = lerpf(0.36, 0.27, low) + 0.03 * run
 	carry_dur = lerpf(0.19, 0.13, low)
+	# on the move with nobody close, let the rhythm drift toward the natural
+	# step rate so one bounce fits one stride (the steps do the rest)
+	var sp := speed()
+	if sp > 1.6 and low < 0.3:
+		var cyc := 1.0 / body.natural_hz(sp)
+		drib_T += clampf(cyc - (drib_T + carry_dur), -0.12, 0.04) * (1.0 - low / 0.3)
 	drib_n = Vector3.UP
 
 
@@ -726,7 +732,24 @@ func _dribble(dt: float, e_shoot: bool, e_pass: bool, e_stick: bool) -> void:
 		cmd.hand_pos[o] = Vector3(0.30, -0.20, -sd * 0.26)
 		cmd.hand_hl[o] = 0.10
 	else:
-		cmd.arm_swing = 0.5
+		# the free arm pumps with the legs, more as the pace picks up
+		cmd.arm_swing = 0.45 + 0.5 * MathX.remap01(sp, 1.5, 5.5)
+	cmd.ball_side = -1 if hand == 0 else 1
+	# ---- step rhythm follows the bounce ----
+	if move == "" and move_q == "" and spin_left <= 0.0 and grounded():
+		var to_push := 0.0
+		var cyc := 0.0
+		if in_hand:
+			to_push = maxf(carry_dur - carry_t, 0.0)
+			cyc = carry_dur + drib_T
+		elif b.state == Ball.St.DRIBBLE:
+			to_push = maxf(_push_T - b.t_free, 0.0) + carry_dur
+			cyc = _push_T + carry_dur
+		if cyc > 0.1:
+			cmd.gait_lock_hz = 1.0 / cyc
+			cmd.gait_lock_u = clampf(1.0 - to_push / cyc, 0.0, 1.0)
+			# right hand pushes as the left foot lands, and the other way round
+			cmd.gait_lock_phase = 0.0 if hand == 1 else 0.5
 
 
 ## Smart dribble: when a defender is on the ball's side, switch hands so the
