@@ -391,7 +391,6 @@ func _on_career_start(g: Dictionary, from_menu := true) -> void:
 
 
 ## Hosting with --host: no lobby, the match starts at once and people drop in.
-=======
 func _host() -> void:
 	var ok := net.host(_arg_port, false)
 	if ok:
