@@ -6,6 +6,16 @@ var m: Match
 var court: CourtView
 var rig: RigView
 var ball_view: BallView
+var green_fx: GreenFx
+var fx_pref := -1             # green effect for your team (-1 random)
+var celeb_pref := 0           # celebration for your team (0 pick with buttons, -1 random)
+var tier_pref := -1           # rarity for your team (-1 random)
+var fx_pool: Array = []       # your unlocked effects (from the locker) when you play
+var fx_slot := -1
+var celeb_pool: Array = []
+var _crate_game_done := false
+var _crate_demo := false
+var captions := false         # --captions: name the effect and celebration on screen
 var cam := Camera3D.new()
 var hud: Hud
 var sfx: Sfx
@@ -135,6 +145,22 @@ func _ready() -> void:
 			_arg_port = int(a.substr(7))
 		elif a.begins_with("--restart-at="):
 			_restart_at = float(a.substr(13))
+		elif a.begins_with("--fx="):
+			fx_pref = int(a.substr(5))
+		elif a.begins_with("--celeb="):
+			celeb_pref = int(a.substr(8))
+		elif a.begins_with("--tier="):
+			tier_pref = int(a.substr(7))
+		elif a.begins_with("--pool-fx="):
+			var pf := a.substr(10).split(":")
+			fx_pool = [[int(pf[0]), int(pf[1])]]
+		elif a.begins_with("--pool-cel="):
+			var pc := a.substr(11).split(":")
+			celeb_pool = [[int(pc[0]), int(pc[1])]]
+		elif a == "--crate-demo":
+			_crate_demo = true
+		elif a == "--captions":
+			captions = true
 		elif a == "--net-bot":
 			_net_bot = "walk"
 		elif a.begins_with("--net-bot="):
@@ -217,6 +243,17 @@ func _ready() -> void:
 		net.want_team = clampi(_arg_side, 0, 1)
 	if _arg_lock >= -1:
 		net.want_lock = clampi(_arg_lock, -1, 4)
+	if _crate_demo:
+		# a fresh locker in a throwaway file, crates with set rarities
+		Locker.path = "user://locker_demo.cfg"
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(Locker.path))
+		Locker._loaded = false
+		Locker.ensure()
+		Locker.crates = 4
+		Locker.force = [["cel", 11, 0], ["fx", 4, 1], ["cel", 7, 2], ["fx", 3, 3]]
+		menu.demo = true
+		menu.crating = true
+		menu._demo_t = 1.6
 	if _arg_cgame:
 		# straight into your next career game, at the --minutes / --difficulty given
 		if not cmode.active:
@@ -269,6 +306,7 @@ func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool
 	away = a
 	minutes = mins
 	difficulty = diff
+	_take_green_picks()
 	autoplay = false
 	menu.visible = false
 	hud.visible = true
@@ -320,6 +358,18 @@ func _host_start() -> void:
 	hud.net_text = _host_text()
 
 
+## The green effect and celebration picked in the menu (only what you own).
+func _take_green_picks() -> void:
+	var fc := menu.fx_choice()
+	var cc := menu.celeb_choice()
+	fx_pool = fc[0]
+	fx_slot = fc[1]
+	celeb_pool = cc[0]
+	celeb_pref = cc[1]
+	fx_pref = -1
+	tier_pref = -1
+
+
 ## Play your next career game: your team against the career opponent, both
 ## at their team ratings; quarter length, difficulty and YOU CONTROL come from the menu.
 func _on_career_start(g: Dictionary, from_menu := true) -> void:
@@ -331,6 +381,7 @@ func _on_career_start(g: Dictionary, from_menu := true) -> void:
 		lock_my = menu.lock_my
 		minutes = Menu.MINUTES[menu.min_i]
 		difficulty = Menu.DIFFS[menu.diff_i][1]
+		_take_green_picks()
 	autoplay = false
 	menu.visible = false
 	hud.visible = true
@@ -456,6 +507,7 @@ func _on_net_left(reason: String) -> void:
 
 
 func start_match() -> void:
+	_crate_game_done = false
 	if rig != null:
 		rig.queue_free()
 		ball_view.queue_free()
@@ -487,6 +539,13 @@ func start_match() -> void:
 	rig = RigView.new()
 	add_child(rig)
 	rig.setup(bodies, limb, acc)
+	if green_fx != null:
+		green_fx.clear()
+		green_fx.queue_free()
+	green_fx = GreenFx.new()
+	add_child(green_fx)
+	green_fx.setup(rig)
+	_apply_green_prefs()
 	ball_view = BallView.new()
 	add_child(ball_view)
 	ball_view.snapshot(m.ball, true)
@@ -552,6 +611,20 @@ func _pay_career() -> void:
 	if not career.save():
 		push_warning("could not save " + career.path)
 	hud.career = career
+
+
+## Green effect and celebration settings go to the people's team (or, when
+## watching, to everybody so a showcase uses them).
+func _apply_green_prefs() -> void:
+	for p in m.players:
+		if m.human_team < 0 or p.team == m.human_team:
+			p.fx_pref = fx_pref
+			p.celeb_pref = celeb_pref
+			p.tier_pref = tier_pref
+			if m.human_team >= 0 or p.idx == 0:
+				p.fx_pool = fx_pool
+				p.fx_slot = fx_slot
+				p.celeb_pool = celeb_pool
 
 
 func _read_input() -> InputFrame:
@@ -757,6 +830,7 @@ func _play_events(list: Array) -> void:
 			"sfx":
 				sfx.play(e["name"], e["vol"])
 			"cut":
+				green_fx.clear()
 				_teleport = true
 				_fade_t = 0.35
 			"score":
@@ -766,6 +840,8 @@ func _play_events(list: Array) -> void:
 				ball_view.green_on = false
 				if e.get("green", false):
 					court.green_burst(e["sx"])
+					if e["by"] >= 0:
+						green_fx.scored(e["by"])
 					sfx.play("crowd", 1.0)
 					var by: int = e["by"]
 					if by >= 0:
@@ -775,8 +851,24 @@ func _play_events(list: Array) -> void:
 				ball_view.green_on = true
 				rig.glow[gb] = 1.0
 				sfx.play("green", 0.9 if gb == m.ctrl else 0.5)
+				var fx: int = e.get("fx", 0)
+				var tier: int = e.get("tier", 0)
+				if m.human_team >= 0 and m.players[gb].team == m.human_team:
+					Locker.add_crates(1)
+					hud.toast("+1 CRATE  (GREEN)")
+				green_fx.start(gb, fx, tier)
+				if captions:
+					hud.caption_fx = "%s  %s" % [Celebs.TIER_NAMES[tier], Player.FX_NAMES[fx]]
+					hud.caption_fx_col = Celebs.TIER_COLS[tier]
+					hud.caption_celeb = ""
 			"celebrate":
 				sfx.play("crowd", 0.8)
+				green_fx.celebrate(e["by"], e.get("tier", 0))
+				if captions:
+					var ct: int = e.get("tier", 0)
+					hud.caption_celeb = "%s  %s" % [Celebs.TIER_NAMES[ct], Celebs.name_of(e["kind"])]
+					hud.caption_celeb_col = Celebs.TIER_COLS[ct]
+
 			"block":
 				hud.flash("BLOCKED", Color(1, 1, 1), 1.0)
 			"steal":
@@ -803,6 +895,11 @@ func _process(dt: float) -> void:
 					_to_menu()
 				return
 	hud.paused = paused
+	if m.phase == Match.Ph.OVER and not _crate_game_done and m.human_team >= 0:
+		_crate_game_done = true
+		var won: bool = m.score[m.human_team] > m.score[1 - m.human_team]
+		Locker.add_crates(2 if won else 1)
+		hud.toast("+2 CRATES  (WIN)" if won else "+1 CRATE  (GAME PLAYED)")
 	var alpha := Engine.get_physics_interpolation_fraction()
 	if net_mode == 2:
 		alpha = _client_view(dt)
@@ -824,6 +921,7 @@ func _process(dt: float) -> void:
 		tags.tags = []
 	tags.alpha = alpha
 	rig.fade_glow(dt)
+	green_fx.step(dt, alpha)
 	rig.draw(alpha)
 	if ball_view.green_on and m.ball.state != Ball.St.SHOT:
 		ball_view.green_on = false
@@ -890,6 +988,9 @@ func _camera(dt: float) -> void:
 		target = rig.joint(h.idx, Body.PELVIS, hud.alpha)
 	if follow >= 0:
 		target = rig.joint(follow, Body.PELVIS, hud.alpha)
+	elif green_fx.focus >= 0 and m.phase == Match.Ph.SCORED:
+		# hold on the shooter while a green plays out
+		target = rig.joint(green_fx.focus, Body.PELVIS, hud.alpha)
 	target.y = 0.0
 	var kf := 1.0 if (_teleport or cam_arg.begins_with("close")) else MathX.k(3.2, dt)
 	_focus = _focus.lerp(target, kf)
@@ -922,5 +1023,10 @@ func _camera(dt: float) -> void:
 	var kc := 1.0 if _teleport else MathX.k(5.0, dt)
 	_cam_pos = _cam_pos.lerp(pos, kc)
 	_cam_look = _cam_look.lerp(look, kc)
-	cam.position = _cam_pos
-	cam.look_at(_cam_look)
+	var shk := Vector3.ZERO
+	if green_fx.shake > 0.0:
+		var a := green_fx.shake * green_fx.shake * 0.12
+		var tt := Time.get_ticks_msec() * 0.001
+		shk = Vector3(sin(tt * 53.0), sin(tt * 61.0 + 1.0), 0.0) * a
+	cam.position = _cam_pos + shk
+	cam.look_at(_cam_look + shk * 0.5)

@@ -17,6 +17,7 @@ var _n_bones := 0
 var _n_sph := 0
 var glow: Array[float] = []          # 0..1: a green release lights the player up
 const GLOW_COL := Color(0.35, 1.0, 0.5)
+var lift: Array[float] = []          # metres: a green effect floats the player up (drawing only)
 
 
 func setup(b: Array[Body], limb_cols: Array[Color], accent_cols: Array[Color]) -> void:
@@ -56,6 +57,9 @@ func setup(b: Array[Body], limb_cols: Array[Color], accent_cols: Array[Color]) -
 	glow.clear()
 	glow.resize(bodies.size())
 	glow.fill(0.0)
+	lift.clear()
+	lift.resize(bodies.size())
+	lift.fill(0.0)
 	for body in bodies:
 		_prev.append(body.j.duplicate())
 		_cur.append(body.j.duplicate())
@@ -77,8 +81,9 @@ func draw(alpha: float) -> void:
 		var b := bodies[i]
 		var a := _prev[i]
 		var c := _cur[i]
+		var up := Vector3.UP * lift[i]
 		for n in Body.COUNT:
-			jt[n] = a[n].lerp(c[n], alpha)
+			jt[n] = a[n].lerp(c[n], alpha) + up
 		var s := b.s
 		var gl := glow[i]
 		var lr := LIMB_R * (0.55 + 0.45 * s)
@@ -141,4 +146,4 @@ func _bone_xf(p0: Vector3, p1: Vector3, rad: float) -> Transform3D:
 
 ## Interpolated joint of a player (for the camera and markers).
 func joint(i: int, n: int, alpha: float) -> Vector3:
-	return _prev[i][n].lerp(_cur[i][n], alpha)
+	return _prev[i][n].lerp(_cur[i][n], alpha) + Vector3.UP * lift[i]

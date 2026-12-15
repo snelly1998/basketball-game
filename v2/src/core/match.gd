@@ -676,8 +676,12 @@ func launch_shot(p: Player) -> void:
 	ball.release(Ball.St.SHOT, best)
 	if make and p.shot != Player.Shot.LAYUP and p.sh_rel_t >= 0.0 and absf(p.sh_quality) <= green_window(p):
 		ball.green = true
-		p.on_green()
-		ev("green", {"by": p.idx, "team": p.team, "ft": ft})
+		# the effect is a setting or a pick seeded by the tick (no draw from rng)
+		var pk := p.pick_fx()
+		var fx: int = pk[0]
+		var tier: int = pk[1]
+		p.on_green(fx, tier)
+		ev("green", {"by": p.idx, "team": p.team, "ft": ft, "fx": fx, "tier": tier})
 	ball.shooter = p.idx
 	ball.shot_pts = pts
 	ball.shot_side = sx
@@ -1092,7 +1096,9 @@ func _rules(dt: float) -> void:
 			if b.state == Ball.St.SHOT:
 				b.state = Ball.St.LOOSE
 			# a celebration after a green gets its moment before the inbound
-			if (ph_t > 1.5 and not _anyone_celebrating()) or ph_t > 4.2:
+			# (a green also holds a little longer so its effect can finish)
+			var hold := 3.0 if b.green else 1.5
+			if (ph_t > hold and not _anyone_celebrating()) or ph_t > 7.5:
 				_setup_inbound(_next_inb_team, _next_inb_spot, true)
 		Ph.DEAD:
 			if b.state == Ball.St.SHOT or b.state == Ball.St.PASS or b.state == Ball.St.DRIBBLE:
