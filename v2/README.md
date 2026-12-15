@@ -81,6 +81,7 @@ godot --headless -s tests/trace.gd -- --seed=1             # play-by-play of the
 godot --headless -s tests/career_test.gd                   # My Player: ratings, points, save and load
 godot --headless -s tests/career_test.gd -- --games=4      # plus games with your player at 60 and at 99 (--team: whole five)
 godot --headless -s tests/career_mode_test.gd              # career: brackets, draft, schedule, standings, save and load (-- --careers=200: draft spread)
+python3 tests/ai_stats.py --seeds 1-8 --minutes 3           # how realistic the CPU plays, averaged over seeds
 godot res://main.tscn -- --autoplay --seed=3               # watch CPU vs CPU
 godot res://main.tscn -- --autoplay --scenario=one_on_one --camera=close:9 --follow=0
 godot --headless res://main.tscn -- --host --quit-after=14          # online test: a host ...
@@ -91,6 +92,16 @@ tests/net/run_meter_test.sh 60 20                          # online with simulat
 My Player options for `main.tscn`: `--career=path.json` (another save), `--no-career`, `--lock` (MY PLAYER ONLY), `--my-player-screen`. Career: `--career-mode=path.json`, `--career-screen`, `--career-game` (straight into your next career game at `--minutes` / `--difficulty`).
 
 Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|hook|ft|one_on_one|green1..green4` (a green three and celebration 1-4), `--meter=N` (show player N's meter while watching).
+
+## The CPU
+
+`src/core/ai/ai.gd` plays every spot nobody controls. Team play is worked out once a tick: who guards whom (natural matchups, a transition pick-up by the first man back, switches on pick and rolls), and which spot each attacker without the ball fills (top, two wings, two corners, the big on the far dunker spot), so the floor stays spread wherever the ball goes. On top of that:
+
+- Offence: transition lanes and hit-ahead passes, a walked-up half court, pick and rolls (the big rolls, a guard pops), backdoor cuts against a defender who overplays, drive and kick with the wing drifting to the corner, post-ups for the bigs, catch-and-shoot threes, and shots picked by how open they are and how much shot clock is left. Passes are only thrown through lanes no defender can get a hand into, counting where the defenders are heading.
+- Defence: sprint back in transition and fan out across the paint, ball - you - man positioning (up the line one pass away, help side two passes away, three-quarter the post), closeouts with a hand up, help on a drive, drop coverage by the screener's man.
+- Rebounds: defenders find their man and box out; the bigs crash, the guards get back.
+
+When watching CPU vs CPU every shooter's meter is shown, with the green window and the grade on the release.
 
 ## Not rebuilt yet
 

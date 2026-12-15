@@ -16,6 +16,7 @@ var _font: Font
 var _flash := 0.0
 var _flash_text := ""
 var _flash_col := Color.WHITE
+var all_meters := false       # draw a meter over every shooter, not only your own
 
 
 func _ready() -> void:
@@ -79,41 +80,14 @@ func _draw() -> void:
 		draw_circle(Vector2(px, y0 + bh - 8 * us), 4 * us, Color(1, 0.85, 0.3))
 
 	# ---- shot meter ----
-	if m.ctrl >= 0 and cam != null:
-		var p := m.players[m.ctrl]
-		var showing := p.state == Player.St.SHOT and not p.sh_launched and p.shot != Player.Shot.LAYUP and p.shot != Player.Shot.DUNK
-		if showing or p.meter_show > 0.0:
-			var head := rig.joint(p.idx, Body.HEAD, alpha) + cam.global_basis.x * 0.55
-			if not cam.is_position_behind(head):
-				var sp := cam.unproject_position(head)
-				var mh := 92.0 * u
-				var mw := 13.0 * u
-				var r := Rect2(sp.x, sp.y - mh * 0.5, mw, mh)
-				draw_rect(r.grow(3 * u), Color(0, 0, 0, 0.7))
-				var win := m.green_window(p) / p.sh_ideal
-				var top := 1.0 + win * 2.6 + 0.22
-				var gy0 := 1.0 - (1.0 + win) / top
-				var gy1 := 1.0 - (1.0 - win) / top
-				draw_rect(Rect2(r.position.x, r.position.y + gy0 * mh, mw, (gy1 - gy0) * mh), Color(0.2, 0.95, 0.35))
-				var fill := clampf(p.meter / top, 0.0, 1.0)
-				if not showing:
-					fill = clampf(((p.sh_ideal + p.sh_quality) / p.sh_ideal) / top, 0.0, 1.0)   # where it was released (online: as that person saw it)
-				var fy := r.position.y + (1.0 - fill) * mh
-				var green_rel := not showing and p.green
-				draw_rect(Rect2(r.position.x, fy, mw, r.end.y - fy), Color(0.3, 1.0, 0.45, 0.85) if green_rel else Color(1, 1, 1, 0.55))
-				if green_rel:
-					var pulse := clampf(p.meter_show / 1.2, 0.0, 1.0)
-					draw_rect(r.grow(3 * u + 6 * u * (1.0 - pulse)), Color(0.3, 1.0, 0.45, 0.6 * pulse), false, 3 * u)
-				draw_rect(Rect2(r.position.x - 3 * u, fy - 1.5 * u, mw + 6 * u, 3 * u), Color.WHITE)
-				if not showing and p.meter_grade > 0:
-					var g: String = ["", "PERFECT", "GOOD", "EARLY" if p.sh_quality < 0.0 else "LATE"][p.meter_grade]
-					var gc: Color = [Color.WHITE, Color(0.3, 1.0, 0.45), Color(1, 1, 1), Color(1.0, 0.6, 0.3)][p.meter_grade]
-					var gs := 17
-					if p.green:
-						g = "GREEN"
-						gc = Color(0.35, 1.0, 0.5)
-						gs = 24
-					_txt(Vector2(sp.x + mw * 0.5, r.position.y - 10 * u), g, int(gs * u), gc, HORIZONTAL_ALIGNMENT_CENTER, 200 * u)
+	# your own player's meter; when watching CPU vs CPU, every shooter's
+	if cam != null:
+		if m.ctrl >= 0:
+			_draw_meter(m.players[m.ctrl], u)
+		if all_meters or m.human_team < 0:
+			for p in m.players:
+				if p.idx != m.ctrl:
+					_draw_meter(p, u)
 
 	# ---- after a green: how to celebrate ----
 	if m.ctrl >= 0 and cam != null and m.net_green < 0.0:
@@ -173,3 +147,49 @@ func _draw() -> void:
 			draw_string(ThemeDB.fallback_font, Vector2(W * 0.5 - 380 * u, y), line, HORIZONTAL_ALIGNMENT_LEFT, 900 * u, int(20 * u), Color(0.92, 0.94, 1.0))
 		if paused:
 			_txt(Vector2(W * 0.5, y + 70 * u), "Esc / Start: resume      Enter: quit to menu", int(20 * u), Color(0.8, 0.85, 0.9), HORIZONTAL_ALIGNMENT_CENTER, W)
+
+
+## The shot meter beside a shooter: it fills while the button is held, the
+## green band is the release window, and the grade shows on the release.
+func _draw_meter(p: Player, u: float) -> void:
+	var showing := p.state == Player.St.SHOT and not p.sh_launched and p.shot != Player.Shot.LAYUP and p.shot != Player.Shot.DUNK
+	if not showing and p.meter_show <= 0.0:
+		return
+	if p.sh_ideal <= 0.0 or p.shot == Player.Shot.LAYUP or p.shot == Player.Shot.DUNK:
+		return
+	var head := rig.joint(p.idx, Body.HEAD, alpha) + cam.global_basis.x * 0.55
+	if cam.is_position_behind(head):
+		return
+	var sp := cam.unproject_position(head)
+	var mh := 104.0 * u
+	var mw := 15.0 * u
+	var r := Rect2(sp.x, sp.y - mh * 0.5, mw, mh)
+	draw_rect(r.grow(3 * u), Color(0, 0, 0, 0.75))
+	var win := m.green_window(p) / p.sh_ideal
+	var top := 1.0 + win * 2.6 + 0.22
+	var gy0 := 1.0 - (1.0 + win) / top
+	var gy1 := 1.0 - (1.0 - win) / top
+	# the "good" band either side of the green
+	var oy0 := 1.0 - (1.0 + win * 2.6) / top
+	var oy1 := 1.0 - (1.0 - win * 2.6) / top
+	draw_rect(Rect2(r.position.x, r.position.y + oy0 * mh, mw, (oy1 - oy0) * mh), Color(1.0, 0.85, 0.3, 0.35))
+	draw_rect(Rect2(r.position.x, r.position.y + gy0 * mh, mw, (gy1 - gy0) * mh), Color(0.2, 0.95, 0.35))
+	var fill := clampf(p.meter / top, 0.0, 1.0)
+	if not showing:
+		fill = clampf(((p.sh_ideal + p.sh_quality) / p.sh_ideal) / top, 0.0, 1.0)   # where it was released (online: as that person saw it)
+	var fy := r.position.y + (1.0 - fill) * mh
+	var green_rel := not showing and p.green
+	draw_rect(Rect2(r.position.x, fy, mw, r.end.y - fy), Color(0.3, 1.0, 0.45, 0.85) if green_rel else Color(1, 1, 1, 0.6))
+	if green_rel:
+		var pulse := clampf(p.meter_show / 1.2, 0.0, 1.0)
+		draw_rect(r.grow(3 * u + 6 * u * (1.0 - pulse)), Color(0.3, 1.0, 0.45, 0.6 * pulse), false, 3 * u)
+	draw_rect(Rect2(r.position.x - 4 * u, fy - 2.0 * u, mw + 8 * u, 4 * u), Color.WHITE)
+	if not showing and p.meter_grade > 0:
+		var g: String = ["", "PERFECT", "GOOD", "EARLY" if p.sh_quality < 0.0 else "LATE"][p.meter_grade]
+		var gc: Color = [Color.WHITE, Color(0.3, 1.0, 0.45), Color(1, 1, 1), Color(1.0, 0.6, 0.3)][p.meter_grade]
+		var gs := 18
+		if p.green:
+			g = "GREEN"
+			gc = Color(0.35, 1.0, 0.5)
+			gs = 26
+		_txt(Vector2(sp.x + mw * 0.5, r.position.y - 10 * u), g, int(gs * u), gc, HORIZONTAL_ALIGNMENT_CENTER, 220 * u)
