@@ -29,6 +29,11 @@ var knee_drive := 0           # airborne: -1 left knee up, +1 right knee up
 var split := 0.0              # airborne: legs apart front/back
 var arm_swing := 1.0          # scale of the natural arm swing
 var bend_to_reach := false    # crouch and lean so a WORLD hand target near the floor can be reached
+# dribbling on the move: lock the steps to the bounce rhythm
+var gait_lock_hz := 0.0       # dribble cycles per second (0 = no lock)
+var gait_lock_u := 0.0        # where in the dribble cycle we are, 0 = the push
+var gait_lock_phase := 0.0    # gait phase wanted at the push (the opposite foot lands)
+var ball_side := 0            # -1 left / +1 right hand dribbling, 0 none
 
 
 func reset() -> void:
@@ -52,3 +57,7 @@ func reset() -> void:
 	split = 0.0
 	arm_swing = 1.0
 	bend_to_reach = false
+	gait_lock_hz = 0.0
+	gait_lock_u = 0.0
+	gait_lock_phase = 0.0
+	ball_side = 0

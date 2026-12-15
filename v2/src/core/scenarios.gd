@@ -25,7 +25,7 @@ static func apply(m: Match, name: String) -> void:
 	m.scen_t = 0.0
 	m.freeze_clock = true
 	match name:
-		"solo", "run", "layup", "dunk", "jumper", "green", "green1", "green2", "green3", "green4":
+		_ when name in ["solo", "run", "layup", "dunk", "jumper"] or name.begins_with("green"):
 			for p in m.players:
 				p.place(Vector3(-13.0 + p.idx * 0.9, 0, -7.0), PI * 0.5)
 			var p0 := m.players[0]
@@ -117,7 +117,7 @@ static func drive(m: Match, p: Player) -> bool:
 				return true
 			p.inp.shoot = t > 1.0 and (p.state != Player.St.SHOT or p.st_t < p.sh_ideal)
 			return true
-		"green", "green1", "green2", "green3", "green4":
+		_ when m.scenario.begins_with("green"):
 			# a three released right at the top of the meter, then a celebration
 			if p.idx != 0:
 				return true
