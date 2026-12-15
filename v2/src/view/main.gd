@@ -70,6 +70,11 @@ var _paid := false            # this match's points are already paid
 var _career_path := Career.PATH
 var _no_career := false
 var _open_myp := false
+var cmode: CareerMode
+var _cgame := {}              # the career game being played, {} otherwise
+var _cmode_path := CareerMode.PATH
+var _open_career := false
+var _arg_cgame := false
 
 
 func _ready() -> void:
@@ -152,9 +157,16 @@ func _ready() -> void:
 			lock_my = true
 		elif a == "--my-player-screen":
 			_open_myp = true
+		elif a.begins_with("--career-mode="):
+			_cmode_path = a.substr(14)
+		elif a == "--career-screen":
+			_open_career = true
+		elif a == "--career-game":
+			_arg_cgame = true
 	if seed_ == 0:
 		seed_ = int(Time.get_unix_time_from_system()) % 100000 + 1
 	career = Career.load_from(_career_path)
+	cmode = CareerMode.load_from(_cmode_path)
 	court = CourtView.new()
 	add_child(court)
 	cam.fov = 34.0
@@ -186,6 +198,8 @@ func _ready() -> void:
 	layer.move_child(tags, 0)
 	menu = Menu.new()
 	menu.career = career
+	menu.cmode = cmode
+	menu.start_career.connect(_on_career_start)
 	menu.lock_my = lock_my
 	menu.start_game.connect(_on_menu_start)
 	menu.join_game.connect(_on_menu_join)
@@ -203,7 +217,12 @@ func _ready() -> void:
 		net.want_team = clampi(_arg_side, 0, 1)
 	if _arg_lock >= -1:
 		net.want_lock = clampi(_arg_lock, -1, 4)
-	if _arg_join != "":
+	if _arg_cgame:
+		# straight into your next career game, at the --minutes / --difficulty given
+		if not cmode.active:
+			cmode.start(seed_)
+		_on_career_start(cmode.next_game(), false)
+	elif _arg_join != "":
 		menu.visible = false
 		hud.visible = false
 		autoplay = true
@@ -235,6 +254,8 @@ func _ready() -> void:
 			online.open(OnlineScreen.Mode.JOIN)
 		if _open_myp:
 			menu.myp.open(career)
+		if _open_career:
+			menu.open_career()
 	if time_scale != 1.0:
 		Engine.time_scale = time_scale
 		Engine.physics_ticks_per_second = int(round(60.0 / time_scale)) if time_scale < 1.0 else 60
@@ -299,7 +320,27 @@ func _host_start() -> void:
 	hud.net_text = _host_text()
 
 
+## Play your next career game: your team against the career opponent, both
+## at their team ratings; quarter length, difficulty and YOU CONTROL come from the menu.
+func _on_career_start(g: Dictionary, from_menu := true) -> void:
+	if g.is_empty():
+		return
+	home = g["home"]
+	away = g["away"]
+	if from_menu:
+		lock_my = menu.lock_my
+		minutes = Menu.MINUTES[menu.min_i]
+		difficulty = Menu.DIFFS[menu.diff_i][1]
+	autoplay = false
+	menu.visible = false
+	hud.visible = true
+	seed_ = int(Time.get_unix_time_from_system()) % 100000 + 1
+	_cgame = g
+	start_match()
+
+
 ## Hosting with --host: no lobby, the match starts at once and people drop in.
+=======
 func _host() -> void:
 	var ok := net.host(_arg_port, false)
 	if ok:
@@ -465,6 +506,13 @@ func start_match() -> void:
 	add_child(ring)
 	hud.m = m
 	hud.career = null
+	hud.names = ["HOME", "AWAY"]
+	if not _cgame.is_empty() and not autoplay:
+		# career game: everybody but you plays at his team's overall
+		for p in m.players:
+			if p.idx != m.my_idx:
+				p.apply_ratings(Ratings.make(_cgame["home_ovr"] if p.team == 0 else _cgame["away_ovr"]))
+		hud.names = [_cgame["home_abbr"], _cgame["away_abbr"]]
 	if net_mode == 0:
 		hud.net_text = ""
 	hud.cam = cam
@@ -496,6 +544,10 @@ func _pay_career() -> void:
 	_paid = true
 	var me := m.players[m.my_idx]
 	var won := m.score[me.team] > m.score[1 - me.team]
+	if not _cgame.is_empty():
+		cmode.report(m.score[me.team], m.score[1 - me.team], me.box, minutes, career.overall())
+		if not cmode.save():
+			push_warning("could not save " + cmode.path)
 	career.award(me.box, won, minutes, difficulty)
 	if not career.save():
 		push_warning("could not save " + career.path)
@@ -550,6 +602,8 @@ func _physics_process(_dt: float) -> void:
 		_host_to_lobby()
 		_lobby_wait_t = 2.0
 	if quit_after > 0.0 and _sim_t >= quit_after:
+		if not _cgame.is_empty():
+			print("CAREER game: q=%d clock=%.1f score=%s phase=%d stage=%s" % [m.quarter, m.clock, m.score, m.phase, cmode.stage_name()])
 		_quit_report()
 
 
@@ -819,10 +873,14 @@ func _to_menu() -> void:
 	hud.visible = false
 	online.close()
 	menu.open()
+	var was_career := not _cgame.is_empty()
+	_cgame = {}
 	var keep := autoplay
 	autoplay = true
 	start_match()
 	autoplay = keep
+	if was_career:
+		menu.open_career()
 
 
 func _camera(dt: float) -> void:

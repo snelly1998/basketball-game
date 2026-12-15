@@ -40,6 +40,17 @@ You have your own player. He starts at **60 overall** and you take him to **99**
 
 The ratings are in `src/core/ratings.gd` (each turns into a multiplier that is 1.0 at 75), the save and the pay-out in `src/career/career.gd`.
 
+## Career
+
+**CAREER** in the menu takes your My Player from high school to the pros. Saved in `user://career_mode.json` (next to `my_player.json`); the ratings are the same My Player ratings, so career games and sims pay upgrade points too.
+
+- **High school**: a 16-team state tournament, up to 4 games. A big enough showing (draft stock 62+) gets you drafted straight to the pros; otherwise you sign with a college picked by your stock.
+- **College**: each year is a 64-team national tournament, up to 6 games. After a year with draft stock 40+ you choose DECLARE FOR THE DRAFT or STAY IN SCHOOL; after year 4 you are drafted.
+- **Draft stock** (0 to 100): your overall, your average game score (per 3-minute quarters), rounds won and a title. Stock 80+ is the first pick, 0 the 60th; better picks go to worse teams.
+- **Pro**: a 16-team league, 16-game seasons (every team plays once per game day), then the top 8 play best-of-3 series. Seasons repeat; team ratings drift a little each year.
+- **PLAY NEXT GAME** plays it with the menu's quarter length, difficulty and YOU CONTROL. Every CPU player plays at his team's overall (high school teams 50 to 66, college 60 to 76, pro 72 to 85), so a high school game really is easier. **SIM NEXT GAME** sims it from team ratings and your overall; it pays half the game and win points.
+- Leaving a game early (pause, Enter) does not count it: it is still your next game.
+
 ## Rules
 
 Twos and threes, shot clock, out of bounds, backcourt, 8 and 5 second counts, quarters and overtime. Fouls: shooting fouls (with and-ones), charges, blocking and reach-in fouls, team fouls with two shots from the fifth of a quarter, and free throws with the shot meter. Goaltending and basket interference are called when a person touches a shot on its way down or on the rim.
@@ -69,6 +80,7 @@ godot --headless -s tests/sim_test.gd -- --seed=1 --bot    # same, with a bot us
 godot --headless -s tests/trace.gd -- --seed=1             # play-by-play of the opening minutes
 godot --headless -s tests/career_test.gd                   # My Player: ratings, points, save and load
 godot --headless -s tests/career_test.gd -- --games=4      # plus games with your player at 60 and at 99 (--team: whole five)
+godot --headless -s tests/career_mode_test.gd              # career: brackets, draft, schedule, standings, save and load (-- --careers=200: draft spread)
 godot res://main.tscn -- --autoplay --seed=3               # watch CPU vs CPU
 godot res://main.tscn -- --autoplay --scenario=one_on_one --camera=close:9 --follow=0
 godot --headless res://main.tscn -- --host --quit-after=14          # online test: a host ...
@@ -76,7 +88,7 @@ godot --headless res://main.tscn -- --join=127.0.0.1 --net-bot --quit-after=8   
 tests/net/run_meter_test.sh 60 20                          # online with simulated lag (see ONLINE.md)
 ```
 
-My Player options for `main.tscn`: `--career=path.json` (another save), `--no-career`, `--lock` (MY PLAYER ONLY), `--my-player-screen`.
+My Player options for `main.tscn`: `--career=path.json` (another save), `--no-career`, `--lock` (MY PLAYER ONLY), `--my-player-screen`. Career: `--career-mode=path.json`, `--career-screen`, `--career-game` (straight into your next career game at `--minutes` / `--difficulty`).
 
 Other options for `main.tscn`: `--home=MTMML --away=TTMML` (body types T, M, L per position), `--minutes=3`, `--difficulty=`, `--camera=drive`, `--slowmo=`, `--scenario=solo|run|layup|dunk|jumper|hook|ft|one_on_one|green1..green4` (a green three and celebration 1-4), `--meter=N` (show player N's meter while watching).
 
