@@ -64,6 +64,12 @@ var _teleport := false
 var _sim_t := 0.0
 var _scenario := ""
 var _meter_for := -1          # --meter=N: show player N's shot meter while watching
+var career: Career
+var lock_my := false          # play only your own player (menu: YOU CONTROL)
+var _paid := false            # this match's points are already paid
+var _career_path := Career.PATH
+var _no_career := false
+var _open_myp := false
 
 
 func _ready() -> void:
@@ -138,8 +144,17 @@ func _ready() -> void:
 			_no_lag_comp = true
 		elif a == "--join-screen":
 			_join_screen = true
+		elif a.begins_with("--career="):
+			_career_path = a.substr(9)
+		elif a == "--no-career":
+			_no_career = true
+		elif a == "--lock":
+			lock_my = true
+		elif a == "--my-player-screen":
+			_open_myp = true
 	if seed_ == 0:
 		seed_ = int(Time.get_unix_time_from_system()) % 100000 + 1
+	career = Career.load_from(_career_path)
 	court = CourtView.new()
 	add_child(court)
 	cam.fov = 34.0
@@ -170,6 +185,8 @@ func _ready() -> void:
 	layer.add_child(tags)
 	layer.move_child(tags, 0)
 	menu = Menu.new()
+	menu.career = career
+	menu.lock_my = lock_my
 	menu.start_game.connect(_on_menu_start)
 	menu.join_game.connect(_on_menu_join)
 	layer.add_child(menu)
@@ -216,6 +233,8 @@ func _ready() -> void:
 		if _join_screen:
 			menu.visible = false
 			online.open(OnlineScreen.Mode.JOIN)
+		if _open_myp:
+			menu.myp.open(career)
 	if time_scale != 1.0:
 		Engine.time_scale = time_scale
 		Engine.physics_ticks_per_second = int(round(60.0 / time_scale)) if time_scale < 1.0 else 60
@@ -224,6 +243,7 @@ func _ready() -> void:
 
 
 func _on_menu_start(h: String, a: String, mins: float, diff: float, zone_d: bool, online_: bool) -> void:
+	lock_my = menu.lock_my
 	home = h
 	away = a
 	minutes = mins
@@ -402,7 +422,14 @@ func start_match() -> void:
 	m = Match.new()
 	m.human_team = -1 if autoplay else 0
 	m.difficulty = difficulty
+	var mine := _uses_career()
+	if mine:
+		# your own player takes his spot on the home five
+		home = home.substr(0, career.slot) + career.build + home.substr(career.slot + 1)
 	m.setup(home, away, seed_, minutes)
+	_paid = false
+	if mine:
+		m.set_my_player(career.slot, career.ratings, lock_my)
 	if _scenario != "":
 		Scenarios.apply(m, _scenario)
 	var bodies: Array[Body] = []
@@ -437,6 +464,7 @@ func start_match() -> void:
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ring)
 	hud.m = m
+	hud.career = null
 	if net_mode == 0:
 		hud.net_text = ""
 	hud.cam = cam
@@ -454,6 +482,24 @@ func start_match() -> void:
 		rig.snapshot(true)
 		rig.snapshot(true)
 		ball_view.snapshot(m.ball, true)
+
+
+## Your own player plays in matches you play at this machine (not CPU games
+## behind the menu, scenarios, or somebody else's online game).
+func _uses_career() -> bool:
+	return career != null and not _no_career and not autoplay and net_mode != 2 and _scenario == "" and home.length() == 5
+
+
+func _pay_career() -> void:
+	if _paid or m.my_idx < 0 or m.phase != Match.Ph.OVER:
+		return
+	_paid = true
+	var me := m.players[m.my_idx]
+	var won := m.score[me.team] > m.score[1 - me.team]
+	career.award(me.box, won, minutes, difficulty)
+	if not career.save():
+		push_warning("could not save " + career.path)
+	hud.career = career
 
 
 func _read_input() -> InputFrame:
@@ -491,6 +537,7 @@ func _physics_process(_dt: float) -> void:
 				_log_shots()
 			if _net_drill and _frame % 200 == 0 and m.ball.state != Ball.St.SHOT:
 				_drill()
+		_pay_career()
 		_play_events(m.events)
 		m.events.clear()
 		rig.snapshot(_teleport)
